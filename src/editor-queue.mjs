@@ -1,5 +1,5 @@
 import fs from 'node:fs/promises';
-import {watch} from 'node:fs';
+import {watch,readdirSync} from 'node:fs';
 import path from 'node:path';
 import {EventEmitter} from 'node:events';
 
@@ -47,6 +47,9 @@ export class EditorQueue extends EventEmitter {
   close(){this.closed=true;for(const watcher of this.watchers)watcher.close();this.watchers=[];}
 }
 
-export function defaultEditorQueues(){
-  return process.env.APPDATA?[path.join(process.env.APPDATA,'Code/User/globalStorage/openai.chatgpt/queued-follow-ups.json')]:[];
+export function defaultEditorQueues(userRoot=process.env.APPDATA?path.join(process.env.APPDATA,'Code/User'):null){
+  if(!userRoot)return [];
+  const roots=[userRoot],profiles=path.join(userRoot,'profiles');
+  try{for(const entry of readdirSync(profiles,{withFileTypes:true}))if(entry.isDirectory())roots.push(path.join(profiles,entry.name));}catch{}
+  return roots.map(root=>path.join(root,'globalStorage/openai.chatgpt/queued-follow-ups.json'));
 }

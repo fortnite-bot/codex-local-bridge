@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {once} from 'node:events';
-import {EditorQueue} from '../src/editor-queue.mjs';
+import {EditorQueue,defaultEditorQueues} from '../src/editor-queue.mjs';
 
 test('native composer text and photos mirror on atomic saves without changing native permissions or files',async t=>{
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'bridge-editor-queue-')),file=path.join(dir,'queued-follow-ups.json');
@@ -21,4 +21,17 @@ test('an unsupported native state format does not crash the Bridge or clear the 
   const file=path.join(os.tmpdir(),'bridge-editor-queue-invalid-'+process.pid+'.json');await fs.writeFile(file,'not json');
   t.after(()=>fs.unlink(file));const queue=new EditorQueue([file]);t.after(()=>queue.close());
   assert.deepEqual(await queue.read('thread'),[]);assert.equal(queue.errors.size,1);assert.equal(await fs.readFile(file,'utf8'),'not json');
+});
+
+test('native queues in named VS Code profiles are discovered alongside the default profile',async t=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'bridge-queue-profiles-'));
+  t.after(async()=>{const absolute=await fs.realpath(root);if(path.dirname(absolute)!==await fs.realpath(os.tmpdir())||!path.basename(absolute).startsWith('bridge-queue-profiles-'))throw Error('Unexpected cleanup path');await fs.rm(absolute,{recursive:true,force:true});});
+  const profile=path.join(root,'profiles','existing-profile'),queueFile=path.join(profile,'globalStorage','openai.chatgpt','queued-follow-ups.json');
+  await fs.mkdir(path.dirname(queueFile),{recursive:true});
+  await fs.writeFile(path.join(root,'profiles','not-a-profile'),'ignored');
+  await fs.writeFile(queueFile,JSON.stringify({thread:[{id:'profile-message',text:'From another profile'}]}));
+  const files=defaultEditorQueues(root);
+  assert.deepEqual(files,[path.join(root,'globalStorage','openai.chatgpt','queued-follow-ups.json'),queueFile]);
+  const queue=new EditorQueue(files);t.after(()=>queue.close());
+  assert.equal((await queue.read('thread'))[0].clientUserMessageId,'profile-message');
 });

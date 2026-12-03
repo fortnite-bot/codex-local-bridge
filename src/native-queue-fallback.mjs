@@ -3,11 +3,20 @@ import crypto from 'node:crypto';
 // Failure notifications come from native storage changes, never an interval.
 // Journal uncertainty is intentional: a lost acknowledgement must not resend.
 export class NativeQueueFallback {
-  constructor({editorQueue,journal,service,onError=()=>{}}){Object.assign(this,{editorQueue,journal,service,onError});this.pending=new Map();this.accepted=new Set();}
+  constructor({editorQueue,journal,service,onError=()=>{}}){Object.assign(this,{editorQueue,journal,service,onError});this.pending=new Map();this.dirty=new Set();this.accepted=new Set();}
   async recover(){for(const id of await this.editorQueue.failedThreads())await this.changed(id);}
   changed(id){
+    this.dirty.add(id);
     if(this.pending.has(id))return this.pending.get(id);
-    const task=this.deliver(id).catch(error=>this.onError(id,error)).finally(()=>this.pending.delete(id));
+    // A second storage event can arrive while a delivery awaits its receipt.
+    // Drain that event too, without polling or retrying uncertain submissions.
+    const task=Promise.resolve().then(async()=>{
+      try{
+        while(this.dirty.delete(id)){
+          try{await this.deliver(id);}catch(error){this.onError(id,error);}
+        }
+      }finally{this.pending.delete(id);}
+    });
     this.pending.set(id,task);return task;
   }
   async deliver(id){
