@@ -15,7 +15,7 @@ This is an independent Windows project. It is not an OpenAI product and is not a
 
 ## Requirements
 
-Windows 10/11, Node.js 22 or later, Python 3 for extension packaging, Microsoft VS Code with the official Codex extension, and a working Codex sign-in. Phone access requires Tailscale on both devices under an account or policy that allows them to connect.
+Windows 10/11, Node.js 22.13 or later, Python 3 for extension packaging, Microsoft VS Code with the official Codex extension, and a working Codex sign-in. Phone access requires Tailscale on both devices under an account or policy that allows them to connect.
 
 ## Setup
 
@@ -59,8 +59,8 @@ The browser uses binary records with ephemeral ECDH, HKDF-SHA-256, and direction
 
 - The Codex app-server protocol and `chatgpt.cliExecutable` override can change. Matching executable discovery reduces version coupling; it cannot guarantee future compatibility.
 - Native composer queue records are mirrored, including images. A recorded native send failure hands supported text/photo messages to the Bridge queue with the original client message ID. Normal waiting messages stay native; editing native records still happens in VS Code. Uncertain deliveries are not automatically retried. Additional rich context or explicit permission overrides require a native retry.
-- Unsent composer drafts are not synchronized.
-- Native composer queue discovery currently targets standard VS Code on Windows. Its persisted queue format is private; an unsupported format is reported without changing native files.
+- Unsent native draft text is mirrored read-only in **Draft in VS Code**. Native storage commits push changes to the open website; there is no polling. **Use text on phone** copies into an empty phone composer. Phone edits do not write back to VS Code, and rich context is not silently flattened for sending.
+- Native composer queue and draft discovery currently target standard VS Code on Windows, including profile discovery for drafts. These persisted formats are private. Unsupported records are skipped without changing native files, and upstream format changes can require maintenance.
 - No uninterrupted 20-hour or three-month compatibility guarantee has been established.
 
 ## Development

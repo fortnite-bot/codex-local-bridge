@@ -9,6 +9,7 @@
 .queued-more summary { display:inline-grid; place-items:center; min-width:44px; list-style:none; cursor:pointer; }
 .queued-more summary::-webkit-details-marker { display:none; }
 .queued-card h4 { font-weight:500; }
+.native-draft-text { white-space:pre-wrap; overflow-wrap:anywhere; max-height:160px; overflow:auto; }
 .composer textarea {
   display: block;
   field-sizing: content;

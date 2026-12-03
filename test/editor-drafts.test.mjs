@@ -1,0 +1,34 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {once} from 'node:events';
+import {DatabaseSync} from 'node:sqlite';
+import {EditorDrafts,extractDrafts} from '../src/editor-drafts.mjs';
+
+const state=prompt=>({'persisted-atom-state':{'composer-prompt-drafts-v2':{'local:thread':{prompt}}}});
+test('native text drafts preserve paragraphs, use dynamic schema versions and flag rich context',()=>{
+  const prompt={document:{type:'doc',content:[{type:'paragraph',content:[{type:'text',text:'First'}]},{type:'paragraph',content:[{type:'text',text:'Second'}]}]}};
+  assert.equal(extractDrafts(state(prompt)).get('thread').text,'First\nSecond');
+  assert.equal(extractDrafts(state(prompt)).get('thread').hasRichContext,false);
+  prompt.document.content.push({type:'fileReference',attrs:{path:'private'}});
+  assert.equal(extractDrafts(state(prompt)).get('thread').hasRichContext,true);
+  const newer=state('old');newer['persisted-atom-state']['composer-prompt-drafts-v12']={'local:thread':{prompt:'new'}};
+  assert.equal(extractDrafts(newer).get('thread').text,'new');
+  newer['persisted-atom-state']['composer-prompt-drafts-v12']={};assert.equal(extractDrafts(newer).size,0);
+  assert.equal(extractDrafts(state({unknown:true})).size,0);
+});
+
+test('read-only database mirror observes commits, draft deletion and never changes native state',async t=>{
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'bridge-drafts-')),file=path.join(directory,'state.vscdb');
+  const db=new DatabaseSync(file);db.exec('PRAGMA journal_mode=WAL; CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT)');
+  const write=value=>db.prepare('INSERT OR REPLACE INTO ItemTable VALUES (?,?)').run('openai.chatgpt',JSON.stringify(value));
+  write(state('Unsent native text'));const mirror=new EditorDrafts({userRoot:null,files:[file]});
+  t.after(()=>{mirror.close();db.close();const real=fs.realpathSync(directory);if(path.dirname(real)!==fs.realpathSync(os.tmpdir())||!path.basename(real).startsWith('bridge-drafts-'))throw Error('Unexpected cleanup path');fs.rmSync(real,{recursive:true});});
+  assert.equal(mirror.read('thread').text,'Unsent native text');
+  let changed=once(mirror,'changed');write(state('Updated native draft'));await changed;
+  assert.equal(mirror.read('thread').text,'Updated native draft');
+  assert.equal(JSON.parse(db.prepare('SELECT value FROM ItemTable WHERE key=?').get('openai.chatgpt').value)['persisted-atom-state']['composer-prompt-drafts-v2']['local:thread'].prompt,'Updated native draft');
+  changed=once(mirror,'changed');write(state(''));await changed;assert.equal(mirror.read('thread'),null);
+});

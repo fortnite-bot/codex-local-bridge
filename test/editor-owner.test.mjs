@@ -17,10 +17,10 @@ test('editor setup matches the installed version and never reloads or takes over
   const event=type=>JSON.stringify({type:'event_msg',payload:{type}})+'\n';
   fs.writeFileSync(rollout,event('task_started'));
   const job={status:'armed',workspace:dir,path:rollout,threadId:'thread1'};fs.writeFileSync(path.join(runtime,'owner-handoff.json'),JSON.stringify(job));
-  let configured;const commands=[],subscriptions=[],watchers=new Map();
+  let configured,extensionLocation=extension,onExtensionChange;const commands=[],subscriptions=[],watchers=new Map();
   const fakeFs=Object.assign({},fs,{watch:(file,handler)=>{watchers.set(file,handler);return {close(){}};}});
   const vscode={ConfigurationTarget:{Global:1},Uri:{from:v=>v},workspace:{workspaceFolders:[{uri:{fsPath:dir}}],getConfiguration:()=>({get:()=>configured,update:async(_key,value)=>{configured=value;}})},
-    extensions:{getExtension:()=>({extensionPath:extension,packageJSON:{version:'future-version',contributes:{configuration:{properties:{'chatgpt.cliExecutable':{}}}}}}),onDidChange:()=>({dispose(){}})},
+    extensions:{getExtension:()=>({extensionPath:extensionLocation,packageJSON:{version:'future-version',contributes:{configuration:{properties:{'chatgpt.cliExecutable':{}}}}}}),onDidChange:callback=>{onExtensionChange=callback;return {dispose(){}};}},
     commands:{executeCommand:async name=>commands.push(name)},window:{createOutputChannel:()=>({appendLine(){},dispose(){}}),tabGroups:{all:[]},registerUriHandler:()=>({dispose(){}})}};
   const require=createRequire(import.meta.url),module={exports:{}};
   const source=fs.readFileSync(new URL('../editor-owner/extension.cjs',import.meta.url),'utf8');
@@ -29,6 +29,12 @@ test('editor setup matches the installed version and never reloads or takes over
   assert.ok(configured.endsWith('codex-owner.exe'));assert.deepEqual(commands,[]);
   const launcher=JSON.parse(fs.readFileSync(path.join(path.dirname(configured),'launcher.json'),'utf8'));
   assert.equal(launcher.nativeCli,path.join(extension,'bin/windows-x86_64/codex.exe'));
+  const oldAdapter=configured;
+  extensionLocation=path.join(dir,'updated-codex');fs.mkdirSync(path.join(extensionLocation,'bin/windows-x86_64'),{recursive:true});fs.writeFileSync(path.join(extensionLocation,'bin/windows-x86_64/codex.exe'),'updated-native');
+  await onExtensionChange();
+  assert.notEqual(configured,oldAdapter);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(path.dirname(configured),'launcher.json'),'utf8')).nativeCli,path.join(extensionLocation,'bin/windows-x86_64/codex.exe'));
+  assert.equal(JSON.parse(fs.readFileSync(path.join(path.dirname(oldAdapter),'launcher.json'),'utf8')).nativeCli,launcher.nativeCli);
   fs.appendFileSync(rollout,event('task_complete'));await new Promise(setImmediate);
   assert.deepEqual(commands,[]);assert.equal(watchers.size,0);
   assert.equal(JSON.parse(fs.readFileSync(path.join(runtime,'owner-handoff.json'),'utf8')).status,'armed');

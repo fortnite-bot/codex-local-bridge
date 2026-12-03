@@ -21,6 +21,7 @@ import { assets, assetContents, buildId, shellPaths, staticAsset } from './asset
 import { usageWindows } from './usage.mjs';
 import {validateInput} from './input-security.mjs';
 import {NativeQueueFallback} from './native-queue-fallback.mjs';
+import {EditorDrafts} from './editor-drafts.mjs';
 
 const config = loadConfig();
 const { accessToken, backendToken } = secrets();
@@ -47,6 +48,8 @@ const threadStreams = new ThreadStreams({
 });
 const attempts = new Map();
 const editorQueue=new EditorQueue(defaultEditorQueues());
+const editorDrafts=new EditorDrafts();
+editorDrafts.on('changed',id=>threadStreams.invalidate(id,0));
 editorQueue.on('changed',id=>{threadStreams.queueChanged(id);nativeFallback?.changed(id);});
 const stopSavedStateWatch=watchSavedState(threadStreams);
 const baseHosts = ['127.0.0.1', '[::1]', 'localhost', os.hostname().toLowerCase()];
@@ -369,7 +372,7 @@ server.listen(config.webPort, config.webHost, async () => {
     connect:()=>connectBackend(loadConfig(),backendToken),
     connected:state=>{
       rpc?.dispose();
-      backendState=state;rpc=new RoutedRpc(state.rpc,ownerHub);service=new BridgeService(rpc,config,{editorQueue,savedQuestions:new SavedQuestions({receipts:journal,redact:text=>text.replaceAll(accessToken,'[access code]').replaceAll(backendToken,'[access code]')}),requestScope:state.pid&&state.startedAt?JSON.stringify([state.pid,state.startedAt]):crypto.randomUUID()});
+      backendState=state;rpc=new RoutedRpc(state.rpc,ownerHub);service=new BridgeService(rpc,config,{editorQueue,editorDrafts,savedQuestions:new SavedQuestions({receipts:journal,redact:text=>text.replaceAll(accessToken,'[access code]').replaceAll(backendToken,'[access code]')}),requestScope:state.pid&&state.startedAt?JSON.stringify([state.pid,state.startedAt]):crypto.randomUUID()});
       service.on('event',publish);backendError=null;threadStreams.reset();scheduler?.arm();
       nativeFallback.recover().catch(()=>{});
       service.recoverQueues(journal.entries.values()).catch(e=>console.error('Could not restore a queue observer: '+e.message));
@@ -387,6 +390,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => {
   threadStreams.stop();
   stopSavedStateWatch();
   editorQueue.close();
+  editorDrafts.close();
   ownerHub.close();
   for (const client of clients) client.send({ method: 'bridge/disconnected', params: {} });
   rpc?.close(); server.close(() => process.exit(0));

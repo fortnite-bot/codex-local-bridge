@@ -219,7 +219,7 @@ function renderHeader() {
   const d = state.detail;
   renderSessionControls(d);
   renderComposer(d, busy, Boolean(stopping && stopping.threadId === state.threadId && stopping.turnId === (d?.activeTurn?.id || null)));
-  if (!d) { $('stop').hidden = true; $('resume-goal').hidden = true; $('owner-note').hidden = true; return; }
+  if (!d) { $('stop').hidden = true; $('resume-goal').hidden = true; $('native-draft').hidden = true; return; }
   $('chat-title').textContent = d.thread.name || d.thread.preview || 'Local chat';
   $('workspace-label').textContent = d.thread.cwd;
   const active = Boolean(d.activeTurn), goalActive = d.goal?.status === 'active';
@@ -231,7 +231,11 @@ function renderHeader() {
   $('stream-state').classList.toggle('connected', streamConnected);
   $('resume-goal').hidden = !d.controlled || !['paused', 'blocked'].includes(d.goal?.status);
   $('resume-goal').disabled = busy;
-  $('owner-note').hidden = true;
+  const draft=d.nativeDraft;
+  $('native-draft').hidden=!draft?.text;
+  $('native-draft-text').textContent=draft?.text || '';
+  $('use-native-draft').disabled=Boolean(draft?.hasRichContext);
+  $('native-draft-help').textContent=draft?.hasRichContext?'This draft includes rich context. Continue it in VS Code to retain that context.':'Live text from VS Code. Phone edits stay separate until you send.';
 }
 function renderApprovals() {
   pendingRequests.render(state.detail?.approvals || []);
@@ -388,7 +392,11 @@ $('resume-goal').onclick = async () => {
   } catch (e) { notice(e.message, true); }
   finally { busy = false; renderHeader(); }
 };
-$('attach').onclick = async () => { try { await api(`/api/threads/${state.threadId}/attach`, { requestId: id() }); await refreshDetail(); } catch (e) { notice(e.message, true); } };
+$('use-native-draft').onclick=()=>{
+  const draft=state.detail?.nativeDraft;if(!draft?.text||draft.hasRichContext)return;
+  if($('message').value.trim()){notice('Your phone draft is already filled. Clear it before copying the VS Code draft.',true);return;}
+  $('message').value=draft.text;$('message').dispatchEvent(new Event('input',{bubbles:true}));$('message').focus();
+};
 function newChat() { $('new-dialog').showModal(); $('first-message').focus(); }
 $('new-chat').onclick = newChat; $('empty-new').onclick = newChat; $('cancel-new').onclick = () => $('new-dialog').close();
 $('create-form').addEventListener('submit', async e => {

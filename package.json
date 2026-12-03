@@ -5,7 +5,7 @@
   "type": "module",
   "description": "One local Codex backend shared by VS Code and a phone browser",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.13"
   },
   "scripts": {
     "setup": "node scripts/setup.mjs",
