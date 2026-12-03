@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { HttpError } from './journal.mjs';
 import { SavedQuestions, validateQuestionAnswers } from './saved-questions.mjs';
 import {messageInput} from './uploads.mjs';
+import {ItemHistory} from './item-history.mjs';
 
 const textInput = text => [{ type: 'text', text, text_elements: [] }];
 const requestKey = id => JSON.stringify(id);
@@ -32,6 +33,7 @@ export class BridgeService extends EventEmitter {
     this.nativeFallbackIds=new Set();
     this.nativeFallbackThreads=new Set();
     this.legacyHistory = new Set();
+    this.itemHistory=new ItemHistory(rpc);
     this.waitingQueues = new Set();
     this.queueOperations = new Map();
     this.queueTimers=new Map();this.queueIdleMs=queueIdleMs;this.pausedQueues=new Set();this.settings=new Map();
@@ -161,7 +163,7 @@ export class BridgeService extends EventEmitter {
     }
     if (!cursor?.startsWith('legacy:') && (cursor || !this.legacyHistory.has(id))) {
       try {
-        const page = await this.rpc.request('thread/items/list', {threadId:id,limit:50,sortDirection:'desc',...(cursor ? {cursor} : {})});
+        const page = await this.itemHistory.list({threadId:id,limit:50,sortDirection:'desc',...(cursor ? {cursor} : {})});
         return {items:page.data,nextCursor:page.nextCursor,historyView:'full'};
       } catch (e) {
         if (!/not supported|unknown method/i.test(e.message)) throw e;

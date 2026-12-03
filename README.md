@@ -71,7 +71,7 @@ For other Bridge queue entries, the native consumer gets an idle minute before t
 
 **Draft in VS Code** displays persisted native draft text as storage commits arrive over the live connection. **Use text on phone** copies it into an empty phone composer. It refuses to overwrite an existing phone edit or flatten unsupported rich context into a sendable text-only message.
 
-This is a read-only mirror: phone edits do not write back into the native composer. Draft updates depend on the editor persisting its state, so they are not a keystroke-level GUI stream. Draft creation, updates, deletion, and preservation of phone edits have an automated native-format storage/browser integration check; a physical native keystroke test remains unverified.
+This is a read-only mirror: phone edits do not write back into the native composer. Draft updates depend on the editor persisting its state, so they are not a keystroke-level GUI stream. Native-format storage/browser checks cover creation, updates, deletion, and preservation of phone edits. An actual editor draft edit and deletion were also verified against an already-open installed website.
 
 Questions and approvals appear as cards in the chat. Goal controls support pause, resume, edit, and delete; Plan mode and photos are available from the composer. Use Chat actions to archive a chat through Codex. Usage is available beside Schedules in the sidebar.
 
@@ -88,6 +88,8 @@ The editor keeps its own backend. The relay forwards native input and output and
 
 Live native events feed the conversation directly. Filesystem notifications cover persisted queue, draft, and saved-state changes; healthy conversation updates do not rely on interval refreshes. Connection heartbeats and recovery timers still exist. Read-only saved progress is available when the owning live connection is unavailable.
 
+When a backend explicitly rejects `thread/items/list` as unimplemented, the website and shared editor connector can page full native turns instead. The adapter preserves item identities, outputs, photos, and forward/reverse cursors. Working native item endpoints pass through unchanged; support is checked again after reconnection. Connector changes apply to new editor connections without restarting running engines.
+
 The browser uses binary records with ephemeral ECDH, HKDF-SHA-256, and directional AES-256-GCM keys inside authenticated WSS. This extra channel is not a replacement for TLS, a formally audited protocol, or protection against a compromised browser or PC. See [the security model](docs/SECURITY-MODEL.md).
 
 ## Current limits
@@ -95,7 +97,7 @@ The browser uses binary records with ephemeral ECDH, HKDF-SHA-256, and direction
 - The Codex app-server protocol and `chatgpt.cliExecutable` override can change. Matching executable discovery reduces version coupling; it cannot guarantee future compatibility.
 - Native composer queue records are mirrored, including images. A recorded native send failure hands supported text/photo messages to the Bridge queue with the original client message ID. Normal waiting messages stay native; editing native records still happens in VS Code. Uncertain deliveries are not automatically retried. Additional rich context or explicit permission overrides require a native retry.
 - Unsent native draft text is mirrored read-only in **Draft in VS Code**. Native storage commits push changes to the open website; there is no polling. **Use text on phone** copies into an empty phone composer. Phone edits do not write back to VS Code, and rich context is not silently flattened for sending.
-- Native composer queue and draft discovery currently target standard VS Code on Windows, including profile discovery for drafts. These persisted formats are private. Unsupported records are skipped without changing native files, and upstream format changes can require maintenance.
+- Native composer queue and draft discovery currently target standard VS Code on Windows, including existing named profiles. These persisted formats are private. Unsupported records are skipped without changing native files, and upstream format changes can require maintenance.
 - No uninterrupted 20-hour or three-month compatibility guarantee has been established.
 
 The companion follows installed extension metadata and watches extension changes to select the matching native executable for future connections. Contract tests exercise a changed extension path without reloading active work, and verify that native permission, Plan mode, photo, and unknown request fields pass through intact. These checks cover known contracts, not every permission UI or future upstream release.
