@@ -28,6 +28,8 @@ export class BridgeService extends EventEmitter {
     super(); this.rpc = rpc; this.config = config; this.subscribed = new Map();
     this.savedQuestions = savedQuestions;
     this.editorQueue=editorQueue;
+    this.nativeFallbackIds=new Set();
+    this.nativeFallbackThreads=new Set();
     this.legacyHistory = new Set();
     this.waitingQueues = new Set();
     this.queueOperations = new Map();
@@ -275,7 +277,7 @@ export class BridgeService extends EventEmitter {
     checkId(id);
     const result = await this.rpc.request('thread/queue/list', { threadId:id, limit:50, ...(cursor ? {cursor} : {}) });
     const native=!cursor && this.editorQueue?await this.editorQueue.read(id):[];
-    const rows=[...native,...(result.data || [])];
+    const rows=[...native.filter(q=>!this.nativeFallbackIds.has(q.clientUserMessageId)),...(result.data || [])];
     return { data:rows.map(q=>({ id:q.id,input:this.publicItem(id,{id:q.id,type:'userMessage',content:q.input}).content,clientUserMessageId:q.clientUserMessageId,...(q.source?{source:q.source}:{}) })), nextCursor:result.nextCursor || null,...(this.editorQueue?.errors.size?{error:'The native VS Code queue could not be refreshed. Its messages remain in VS Code.'}:{}) };
   }
 
@@ -295,6 +297,42 @@ export class BridgeService extends EventEmitter {
       const result = await this.rpc.request('turn/start', { threadId: id, input: textInput(text) });
       return { threadId: id, turnId: result.turn.id, status: result.turn.status };
     } catch (e) { e.threadId = id; throw e; }
+  }
+
+  async fallbackNative(id,row){
+    checkId(id);checkId(row.id);
+    if(row.submissionOptions?.shouldSendPermissionOverrides || row.submissionOptions?.usePermissionSelection)throw new HttpError(409,'Retry this message in VS Code to preserve its permission selection.');
+    // Unknown rich context cannot silently disappear through a fallback.
+    const context=row.context || {};
+    for(const key of ['addedFiles','fileAttachments','pastedTextAttachments','uploadedFileAttachments','commentAttachments','mcpAppModelContextAttachments','selectedTextAttachments','chatGptConversationContexts','threadReferences','appshotContexts']){
+      if(context[key]?.length)throw new HttpError(409,'This failed message has additional context. Retry it in VS Code to preserve that context.');
+    }
+    if(typeof row.text!=='string' || row.text.length>50000)throw new HttpError(400,'Unsupported native queued message.');
+    const input=[...(row.text?[{type:'text',text:row.text,text_elements:[]}]:[])];
+    for(const image of context.imageAttachments || []){
+      if(typeof image.src!=='string' || !/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=\r\n]+$/.test(image.src))throw new HttpError(400,'A native photo is unavailable. Retry it in VS Code.');
+      input.push({type:'image',url:image.src});
+    }
+    if(!input.length)throw new HttpError(400,'The native queued message is empty.');
+    const existing=await this.rpc.request('thread/queue/list',{threadId:id,limit:100});
+    const queued=existing.data.find(q=>q.clientUserMessageId===row.id);
+    if(queued){this.waitingQueues.add(id);return {threadId:id,queuedId:queued.id,status:'queued'};}
+    // Scan native user message identities before submitting a failed UI record.
+    let cursor,pages=0;
+    do{
+      const page=await this.rpc.request('thread/turns/list',{threadId:id,limit:50,itemsView:'summary',sortDirection:'desc',...(cursor?{cursor}:{})});
+      if(page.data.some(turn=>(turn.items || []).some(item=>item.type==='userMessage' && (item.clientId===row.id || item.clientUserMessageId===row.id))))return {threadId:id,status:'already_delivered'};
+      cursor=page.nextCursor;if(++pages>100 && cursor)throw new HttpError(409,'Could not establish whether the native message was already delivered.');
+    }while(cursor);
+    // Re-check the native failure immediately before the single durable add.
+    const current=(await this.editorQueue.failed(id)).find(q=>q.id===row.id);
+    if(!current || JSON.stringify(current)!==JSON.stringify(row))throw new HttpError(409,'The native queue changed before fallback delivery.');
+    try{await this.attach(id);}catch(error){if(error.code!=='other_owner')throw error;}
+    if(row.submissionOptions?.collaborationMode?.mode==='plan' && this.settings.get(id)?.collaborationMode?.mode!=='plan')throw new HttpError(409,'Retry this message in VS Code to preserve its Plan mode.');
+    const result=await this.rpc.request('thread/queue/add',{threadId:id,input,clientUserMessageId:row.id,...(row.responsesapiClientMetadata?{responsesapiClientMetadata:row.responsesapiClientMetadata}:{})});
+    this.waitingQueues.add(id);this.pausedQueues.delete(id);this.nativeFallbackIds.add(row.id);
+    this.emit('event',{method:'bridge/queueChanged',params:{threadId:id}});
+    return {threadId:id,queuedId:result.queuedSubmission.id,status:'queued'};
   }
 
   async send(id, { text='', mode = 'auto', expectedTurnId, requestId, attachments=[] }) {
@@ -348,6 +386,11 @@ export class BridgeService extends EventEmitter {
       if (await this.activeTurn(id)) {this.cancelQueueDeadline(id);return;}
       const {data}=await this.rpc.request('thread/queue/list',{threadId:id,limit:1});
       if (!data.length) {this.waitingQueues.delete(id);this.cancelQueueDeadline(id);return;}
+      if(this.nativeFallbackIds.has(data[0].clientUserMessageId) || this.nativeFallbackThreads.has(id)){
+        this.cancelQueueDeadline(id);
+        await this.rpc.request('thread/queue/start',{threadId:id,queuedSubmissionId:data[0].id});
+        return;
+      }
       if (this.queueTimers.get(id)?.queuedId===data[0].id) return;
       this.cancelQueueDeadline(id);
       // The native consumer gets a full idle minute before the Bridge helps.

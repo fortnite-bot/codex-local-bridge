@@ -20,6 +20,7 @@ import { recoverBackend } from './recovery.mjs';
 import { assets, assetContents, buildId, shellPaths, staticAsset } from './assets.mjs';
 import { usageWindows } from './usage.mjs';
 import {validateInput} from './input-security.mjs';
+import {NativeQueueFallback} from './native-queue-fallback.mjs';
 
 const config = loadConfig();
 const { accessToken, backendToken } = secrets();
@@ -46,7 +47,7 @@ const threadStreams = new ThreadStreams({
 });
 const attempts = new Map();
 const editorQueue=new EditorQueue(defaultEditorQueues());
-editorQueue.on('changed',id=>threadStreams.queueChanged(id));
+editorQueue.on('changed',id=>{threadStreams.queueChanged(id);nativeFallback?.changed(id);});
 const stopSavedStateWatch=watchSavedState(threadStreams);
 const baseHosts = ['127.0.0.1', '[::1]', 'localhost', os.hostname().toLowerCase()];
 const allowedHosts = new Set([...baseHosts, ...(config.allowedHosts || [])]);
@@ -62,6 +63,7 @@ function refreshPublicConfig() {
   }
 }
 let service, rpc, backendState, backendError = 'Connecting to the local Codex backend…';
+const nativeFallback=new NativeQueueFallback({editorQueue,journal,service:()=>service,onError:()=>console.error('A native queue fallback needs reconciliation; it was not automatically retried.')});
 let scheduler, schedulerError = null;
 let recovery, shuttingDown=false;
 try {
@@ -369,6 +371,7 @@ server.listen(config.webPort, config.webHost, async () => {
       rpc?.dispose();
       backendState=state;rpc=new RoutedRpc(state.rpc,ownerHub);service=new BridgeService(rpc,config,{editorQueue,savedQuestions:new SavedQuestions({receipts:journal,redact:text=>text.replaceAll(accessToken,'[access code]').replaceAll(backendToken,'[access code]')}),requestScope:state.pid&&state.startedAt?JSON.stringify([state.pid,state.startedAt]):crypto.randomUUID()});
       service.on('event',publish);backendError=null;threadStreams.reset();scheduler?.arm();
+      nativeFallback.recover().catch(()=>{});
       service.recoverQueues(journal.entries.values()).catch(e=>console.error('Could not restore a queue observer: '+e.message));
       console.log('Connected to the shared local Codex backend.');publish({method:'bridge/connected',params:{}});
     },

@@ -4,11 +4,11 @@ import path from 'node:path';
 import {EventEmitter} from 'node:events';
 
 // Codex's composer queue is distinct from app-server's external input queue.
-// Mirror its persisted public submissions; the native editor alone consumes
-// these records so its attachments, permissions and prepared context survive.
+// Mirror public submissions without writing native storage. Confirmed failures
+// can be handed to the app-server queue by NativeQueueFallback.
 export class EditorQueue extends EventEmitter {
   constructor(files=[]){
-    super();this.files=new Map();this.watchers=[];this.pending=new Map();this.errors=new Map();this.closed=false;
+    super();this.files=new Map();this.raw=new Map();this.watchers=[];this.pending=new Map();this.errors=new Map();this.closed=false;
     this.ready=Promise.allSettled(files.map(async file=>{
       try{
         const watcher=watch(path.dirname(file),{persistent:false},(_event,name)=>{
@@ -35,12 +35,15 @@ export class EditorQueue extends EventEmitter {
         if(items.length)next.set(threadId,items);
       }
       this.files.set(file,next);
+      this.raw.set(file,data);
       this.errors.delete(file);
       if(!this.closed)for(const id of new Set([...before.keys(),...next.keys()]))this.emit('changed',id);
     });this.pending.set(file,task);
     try{await task;}catch(error){this.errors.set(file,error.message);throw error;}finally{if(this.pending.get(file)===task)this.pending.delete(file);}
   }
   async read(id){await this.ready;return [...this.files.values()].flatMap(f=>f.get(id) || []);}
+  async failed(id){await this.ready;return [...this.raw.values()].flatMap(data=>data[id] || []).filter(q=>typeof q.pausedReason==='string' && q.pausedReason.trim());}
+  async failedThreads(){await this.ready;return [...new Set([...this.raw.values()].flatMap(data=>Object.entries(data).filter(([,rows])=>Array.isArray(rows)&&rows.some(q=>q.pausedReason)).map(([id])=>id)))];}
   close(){this.closed=true;for(const watcher of this.watchers)watcher.close();this.watchers=[];}
 }
 
