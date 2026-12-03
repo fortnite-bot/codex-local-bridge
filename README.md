@@ -8,10 +8,14 @@ This is an independent Windows project. It is not an OpenAI product and is not a
 
 - Live conversation and tool output over one authenticated, encrypted WebSocket.
 - Start, Queue, Steer, and Stop, with durable request receipts to prevent accidental repeats.
+- Editable sending positions using Codex's native queue reorder operation.
+- Bridge fallback for recorded native queue failures, preserving supported text, photos, and the original message identity.
+- Read-only native draft text in the browser, with an explicit copy action that protects an existing phone draft.
 - Questions and approval cards, image attachments, Plan mode, scheduled messages, goals, and native chat archiving.
 - A VS Code companion that branches the native Codex stdio transport without scraping the editor UI.
 - Private HTTPS through Tailscale Serve; no public ingress or Funnel is configured.
 - Versioned static assets; chat responses are served with `no-store`.
+- A touch layout designed around the iPhone 13 Pro's 390 × 844 CSS-pixel viewport, including safe-area and keyboard handling.
 
 ## Requirements
 
@@ -42,6 +46,35 @@ The editor connection sets the global `chatgpt.cliExecutable` override for the i
 
 `Connect-Phone.ps1` derives the private hostname from Tailscale and configures Serve on port 8443 by default. It checks for an existing conflicting route. Open the private address shown by the script, choose **Connect phone**, and pair using the QR code. Treat the access code and pairing link like a password.
 
+## Everyday use
+
+Keep VS Code as your main workspace. With the PC powered on, the Bridge running, and Tailscale connected on both devices, open your paired private link on the phone and select a chat. Existing editor connections are discovered automatically; there is no release-this-chat or manual Connect step in the conversation.
+
+| Control | Behavior |
+| --- | --- |
+| Send | Starts a response when the chat is idle. |
+| Queue | Keeps a follow-up for a later response. The accepted message stays visible while waiting. |
+| Steer | Sends an instruction to the active response. Available for a running, controllable chat through the composer options; it is not always shown. |
+| Stop | Interrupts the current response. If a goal is running, it is paused so it cannot immediately restart the work. |
+| Position → Move | Changes a message's sending position through Codex's native queue API. A changed queue is rejected rather than reordered using stale positions. |
+| History | Opens delivery receipts without filling the conversation with queue history. |
+
+### Queue synchronization and fallback
+
+The app-server sending queue is shared with Codex. Its controls, including priority changes, update the actual native queue and push the resulting order to connected browser views. Message IDs and payloads are preserved when reordering.
+
+VS Code also has a separate composer queue. Its pending text and photos appear in the Bridge, but native-only editing and priority remain limited. Normally VS Code consumes those records. When a recorded native send failure appears, the Bridge can hand a supported text/photo message to the app-server queue using the same client message ID. It checks existing queued and delivered identities before adding it. A known native failure bypasses the normal idle grace period while preserving FIFO, including messages already ahead of it. An active response is not interrupted to make room.
+
+For other Bridge queue entries, the native consumer gets an idle minute before the Bridge attempts activation. Stop pauses automatic advancement. An uncertain delivery after a disconnect is not automatically repeated. Messages with unsupported rich context, explicit permission overrides, or an incompatible captured Plan mode remain in VS Code for a native retry.
+
+### Unsent drafts
+
+**Draft in VS Code** displays persisted native draft text as storage commits arrive over the live connection. **Use text on phone** copies it into an empty phone composer. It refuses to overwrite an existing phone edit or flatten unsupported rich context into a sendable text-only message.
+
+This is a read-only mirror: phone edits do not write back into the native composer. Draft updates depend on the editor persisting its state, so they are not a keystroke-level GUI stream. Draft creation, updates, deletion, and preservation of phone edits have an automated native-format storage/browser integration check; a physical native keystroke test remains unverified.
+
+Questions and approvals appear as cards in the chat. Goal controls support pause, resume, edit, and delete; Plan mode and photos are available from the composer. Use Chat actions to archive a chat through Codex. Usage is available beside Schedules in the sidebar.
+
 ## How it works
 
 ```text
@@ -53,6 +86,8 @@ Phone browser -- private WSS --> Bridge web service -- local RPC --> Codex
 
 The editor keeps its own backend. The relay forwards native input and output and branches events to the Bridge. A separate shared backend supports explicit phone fallback work. A returning editor can rejoin an already-loaded fallback on that same backend. Viewing an unloaded chat alone does not resume it.
 
+Live native events feed the conversation directly. Filesystem notifications cover persisted queue, draft, and saved-state changes; healthy conversation updates do not rely on interval refreshes. Connection heartbeats and recovery timers still exist. Read-only saved progress is available when the owning live connection is unavailable.
+
 The browser uses binary records with ephemeral ECDH, HKDF-SHA-256, and directional AES-256-GCM keys inside authenticated WSS. This extra channel is not a replacement for TLS, a formally audited protocol, or protection against a compromised browser or PC. See [the security model](docs/SECURITY-MODEL.md).
 
 ## Current limits
@@ -62,6 +97,8 @@ The browser uses binary records with ephemeral ECDH, HKDF-SHA-256, and direction
 - Unsent native draft text is mirrored read-only in **Draft in VS Code**. Native storage commits push changes to the open website; there is no polling. **Use text on phone** copies into an empty phone composer. Phone edits do not write back to VS Code, and rich context is not silently flattened for sending.
 - Native composer queue and draft discovery currently target standard VS Code on Windows, including profile discovery for drafts. These persisted formats are private. Unsupported records are skipped without changing native files, and upstream format changes can require maintenance.
 - No uninterrupted 20-hour or three-month compatibility guarantee has been established.
+
+The companion follows installed extension metadata and watches extension changes to select the matching native executable for future connections. Contract tests exercise a changed extension path without reloading active work, and verify that native permission, Plan mode, photo, and unknown request fields pass through intact. These checks cover known contracts, not every permission UI or future upstream release.
 
 ## Development
 
@@ -74,6 +111,14 @@ npm run check:release
 ```
 
 Unit and transport tests use synthetic fixtures and do not require your account. `npm run smoke` is an optional live integration check: it starts real Codex work and may consume usage. Do not run it unintentionally in CI.
+
+To exercise native-format draft commits and deletion through the real phone UI and encrypted channel, with synthetic storage and no account access, run:
+
+```powershell
+node scripts/draft-browser-check.mjs
+```
+
+This browser check requires an installed Google Chrome. CI covers the automated suite on Windows and Linux with Node 22 and 24, checks reproducible browser bundles, audits dependencies, and scans source and Git history for secrets. GitHub CodeQL and dependency updates are enabled. Security controls are informed by OWASP guidance; the project does not claim certification or an independent security audit.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), and the [release checklist](docs/RELEASE.md). The repository contains source only: no chats, access tokens, logs, screenshots, runtime configuration, or bundled editor/engine binaries.
 
