@@ -50,6 +50,21 @@ test('confirmed native failures bypass the idle minute but never start during an
   assert.equal(rpc.calls.filter(c=>c.method==='thread/queue/start').length,1);assert.equal(service.queueTimers.size,0);
 });
 
+test('a failure arriving during an outstanding receipt is drained without another storage event',async()=>{
+  const entries=new Map(),rows=[{id:'first'}],delivered=[];
+  let release,started;
+  const waiting=new Promise(resolve=>{release=resolve;}),firstStarted=new Promise(resolve=>{started=resolve;});
+  const service={nativeFallbackIds:new Set(),nativeFallbackThreads:new Set(),advanceQueue(){},async fallbackNative(_id,row){
+    delivered.push(row.id);if(row.id==='first'){started();await waiting;}return {status:'queued'};
+  }};
+  const journal={entries,async run(id,_operation,_input,action){entries.set(id,{state:'pending'});const result=await action();entries.set(id,{state:'complete',result});return result;}};
+  const fallback=new NativeQueueFallback({editorQueue:{failed:async()=>rows.slice()},journal,service:()=>service});
+  const first=fallback.changed('thread');await firstStarted;
+  rows.push({id:'second'});const second=fallback.changed('thread');release();
+  await Promise.all([first,second]);
+  assert.deepEqual(delivered,['first','second']);assert.equal(fallback.pending.size,0);
+});
+
 test('fallback preserves FIFO when an earlier external message is ahead of the failed native message',async()=>{
   const {service,rpc}=fixture();service.waitingQueues.add('thread');service.nativeFallbackThreads.add('thread');service.activeTurn=async()=>null;
   const base=rpc.request;rpc.request=async(m,p)=>m==='thread/queue/list'?{data:[{id:'earlier-message',clientUserMessageId:'earlier-client'}]}:base(m,p);
