@@ -28,7 +28,7 @@ Review criteria come from [OWASP ASVS 5.0](https://asvs.owasp.org/), the [WebSoc
 
 ## Compatibility boundaries
 
-The companion discovers the installed official extension and matching native binary through VS Code's extension metadata. The CLI override and app-server protocol are upstream dependencies. The native composer queue mirror reads a private on-disk format and preserves native files on errors. Unsupported upstream changes can disable features and require maintenance; there is no three-month compatibility warranty.
+The companion discovers the installed official extension and matching native binary through VS Code's extension metadata. The CLI override and app-server protocol are upstream dependencies. The native queue mirror reads a private on-disk format; the draft text adapter reads the native VS Code state database in read-only mode and discovers profiles and versioned draft keys. Both preserve native files on errors. Only the matching thread's draft text is exposed to its authenticated view. Unsupported upstream changes can disable features and require maintenance; there is no three-month compatibility warranty.
 
 ## Release privacy
 

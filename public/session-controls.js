@@ -16,7 +16,6 @@ export function sessionControls({api,getDetail,refresh,notice,requestId,archived
     byId('goal-error').textContent='';byId('goal-dialog').showModal();
   };
   byId('cancel-goal').onclick=()=>{editingThread=null;byId('goal-dialog').close();};
-  byId('connect-native').onclick=()=>byId('attach').click();
   byId('goal-form').onsubmit=async event=>{
     event.preventDefault();
     try {
@@ -47,7 +46,6 @@ export function sessionControls({api,getDetail,refresh,notice,requestId,archived
     finally{byId('plan-mode').disabled=false;}
   };
   return detail=>{
-    byId('connect-native').hidden=!detail || detail.controlled;
     const goal=detail?.goal;
     byId('goal-panel').hidden=!goal;
     if(goal){

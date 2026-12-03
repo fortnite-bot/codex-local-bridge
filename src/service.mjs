@@ -24,10 +24,11 @@ export function limitOutput(value) {
 }
 
 export class BridgeService extends EventEmitter {
-  constructor(rpc, config, { savedQuestions = new SavedQuestions(), requestScope=crypto.randomUUID(), queueIdleMs=60000,editorQueue } = {}) {
+  constructor(rpc, config, { savedQuestions = new SavedQuestions(), requestScope=crypto.randomUUID(), queueIdleMs=60000,editorQueue,editorDrafts } = {}) {
     super(); this.rpc = rpc; this.config = config; this.subscribed = new Map();
     this.savedQuestions = savedQuestions;
     this.editorQueue=editorQueue;
+    this.editorDrafts=editorDrafts;
     this.nativeFallbackIds=new Set();
     this.nativeFallbackThreads=new Set();
     this.legacyHistory = new Set();
@@ -212,7 +213,7 @@ export class BridgeService extends EventEmitter {
       if(latestUser && !entries.some(r=>(r.item || r).type==='userMessage'))entries.push({item:latestUser});
     }
     return limitOutput({
-      thread, controlled, activeTurn, goal: goalReply.goal || null, settings:this.settings.get(id) || null, turns: turns.data, historyView:history.historyView,
+      thread, controlled, activeTurn, nativeDraft:this.editorDrafts?.read(id)||null, goal: goalReply.goal || null, settings:this.settings.get(id) || null, turns: turns.data, historyView:history.historyView,
       items: entries.map(entry=>entry.item?{...entry,item:this.publicItem(id,entry.item)}:this.publicItem(id,entry)), nextCursor: history.nextCursor, queue,
       approvals: [...this.approvals.values()].filter(a => a.params?.threadId === id).map(({ rpcId, ...a }) => a).concat(savedApprovals)
     });
@@ -270,7 +271,7 @@ export class BridgeService extends EventEmitter {
     if (!timeline?.messageCount) return this.read(thread.id,null,{connect:false});
     const [queue,{goal}] = await Promise.all([this.queue(thread.id),this.rpc.request('thread/goal/get',{threadId:thread.id})]);
     const history=Number.isSafeInteger(previous.savedVersion) && previous.savedVersion<=timeline.version ? timeline.updates(previous.savedVersion) : timeline.page();
-    return {...previous,...history,queue,goal:goal || null,approvals:savedApprovals};
+    return {...previous,...history,queue,nativeDraft:this.editorDrafts?.read(thread.id)||null,goal:goal || null,approvals:savedApprovals};
   }
 
   async queue(id, cursor) {
