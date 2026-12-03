@@ -6,6 +6,18 @@ import {WebSocket} from 'ws';
 import {OwnerHub,RoutedRpc} from '../src/owner-hub.mjs';
 import {watchSavedState} from '../src/saved-state-watch.mjs';
 
+test('owner channel rejects malformed envelopes without crashing the server',async t=>{
+  const server=http.createServer(),hub=new OwnerHub(server,'test-only');
+  server.listen(0,'127.0.0.1');await once(server,'listening');
+  t.after(()=>{hub.close();server.close();});
+  for(const message of [null,[],{type:'hello',ownerId:'test',threads:Array(5001).fill('test')}]){
+    const ws=new WebSocket(`ws://127.0.0.1:${server.address().port}/api/owner`,{headers:{Authorization:'Bearer test-only'}});
+    await once(ws,'open');const closed=once(ws,'close');ws.send(JSON.stringify(message));
+    assert.equal((await closed)[0],1008);
+  }
+  assert.equal(hub.owners.size,0);
+});
+
 test('native owners route controls and notifications to the same writer without ID collisions',async t=>{
   const server=http.createServer(),hub=new OwnerHub(server,'secret');
   server.listen(0,'127.0.0.1');await once(server,'listening');

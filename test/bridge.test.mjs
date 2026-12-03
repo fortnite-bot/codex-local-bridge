@@ -43,6 +43,12 @@ class FakeRpc extends EventEmitter {
     return {};
   }
 }
+
+test('malformed creation fields are rejected before creating a native thread',async()=>{
+  const rpc=new FakeRpc(),service=new BridgeService(rpc,{workspaces:[process.cwd()]});
+  for(const body of [{workspace:{},text:'hello'},{workspace:process.cwd(),title:{},text:'hello'},{workspace:process.cwd(),model:[],text:'hello'}])await assert.rejects(service.create(body),/must be text/);
+  assert.equal(rpc.calls.length,0);
+});
 test('Stop refuses a stale turn without interrupting the new one', async () => {
   const rpc = new FakeRpc(), s = new BridgeService(rpc,{workspaces:[process.cwd()]});
   await assert.rejects(s.stop('thread1','stale'), /no longer active/);
