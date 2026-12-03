@@ -12,7 +12,12 @@ test('owner channel rejects malformed envelopes without crashing the server',asy
   const server=http.createServer(),hub=new OwnerHub(server,'test-only');
   server.listen(0,'127.0.0.1');await once(server,'listening');
   t.after(()=>{hub.close();server.close();});
-  for(const message of [null,[],{type:'hello',ownerId:'test',threads:Array(5001).fill('test')}]){
+  for(const message of [null,[],{type:'hello',ownerId:'test',threads:Array(5001).fill('test')},
+    {type:'hello',ownerId:'test',threads:[],requests:null},
+    {type:'hello',ownerId:'test',threads:[],requestsComplete:true},
+    {type:'hello',ownerId:'test',threads:['thread'],requests:[{id:0,method:'item/tool/requestUserInput',params:{threadId:'other'}}]},
+    {type:'hello',ownerId:'test',threads:['thread'],requests:[{id:{bad:true},method:'item/tool/requestUserInput',params:{threadId:'thread'}}]}
+  ]){
     const ws=new WebSocket(`ws://127.0.0.1:${server.address().port}/api/owner`,{headers:{Authorization:'Bearer test-only'}});
     await once(ws,'open');const closed=once(ws,'close');ws.send(JSON.stringify(message));
     assert.equal((await closed)[0],1008);

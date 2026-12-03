@@ -98,8 +98,8 @@ export class BridgeService extends EventEmitter {
       this.emit('event', m);
     });
     const receiveRequest=m=>{
-      // Replayed requests keep their card and draft. Browser IDs are scoped to
-      // this process, so a stale tab cannot answer a reused backend request ID.
+      // Replays retain the card and draft. A changed callback or engine scope
+      // receives a different browser ID, even if a native request ID is reused.
       const key = requestKey(m.id), previous = this.requestIds.get(key);
       if (previous && this.approvals.get(previous)?.method === m.method && JSON.stringify(this.approvals.get(previous)?.params) === JSON.stringify(m.params)) return;
       if (previous) { this.approvals.delete(previous); this.answering.get(previous)?.reject(new HttpError(409, 'This question has changed. Refresh the chat.')); }
