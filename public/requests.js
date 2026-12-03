@@ -1,3 +1,5 @@
+import {reviewPermissions,approvalChoices} from './permission-profile.js';
+
 const el = (tag, cls, text) => {
   const node = document.createElement(tag);
   if (cls) node.className = cls;
@@ -119,9 +121,26 @@ export class PendingRequestsView {
         }
         submit({ answers:Object.fromEntries(answers.map(q => [q.id, q.read()])) });
       });
+    } else if(a.method==='item/permissions/requestApproval'){
+      const review=reviewPermissions(a.params.permissions);
+      if(a.params.reason)controls.append(el('p','',a.params.reason));
+      controls.append(el('pre','',review.text),el('p','request-note','Access expires after this turn.'));
+      if(!review.supported)controls.append(el('p','request-note','Review this permission format in Codex. You can decline here.'),el('pre','',JSON.stringify(a.params.permissions,null,2)));
+      for(const [decision,label]of [['accept','Allow for this turn'],['decline','Decline']]){
+        const button=el('button',decision==='decline'?'subtle':'',label);button.type='button';button.disabled=decision==='accept'&&!review.supported;
+        button.onclick=()=>submit({decision});controls.append(button);
+      }
+      node.onsubmit=event=>event.preventDefault();
     } else if (['item/commandExecution/requestApproval', 'item/fileChange/requestApproval'].includes(a.method)) {
-      controls.append(el('pre', '', a.params.reason || a.params.command || JSON.stringify(a.params, null, 2)));
-      for (const [decision, label] of [['accept','Allow once'],['decline','Decline']]) {
+      if(a.params.reason)controls.append(el('p','',a.params.reason));
+      if(a.params.command)controls.append(el('pre','',a.params.command));
+      if(a.params.cwd)controls.append(el('p','request-note','In '+a.params.cwd));
+      if(a.params.grantRoot)controls.append(el('pre','','Requested write access: '+a.params.grantRoot));
+      if(a.params.additionalPermissions){const review=reviewPermissions(a.params.additionalPermissions);controls.append(el('pre','',review.supported?review.text:JSON.stringify(a.params.additionalPermissions,null,2)));}
+      if(a.params.networkApprovalContext)controls.append(el('pre','',JSON.stringify(a.params.networkApprovalContext,null,2)));
+      const choices=approvalChoices(a.params);
+      if(!choices.length)controls.append(el('p','request-note','Respond to this approval in Codex.'));
+      for (const {decision,label} of choices) {
         const button = el('button', decision === 'decline' ? 'subtle' : '', label); button.type = 'button';
         button.onclick = () => submit({ decision }); controls.append(button);
       }

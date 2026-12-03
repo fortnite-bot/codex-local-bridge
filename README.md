@@ -63,6 +63,8 @@ Keep VS Code as your main workspace. With the PC powered on, the Bridge running,
 
 The app-server sending queue is shared with Codex. Its controls, including priority changes, update the actual native queue and push the resulting order to connected browser views. Message IDs and payloads are preserved when reordering.
 
+Approval cards show the command, reason, working directory, and requested access. Command choices follow the native request, including a session choice when Codex offers it. Additional permission requests can grant exactly the displayed access for the current turn or decline it. An unknown permission format can be declined here and reviewed in Codex; the browser cannot submit a broader custom grant.
+
 VS Code also has a separate composer queue. Its pending text and photos appear in the Bridge, but native-only editing and priority remain limited. Normally VS Code consumes those records. When a recorded native send failure appears, the Bridge can hand a supported text/photo message to the app-server queue using the same client message ID. It checks existing queued and delivered identities before adding it. A known native failure bypasses the normal idle grace period while preserving FIFO, including messages already ahead of it. An active response is not interrupted to make room.
 
 For other Bridge queue entries, the native consumer gets an idle minute before the Bridge attempts activation. Stop pauses automatic advancement. An uncertain delivery after a disconnect is not automatically repeated. Messages with unsupported rich context, explicit permission overrides, or an incompatible captured Plan mode remain in VS Code for a native retry.
@@ -118,9 +120,10 @@ To exercise native-format draft commits and deletion through the real phone UI a
 
 ```powershell
 node scripts/draft-browser-check.mjs
+node scripts/approval-browser-check.mjs --webkit
 ```
 
-This browser check requires an installed Google Chrome. CI covers the automated suite on Windows and Linux with Node 22 and 24, checks reproducible browser bundles, audits dependencies, and scans source and Git history for secrets. GitHub CodeQL and dependency updates are enabled. Security controls are informed by OWASP guidance; the project does not claim certification or an independent security audit.
+Browser checks use installed Google Chrome by default; `--webkit` uses Playwright WebKit (`npx playwright install webkit`). The approval check runs native-format fixtures through the real service and encrypted browser channel without granting any PC access. CI covers the automated suite on Windows and Linux with Node 22 and 24, checks reproducible browser bundles, audits dependencies, and scans source and Git history for secrets. GitHub CodeQL and dependency updates are enabled. Security controls are informed by OWASP guidance; the project does not claim certification or an independent security audit.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), and the [release checklist](docs/RELEASE.md). The repository contains source only: no chats, access tokens, logs, screenshots, runtime configuration, or bundled editor/engine binaries.
 

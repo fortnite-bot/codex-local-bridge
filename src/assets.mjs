@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import {ROOT,RUNTIME} from './config.mjs';
 export const assets={
   '/channel-crypto.js':['channel-crypto.js','text/javascript'],
+  '/permission-profile.js':['permission-profile.js','text/javascript'],
   '/attachments.js':['attachments.js','text/javascript'],
   '/session-controls.js':['session-controls.js','text/javascript'], '/session-controls.css':['session-controls.css','text/css'],
   '/mobile.css':['mobile.css','text/css'], '/viewport.js':['viewport.js','text/javascript'],

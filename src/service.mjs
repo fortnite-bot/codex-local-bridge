@@ -5,6 +5,7 @@ import { HttpError } from './journal.mjs';
 import { SavedQuestions, validateQuestionAnswers } from './saved-questions.mjs';
 import {messageInput} from './uploads.mjs';
 import {ItemHistory} from './item-history.mjs';
+import {reviewPermissions,approvalChoices} from '../public/permission-profile.js';
 
 const textInput = text => [{ type: 'text', text, text_elements: [] }];
 const requestKey = id => JSON.stringify(id);
@@ -588,8 +589,13 @@ export class BridgeService extends EventEmitter {
     if (request.status !== 'pending') throw new HttpError(409, 'An answer was already sent. Waiting for Codex to confirm it; refresh before trying again.', 'delivery_unknown');
     let response;
     if (['item/commandExecution/requestApproval', 'item/fileChange/requestApproval'].includes(request.method)) {
-      if (!['accept', 'decline'].includes(body.decision)) throw new HttpError(400, 'Choose Allow once or Decline.');
+      if (!approvalChoices(request.params).some(choice=>choice.decision===body.decision)) throw new HttpError(400, 'Choose an available approval response.');
       response = { decision: body.decision };
+    } else if(request.method==='item/permissions/requestApproval'){
+      if(!['accept','decline'].includes(body.decision)||body.scope&&body.scope!=='turn'||body.permissions!==undefined)throw new HttpError(400,'Choose Allow for this turn or Decline.');
+      const review=reviewPermissions(request.params.permissions);
+      if(body.decision==='accept'&&!review.supported)throw new HttpError(409,'Review this permission format in the originating Codex app. Decline remains available here.');
+      response={permissions:body.decision==='accept'?structuredClone(review.grant):{},scope:'turn'};
     } else if (request.method === 'item/tool/requestUserInput') {
       response = { answers: validateQuestionAnswers(request.params.questions || [],body) };
     } else throw new HttpError(409, 'This tool request must be handled in its originating IDE client.');
