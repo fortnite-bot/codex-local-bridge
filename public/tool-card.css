@@ -1,0 +1,20 @@
+.message.tool-card { position:relative; margin:12px 0 20px; padding:8px 10px 24px; border:1px solid #3b3b3b; border-radius:11px; background:#242424; color:#d5d5d5; }
+.tool-title,.tool-status { color:#b3b3b3; font:12px/1.5 system-ui,sans-serif; }
+.tool-preview { max-height:150px; overflow:auto; margin:10px 0 4px; scrollbar-width:thin; }
+.tool-card pre { margin:0; max-height:none; font:12px/1.6 Consolas,ui-monospace,monospace; white-space:pre; tab-size:4; overflow:visible; overflow-wrap:normal; }
+.tool-card .tool-command { color:#d8d8d8; margin-bottom:6px; }
+.tool-card pre:empty { display:none; }
+.tool-card .tool-status { position:absolute; right:10px; bottom:5px; }
+.tool-card .tool-details { padding:0; margin:0; background:transparent; border:0; }
+.tool-card .tool-toggle { display:grid; place-items:center; position:absolute; bottom:-16px; left:50%; transform:translateX(-50%); width:44px; height:36px; font-size:12px; letter-spacing:2px; color:#ccc; list-style:none; z-index:1; }
+.tool-toggle::before { content:''; position:absolute; inset:6px 3px; z-index:-1; border-radius:20px; background:#181818; border:1px solid #444; }
+.tool-toggle::-webkit-details-marker { display:none; }
+.tool-toggle:focus-visible { outline:2px solid currentColor; border-radius:18px; }
+.tool-card:has(details[open]) .tool-preview { display:none; }
+.tool-card .tool-content { margin:10px 0; }
+.tool-card .tool-content pre { overflow:auto; max-height:55vh; margin:4px 0 10px; }
+.tool-content strong { font:12px system-ui,sans-serif; color:#b3b3b3; }
+.tool-card:has(.tool-images) .tool-preview { max-height:none; }
+.tool-images img { display:block; width:auto; max-width:100%; max-height:60dvh; object-fit:contain; height:auto; border-radius:6px; margin-block:8px; }
+.message-images { display:flex; gap:8px; flex-wrap:wrap; margin-top:8px; }
+.message-images img { width:120px; max-width:100%; height:120px; object-fit:contain; border-radius:10px; }

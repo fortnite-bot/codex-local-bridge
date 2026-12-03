@@ -1,0 +1,132 @@
+/* Covers the iPhone 13 Pro in portrait and landscape, including Safari chrome. */
+:root {
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+}
+.chat-panels { display:contents; }
+@media (max-width:700px), (hover:none) and (pointer:coarse) and (max-width:1000px) {
+  html, body { height:100%; overflow:hidden; }
+  body { -webkit-text-size-adjust:100%; }
+  .app, .login {
+    position:absolute;
+    top:var(--viewport-top, 0px);
+    width:100%;
+    height:var(--viewport-height, 100dvh);
+    min-height:0;
+  }
+  .app { grid-template-columns:minmax(0, 1fr); overflow:hidden; }
+  .app.chat-open aside, .app:not(.chat-open) main { display:none; }
+  #back { display:block; }
+  aside {
+    padding:calc(16px + var(--safe-top)) max(16px, var(--safe-right)) max(8px, var(--safe-bottom)) max(16px, var(--safe-left));
+    border-right:0;
+  }
+  aside footer { gap:8px; }
+  aside footer button { min-height:44px; font-size:12px; }
+  input:not([type=radio]):not([type=checkbox]), textarea, select,
+  #search, .composer textarea, dialog input, dialog textarea, dialog select {
+    font-size:max(16px, 1rem);
+  }
+  input, select { min-width:0; }
+  button, .queued-actions button, .queued-more summary,
+  .schedule-card button, .tool-card .tool-toggle { min-height:44px; }
+  .tool-card .tool-toggle { bottom:-20px; }
+  .chat-header {
+    flex-shrink:0;
+    gap:6px;
+    min-height:0;
+    padding:calc(8px + var(--safe-top)) max(12px, var(--safe-right)) 8px max(6px, var(--safe-left));
+  }
+  .chat-heading h2 { font-size:15px; }
+  .chat-heading p { max-width:100%; font-size:11px; }
+  .pill { font-size:11px; padding:5px 7px; }
+  .stream-state, .message .role, .eyebrow { font-size:11px; }
+  #resume-goal { max-width:88px; padding:6px 8px; font-size:12px; }
+  .owner-note {
+    flex-shrink:0;
+    margin:6px max(12px, var(--safe-right)) 0 max(12px, var(--safe-left));
+    padding:8px 10px;
+    font-size:12px;
+  }
+  .messages {
+    padding:16px max(16px, var(--safe-right)) 20px max(16px, var(--safe-left));
+    overscroll-behavior-y:contain;
+    scroll-padding-block:16px;
+  }
+  .message { font-size:1rem; }
+  .chat-panels {
+    display:block;
+    flex-shrink:0;
+    min-height:0;
+    max-height:25%;
+    overflow:auto;
+    overscroll-behavior-y:contain;
+  }
+  .chat-panels .approvals, .chat-panels .queued-panel, .chat-panels .scheduled-panel {
+    max-height:none;
+    overflow:visible;
+    margin-right:max(12px, var(--safe-right));
+    margin-left:max(12px, var(--safe-left));
+  }
+  .chat-panels .approvals { padding:0; }
+  .queued-panel>summary, .scheduled-panel>summary {
+    min-height:44px;
+    padding-block:12px;
+  }
+  .composer {
+    margin:6px max(12px, var(--safe-right)) max(8px, var(--safe-bottom)) max(12px, var(--safe-left));
+    padding:6px;
+  }
+  .composer textarea {
+    min-height:40px;
+    max-height:min(160px, calc(var(--viewport-height, 100dvh) * .24));
+    padding:8px 10px;
+    resize:none;
+  }
+  .composer-options {
+    min-width:min(240px, calc(100vw - 56px - var(--safe-left) - var(--safe-right)));
+    max-height:calc(var(--viewport-height, 100dvh) - 155px - var(--safe-top));
+    overflow:auto;
+  }
+  .composer-options kbd { display:none; }
+  dialog[open] {
+    position:absolute;
+    top:calc(var(--viewport-top, 0px) + var(--safe-top) + 12px);
+    bottom:auto;
+    margin:0 auto;
+    width:calc(100% - 24px - var(--safe-left) - var(--safe-right));
+    max-width:520px;
+    max-height:calc(var(--viewport-height, 100dvh) - var(--safe-top) - var(--safe-bottom) - 24px);
+    padding:20px;
+    overflow:auto;
+    overscroll-behavior:contain;
+    scroll-padding:16px;
+  }
+  dialog h2 { font-size:22px; }
+  .dialog-actions { flex-wrap:wrap; }
+  .schedule-fields { grid-template-columns:minmax(0, 1fr); }
+  .notice {
+    top:calc(var(--viewport-top, 0px) + var(--safe-top) + 8px);
+    bottom:auto;
+    width:calc(100% - 32px - var(--safe-left) - var(--safe-right));
+    max-height:25%;
+    overflow:auto;
+  }
+  .login {
+    overflow:auto;
+    padding:calc(16px + var(--safe-top)) max(16px, var(--safe-right)) max(16px, var(--safe-bottom)) max(16px, var(--safe-left));
+  }
+  .login-card { padding:24px; }
+  .compact-viewport .chat-panels { max-height:16%; }
+  .compact-viewport .composer textarea { max-height:64px; }
+  .compact-viewport #workspace-label { display:none; }
+  .compact-viewport .owner-note { padding:4px 8px; gap:8px; font-size:11px; line-height:1.4; }
+  .compact-viewport #attach { min-width:64px; padding:8px; }
+  .compact-viewport .owner-note { display:none; }
+  .compact-viewport .image-draft { width:56px; }
+  .compact-viewport .image-draft img { width:48px; height:48px; }
+  .compact-viewport .image-drafts { padding-block:2px; }
+}
+

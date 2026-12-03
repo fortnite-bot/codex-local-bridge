@@ -1,0 +1,10 @@
+{
+  "name":"codex-bridge-owner",
+  "displayName":"Codex Bridge connection",
+  "publisher":"local",
+  "version":"1.0.0",
+  "engines":{"vscode":"^1.96.2"},
+  "main":"./extension.cjs",
+  "activationEvents":["*","onUri"],
+  "extensionKind":["ui"]
+}

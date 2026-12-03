@@ -1,0 +1,31 @@
+{
+  "name": "codex-local-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "One local Codex backend shared by VS Code and a phone browser",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "setup": "node scripts/setup.mjs",
+    "start": "node src/server.mjs",
+    "test": "node --test test/*.test.mjs",
+    "smoke": "node scripts/smoke.mjs",
+    "build:wire": "esbuild src/wire.mjs --bundle --platform=browser --format=esm --minify --outfile=public/wire.js",
+    "build:crypto": "esbuild src/channel-crypto.mjs --bundle --platform=browser --format=esm --minify --outfile=public/channel-crypto.js",
+    "check:release": "node scripts/check-release.mjs"
+  },
+  "dependencies": {
+    "@js-temporal/polyfill": "0.5.1",
+    "acorn": "8.19.0",
+    "qrcode": "1.5.4",
+    "ws": "8.23.1"
+  },
+  "devDependencies": {
+    "@bufbuild/protobuf": "2.17.0",
+    "esbuild": "0.28.2",
+    "playwright": "1.65.2"
+  },
+  "license": "MIT"
+}

@@ -1,0 +1,144 @@
+const byId = id => document.getElementById(id);
+const field = byId('message');
+const form = byId('composer');
+const menu = byId('composer-options');
+const more = byId('composer-more');
+const send = byId('queue');
+const steer = byId('steer');
+const stop = byId('stop');
+
+export function closeComposerOptions() {
+  menu.hidden = true;
+  more.setAttribute('aria-expanded', 'false');
+}
+
+export function renderComposer(detail, busy, stopping) {
+  const draft = Boolean(field.value.trim() || Number(form.dataset.imageCount));
+  busy ||= form.dataset.uploading==='true';
+  const active = Boolean(detail?.activeTurn);
+  const canSteer = Boolean(detail?.controlled && active);
+  const canStop = Boolean(detail?.controlled && (active || detail.goal?.status === 'active'));
+  const queue = Boolean(detail && (!detail.controlled || active));
+  const steerFirst = canSteer && localStorage.getItem('bridge-follow-up') === 'steer';
+  const resume = detail?.controlled && !active && !draft && !canStop && detail.turns?.[0]?.status === 'interrupted';
+  const primary = resume ? 'resume' : queue ? steerFirst ? 'steer' : 'queue' : 'start';
+  const label = {resume:'Resume',queue:'Queue message',steer:'Steer',start:'Send message'}[primary];
+  const touch=matchMedia('(pointer:coarse)').matches;
+  send.hidden = canStop && (!draft || busy);
+  send.disabled = !detail || busy || (!draft && !resume);
+  send.dataset.action = primary;
+  send.value = primary;
+  send.setAttribute('aria-label', label);
+  send.title = label + (touch?'':' (Enter)');
+  steer.value = steerFirst ? 'queue' : 'steer';
+  byId('alternate-label').textContent = steerFirst ? 'Queue instead' : 'Steer now';
+  steer.hidden = !canSteer || !draft;
+  steer.disabled = !canSteer || !draft || busy;
+  const preference = byId('followup-preference');
+  preference.hidden = !canSteer;
+  preference.textContent = steerFirst ? 'Use Queue by default' : 'Use Steer by default';
+  stop.hidden = !canStop || (draft && !busy);
+  stop.disabled = stopping;
+  const stopLabel = stopping ? 'Stopping…' : active ? 'Stop response' : 'Pause goal';
+  stop.setAttribute('aria-label', stopLabel);
+  stop.title = stopLabel;
+  byId('schedule').disabled = !detail || busy;
+  more.disabled = !detail;
+  byId('delivery-note').textContent = touch
+    ? 'Tap '+label+' to submit. Return adds a new line.'
+    : canSteer
+    ? label+' with Enter. More actions offers the other delivery mode.'
+    : queue ? 'Enter queues a follow-up for this chat.' : 'Enter sends. Shift+Enter adds a new line.';
+}
+
+export function wireComposer(render) {
+  byId('followup-preference').onclick=()=>{
+    localStorage.setItem('bridge-follow-up',localStorage.getItem('bridge-follow-up')==='steer'?'queue':'steer');
+    render();
+  };
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+  byId('steer-shortcut').textContent = mac ? '⌘⇧↵' : 'Ctrl+Shift+↵';
+  steer.setAttribute('aria-keyshortcuts', mac ? 'Meta+Shift+Enter' : 'Control+Shift+Enter');
+  field.addEventListener('input', render);
+  field.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229 || event.altKey) return;
+    if (matchMedia('(pointer:coarse)').matches && !event.ctrlKey && !event.metaKey) return;
+    if (event.shiftKey && !(event.ctrlKey || event.metaKey)) return;
+    event.preventDefault();
+    const action = event.shiftKey ? steer : send;
+    if (!event.repeat && !action.disabled && !action.hidden) form.requestSubmit(action);
+  });
+  more.addEventListener('click', () => {
+    if (!menu.hidden) return closeComposerOptions();
+    menu.hidden = false;
+    more.setAttribute('aria-expanded', 'true');
+  });
+  document.addEventListener('pointerdown', event => {
+    if (!event.target.closest('.composer-tools')) closeComposerOptions();
+  });
+  document.addEventListener('focusin', event => {
+    if (!menu.hidden && !event.target.closest('.composer-tools')) closeComposerOptions();
+  });
+  menu.addEventListener('click', () => closeComposerOptions());
+  form.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !menu.hidden) {
+      closeComposerOptions();
+      more.focus();
+      event.preventDefault();
+    }
+  });
+}
+
+function windowLabel({minutes, period}) {
+  if (!minutes) return period === 'primary' ? 'Primary limit' : 'Secondary limit';
+  if (minutes === 10080) return 'Weekly limit';
+  if (minutes % 1440 === 0) return minutes / 1440 + '-day limit';
+  if (minutes % 60 === 0) return minutes / 60 + '-hour limit';
+  return minutes + '-minute limit';
+}
+
+export function wireUsage(api) {
+  const dialog = byId('usage-dialog');
+  const content = byId('usage-content');
+  const refresh = byId('refresh-usage');
+  async function load() {
+    if (refresh.disabled) return;
+    refresh.disabled = true;
+    content.textContent = 'Loading limits…';
+    try {
+      const { windows } = await api('/api/usage');
+      content.replaceChildren();
+      if (!windows.length) content.textContent = 'Codex has no usage limits to display for this account.';
+      for (const window of windows) {
+        const row = document.createElement('section');
+        const label = document.createElement('h3');
+        label.textContent = window.label + ' · ' + windowLabel(window);
+        const percent = document.createElement('strong');
+        percent.textContent = window.remainingPercent + '% left';
+        const meter = document.createElement('meter');
+        meter.min = 0;
+        meter.max = 100;
+        meter.value = window.remainingPercent;
+        meter.setAttribute('aria-label', label.textContent + ' remaining');
+        row.append(label, percent, meter);
+        if (window.resetsAt) {
+          const reset = document.createElement('small');
+          const when = new Date(window.resetsAt * 1000);
+          reset.textContent = 'Resets ' + when.toLocaleString(undefined, {dateStyle:'medium', timeStyle:'short'});
+          row.append(reset);
+        }
+        content.append(row);
+      }
+    } catch {
+      content.textContent = 'Usage is unavailable. Try refreshing.';
+    } finally {
+      refresh.disabled = false;
+    }
+  }
+  for (const id of ['composer-usage', 'sidebar-usage']) byId(id).onclick = () => {
+    dialog.showModal();
+    load();
+  };
+  byId('close-usage').onclick = () => dialog.close();
+  refresh.onclick = load;
+}

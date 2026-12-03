@@ -1,0 +1,36 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import {ROOT,RUNTIME} from './config.mjs';
+export const assets={
+  '/channel-crypto.js':['channel-crypto.js','text/javascript'],
+  '/attachments.js':['attachments.js','text/javascript'],
+  '/session-controls.js':['session-controls.js','text/javascript'], '/session-controls.css':['session-controls.css','text/css'],
+  '/mobile.css':['mobile.css','text/css'], '/viewport.js':['viewport.js','text/javascript'],
+  '/tool-format.js':['tool-format.js','text/javascript'], '/tool-card.js':['tool-card.js','text/javascript'], '/tool-card.css':['tool-card.css','text/css'],
+  '/wire.js':['wire.js','text/javascript'],
+  '/':['index.html','text/html'], '/app.js':['app.js','text/javascript'], '/requests.js':['requests.js','text/javascript'],
+  '/live-socket.js':['live-socket.js','text/javascript'], '/queue.js':['queue.js','text/javascript'], '/live-state.js':['live-state.js','text/javascript'],
+  '/style.css':['style.css','text/css'], '/scheduling.css':['scheduling.css','text/css'], '/questions.css':['questions.css','text/css'],
+  '/composer.js':['composer.js','text/javascript'], '/composer.css':['composer.css','text/css'],
+  '/sw.js':['sw.js','text/javascript']
+};
+export const assetContents=Object.fromEntries(Object.values(assets).map(([file])=>[file,fs.readFileSync(path.join(ROOT,'public',file))]));
+export const buildId=crypto.createHash('sha256').update(Object.values(assetContents).join('\n')).digest('hex').slice(0,20);
+export const shellPaths=Object.keys(assets).filter(p=>p!=='/sw.js');
+
+const buildRoot=path.join(RUNTIME,'web-builds');
+const buildDir=path.join(buildRoot,buildId);
+fs.mkdirSync(buildDir,{recursive:true});
+for(const [file,buffer]of Object.entries(assetContents)){
+  let text=buffer.toString();
+  if(file.endsWith('.js') && file!=='sw.js')text=text.replace(/(['"])(\.\/?[\w./-]+\.js)\1/g,(match,quote,url)=>quote+url+'?v='+buildId+quote);
+  if(file==='index.html')text=text.replace(/((?:src|href)=["'])(\/[\w.-]+\.(?:js|css))(["'])/g,(match,before,url,after)=>before+url+'?v='+buildId+after);
+  text=text.replaceAll('__BRIDGE_BUILD__',buildId).replace('__BRIDGE_SHELL_PATHS__',JSON.stringify(shellPaths.map(p=>p+'?v='+buildId)));
+  fs.writeFileSync(path.join(buildDir,file),text);
+}
+export function staticAsset(pathname,version=buildId) {
+  const file=assets[pathname]?.[0];
+  if(!file || !/^[0-9a-f]{20}$/.test(version))return null;
+  try{return fs.readFileSync(path.join(buildRoot,version,file));}catch{return null;}
+}

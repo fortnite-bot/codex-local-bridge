@@ -1,0 +1,109 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { MessageScheduler, scheduleTime, deliveryId } from '../src/scheduler.mjs';
+import { Journal, HttpError } from '../src/journal.mjs';
+
+const START = Date.parse('2026-12-03T10:00:00Z');
+function fixture(t, options = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-bridge-schedules-'));
+  t.after(() => {
+    const target = fs.realpathSync(dir), parent = fs.realpathSync(os.tmpdir());
+    if (path.dirname(target) !== parent || !path.basename(target).startsWith('codex-bridge-schedules-')) throw new Error('Unexpected cleanup path');
+    fs.rmSync(target, { recursive: true, force: true });
+  });
+  let now = START, online = true, calls = [];
+  const file = path.join(dir,'schedules.json'), journal = new Journal(path.join(dir,'receipts.jsonl'));
+  const config = {
+    file, now: () => now, ready: () => online,
+    receipt: id => journal.entries.get(id),
+    deliver: (job, id) => journal.run(id, `send:${job.threadId}`, { mode: job.mode, text: job.text }, async () => {
+      calls.push(job);
+      if (options.action) return options.action(job);
+      return { threadId: job.threadId, status: job.mode === 'queue' ? 'queued' : 'steered', queuedId: 'queue-item' };
+    })
+  };
+  return { file, journal, config, scheduler: new MessageScheduler(config), calls,
+    advance: ms => { now += ms; }, online: value => { online = value; } };
+}
+const message = extra => ({ threadId:'thread1', threadTitle:'Test chat', text:'Run the next check', mode:'queue', dueLocal:'2026-12-03T11:01', timeZone:'Europe/Amsterdam', ...extra });
+function simulateClaim(file) {
+  const data = JSON.parse(fs.readFileSync(file,'utf8')); data.jobs[0].status = 'dispatching';
+  fs.writeFileSync(file, JSON.stringify(data));
+}
+
+test('Amsterdam schedules resolve winter/summer offsets and reject ambiguous times', () => {
+  assert.equal(Date.parse(scheduleTime('2027-01-05T12:00','Europe/Amsterdam',START).dueAt),Date.parse('2027-01-05T11:00Z'));
+  assert.equal(Date.parse(scheduleTime('2027-07-05T12:00','Europe/Amsterdam',START).dueAt),Date.parse('2027-07-05T10:00Z'));
+  for (const local of ['2027-03-28T02:30','2027-10-31T02:30','2027-02-30T12:00']) assert.throws(()=>scheduleTime(local,'Europe/Amsterdam',START),/invalid or ambiguous/);
+  assert.throws(()=>scheduleTime('2026-12-03T10:59','Europe/Amsterdam',START),/future/);
+});
+
+test('a scheduled message survives restart and overlapping ticks deliver it once', async t => {
+  const f = fixture(t); const job = f.scheduler.create(message());
+  const restarted = new MessageScheduler(f.config);
+  await restarted.tick(); assert.equal(f.calls.length,0);
+  f.advance(60001); await Promise.all([restarted.tick(),restarted.tick()]); await restarted.tick();
+  assert.equal(f.calls.length,1); assert.equal(f.calls[0].text,'Run the next check');
+  assert.equal(restarted.get(job.id).status,'delivered');
+});
+
+test('edited timing/text takes effect and cancellation persists across restart', async t => {
+  const f = fixture(t), job = f.scheduler.create(message());
+  f.scheduler.update(job.id, message({text:'Edited instruction',dueLocal:'2026-12-03T11:02'}));
+  f.advance(60001); await f.scheduler.tick(); assert.equal(f.calls.length,0);
+  const cancelled = f.scheduler.cancel(job.id); assert.equal(cancelled.status,'cancelled');
+  f.advance(120000); const restarted = new MessageScheduler(f.config); await restarted.tick();
+  assert.equal(f.calls.length,0); assert.equal(restarted.get(job.id).status,'cancelled');
+});
+
+test('an edited pending message delivers the revised content at the revised time', async t => {
+  const f=fixture(t),job=f.scheduler.create(message());
+  f.scheduler.update(job.id,message({text:'Revised',dueLocal:'2026-12-03T11:02'}));
+  f.advance(120001);await f.scheduler.tick();assert.equal(f.calls.length,1);assert.equal(f.calls[0].text,'Revised');
+});
+
+test('Queue waits for reconnection, while a stale Steer is skipped', async t => {
+  const f=fixture(t); f.online(false);
+  const queue=f.scheduler.create(message()),steer=f.scheduler.create(message({mode:'steer'}));
+  f.advance(60001);await f.scheduler.tick();assert.equal(f.calls.length,0);assert.equal(f.scheduler.list()[0].waitingForPc,true);
+  f.advance(60001); f.online(true);await f.scheduler.tick();
+  assert.equal(f.calls.length,1);assert.equal(f.calls[0].mode,'queue');
+  assert.equal(f.scheduler.get(queue.id).status,'delivered');assert.equal(f.scheduler.get(steer.id).status,'failed');
+});
+
+test('a Steer with no active response is reported as failed without Queue fallback', async t => {
+  const f=fixture(t,{action:()=>{throw new HttpError(409,'No response is running. Steer was not sent.','no_active_turn');}});
+  const job=f.scheduler.create(message({mode:'steer'}));f.advance(60001);await f.scheduler.tick();await f.scheduler.tick();
+  assert.equal(f.calls.length,1);assert.equal(f.calls[0].mode,'steer');assert.equal(f.scheduler.get(job.id).status,'failed');
+});
+
+test('crash after a completed delivery receipt does not send the message again', async t => {
+  const f=fixture(t),job=f.scheduler.create(message());simulateClaim(f.file);
+  await f.config.deliver(job,deliveryId(job.id));assert.equal(f.calls.length,1);
+  f.advance(60001);const recovered=new MessageScheduler(f.config);await recovered.tick();
+  assert.equal(recovered.get(job.id).status,'delivered');assert.equal(f.calls.length,1);
+});
+
+test('an uncertain in-flight delivery is never re-sent after restart', async t => {
+  const f=fixture(t),job=f.scheduler.create(message());simulateClaim(f.file);
+  await f.journal.append({id:deliveryId(job.id),state:'pending',at:new Date(START).toISOString()});
+  f.advance(60001);const recovered=new MessageScheduler(f.config);await recovered.tick();
+  assert.equal(recovered.get(job.id).status,'unknown');assert.equal(f.calls.length,0);
+});
+
+test('a crash before the delivery journal was written returns safely to scheduled', async t => {
+  const f=fixture(t),job=f.scheduler.create(message());simulateClaim(f.file);
+  f.advance(60001);const recovered=new MessageScheduler(f.config);await recovered.tick();
+  assert.equal(recovered.get(job.id).status,'delivered');assert.equal(f.calls.length,1);
+});
+
+test('an in-flight message cannot be cancelled while delivery may already occur', async t => {
+  let finish;const gate=new Promise(r=>finish=r);
+  const f=fixture(t,{action:()=>gate}),job=f.scheduler.create(message());f.advance(60001);
+  const dispatch=f.scheduler.tick();await new Promise(setImmediate);
+  assert.throws(()=>f.scheduler.cancel(job.id),/already started delivery/);
+  finish({status:'queued'});await dispatch;assert.equal(f.scheduler.get(job.id).status,'delivered');
+});

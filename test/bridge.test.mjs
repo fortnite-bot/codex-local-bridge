@@ -1,0 +1,182 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Journal } from '../src/journal.mjs';
+import { BridgeService } from '../src/service.mjs';
+import { EventEmitter } from 'node:events';
+
+function removeTestDirectory(dir) {
+  const resolved = fs.realpathSync(dir), temp = fs.realpathSync(os.tmpdir());
+  if (path.dirname(resolved) !== temp || !path.basename(resolved).startsWith('codex-bridge-')) throw new Error('Refusing to delete an unexpected path');
+  fs.rmSync(resolved, { recursive: true, force: true });
+}
+
+test('a repeated remote action executes once, including after a bridge restart', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-bridge-receipt-'));
+  t.after(() => removeTestDirectory(dir));
+  const file = path.join(dir, 'receipts.jsonl'); const j = new Journal(file); let calls = 0;
+  const action = async () => { calls++; await new Promise(r => setTimeout(r, 10)); return { turnId: 'turn1' }; };
+  const [a,b] = await Promise.all([j.run('request_1234567890', 'send:t1', { text: 'hello' }, action), j.run('request_1234567890', 'send:t1', { text: 'hello' }, action)]);
+  assert.deepEqual(a,b); assert.equal(calls,1);
+  assert.deepEqual(await new Journal(file).run('request_1234567890', 'send:t1', { text: 'hello' }, action), a);
+  assert.equal(calls,1);
+  await assert.rejects(j.run('request_1234567890', 'send:t1', { text: 'different' }, action), /different action/);
+});
+
+test('an uncertain action is never automatically repeated', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-bridge-uncertain-'));
+  t.after(() => removeTestDirectory(dir));
+  const file = path.join(dir, 'receipts.jsonl'); const j = new Journal(file); let calls = 0;
+  const action = async () => { calls++; throw new Error('connection lost after send'); };
+  await assert.rejects(j.run('uncertain_123456789', 'send:t1', {}, action));
+  await assert.rejects(new Journal(file).run('uncertain_123456789', 'send:t1', {}, action), /may have been delivered/);
+  assert.equal(calls,1);
+});
+
+class FakeRpc extends EventEmitter {
+  constructor() { super(); this.epoch=1; this.calls=[]; }
+  async request(method, params) {
+    this.calls.push({method,params});
+    if (method === 'thread/turns/list') return {data:[{id:'current',status:'inProgress'}]};
+    return {};
+  }
+}
+test('Stop refuses a stale turn without interrupting the new one', async () => {
+  const rpc = new FakeRpc(), s = new BridgeService(rpc,{workspaces:[process.cwd()]});
+  await assert.rejects(s.stop('thread1','stale'), /no longer active/);
+  assert.equal(rpc.calls.some(c=>c.method==='turn/interrupt'),false);
+});
+test('Stop pauses a running goal before interrupting its current response', async () => {
+  const rpc = new FakeRpc(); const base = rpc.request.bind(rpc);
+  rpc.request = async (m,p) => m==='thread/goal/get' ? (rpc.calls.push({method:m,params:p}),{goal:{status:'active'}}) : base(m,p);
+  const s = new BridgeService(rpc,{workspaces:[process.cwd()]});
+  const result = await s.stop('thread1','current');
+  const pause = rpc.calls.findIndex(c=>c.method==='thread/goal/set');
+  const stop = rpc.calls.findIndex(c=>c.method==='turn/interrupt');
+  assert.ok(pause>=0&&stop>pause); assert.equal(result.goalPaused,true);
+  assert.equal(rpc.calls[pause].params.origin,'user');
+});
+test('new chats cannot select an unconfigured folder', async () => {
+  const rpc = new FakeRpc(), s = new BridgeService(rpc,{workspaces:[process.cwd()]});
+  await assert.rejects(s.create({workspace:path.parse(process.cwd()).root,text:'hello'}),/configured workspace/);
+  assert.equal(rpc.calls.length,0);
+});
+test('an active steer carries the exact turn precondition to Codex', async () => {
+  const rpc = new FakeRpc();
+  const base = rpc.request.bind(rpc);
+  rpc.request = async (m,p) => m==='turn/steer' ? (rpc.calls.push({method:m,params:p}),{turnId:'current'}) : base(m,p);
+  const s = new BridgeService(rpc,{workspaces:[process.cwd()]});
+  const result = await s.send('thread1',{text:'do this next',mode:'steer',expectedTurnId:'current',requestId:'request_1234567890'});
+  assert.equal(result.status,'steered');
+  assert.equal(rpc.calls.find(c=>c.method==='turn/steer').params.expectedTurnId,'current');
+});
+
+test('opening a saved phone view never takes its writer from the primary editor', async () => {
+  const rpc=new FakeRpc();let resumed=false;
+  rpc.request=async(method,params)=>{
+    rpc.calls.push({method,params});
+    if(method==='thread/read')return {thread:{id:'thread1',status:{type:resumed?'idle':'notLoaded'}}};
+    if(method==='thread/resume'){resumed=true;return {};}
+    if(method==='thread/turns/list'||method==='thread/items/list')return {data:[]};
+    return {};
+  };
+  const s=new BridgeService(rpc,{workspaces:[process.cwd()]});
+  const detail=await s.read('thread1');assert.equal(detail.controlled,false);assert.equal(detail.thread.status.type,'notLoaded');
+  assert.equal(rpc.calls.some(c=>c.method==='thread/resume'),false);
+});
+
+test('a real ownership conflict remains readable and still accepts Queue', async () => {
+  const rpc=new FakeRpc();
+  rpc.request=async(method,params)=>{
+    rpc.calls.push({method,params});
+    if(method==='thread/read')return {thread:{id:'thread1',status:{type:'notLoaded'}}};
+    if(method==='thread/resume')throw new Error('thread already has an active writer');
+    if(method==='thread/turns/list'||method==='thread/items/list')return {data:[]};
+    if(method==='thread/queue/add')return {queuedSubmission:{id:'queued1'}};
+    if(method==='thread/queue/list')return {data:[{id:'queued1'}]};
+    return {};
+  };
+  const s=new BridgeService(rpc,{workspaces:[process.cwd()]});
+  assert.equal((await s.read('thread1')).controlled,false);
+  const queued=await s.send('thread1',{mode:'queue',text:'Next step',requestId:'request_1234567890'});
+  await new Promise(setImmediate);
+  assert.equal(queued.status,'queued');assert.equal(rpc.calls.some(c=>c.method==='turn/steer'),false);
+});
+
+test('Queue fallback waits an idle minute before starting its existing native submission', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const rpc=new FakeRpc();
+  rpc.request=async(method,params)=>{
+    rpc.calls.push({method,params});
+    if(method==='thread/queue/add')return {queuedSubmission:{id:'queued1'}};
+    if(method==='thread/queue/list')return {data:[{id:'queued1'}]};
+    if(method==='thread/turns/list')return {data:[]};
+    return {};
+  };
+  const s=new BridgeService(rpc,{workspaces:[process.cwd()]});
+  await s.send('thread1',{mode:'queue',text:'Next step',requestId:'request_1234567890'});
+  await new Promise(setImmediate);
+  assert.equal(rpc.calls.some(c=>c.method==='thread/queue/start'),false);
+  t.mock.timers.tick(60000);await new Promise(setImmediate);
+  assert.equal(rpc.calls.find(c=>c.method==='thread/queue/start').params.queuedSubmissionId,'queued1');
+});
+
+test('live running commands are visible before saved history catches up', async () => {
+  const rpc=new FakeRpc();
+  rpc.request=async(method,params)=>{
+    rpc.calls.push({method,params});
+    if(method==='thread/read')return {thread:{id:'thread1',status:{type:'active'}}};
+    if(method==='thread/turns/list'||method==='thread/items/list')return {data:[]};
+    return {};
+  };
+  const s=new BridgeService(rpc,{workspaces:[process.cwd()]});
+  rpc.emit('notification',{method:'turn/started',params:{threadId:'thread1',turn:{id:'live-turn',status:'inProgress'}}});
+  rpc.emit('notification',{method:'item/started',params:{threadId:'thread1',turnId:'live-turn',item:{id:'cmd1',type:'commandExecution',command:'Start-Sleep -Seconds 25',status:'inProgress'}}});
+  const detail=await s.read('thread1');assert.equal(detail.activeTurn.id,'live-turn');assert.equal(detail.items[0].item.status,'inProgress');
+  rpc.emit('notification',{method:'item/completed',params:{threadId:'thread1',turnId:'live-turn',item:{id:'cmd1',type:'commandExecution',status:'completed'}}});
+  rpc.emit('notification',{method:'turn/completed',params:{threadId:'thread1',turn:{id:'live-turn',status:'completed'}}});
+  assert.equal((await s.read('thread1')).activeTurn,null);
+  assert.equal((await s.read('thread1')).items[0].item.status,'completed','Completed events remain visible while saved history catches up');
+});
+
+test('background saved-progress snapshots never request the other app writer', async () => {
+  const rpc=new FakeRpc();
+  rpc.request=async(method,params)=>{
+    rpc.calls.push({method,params});
+    if(method==='thread/read')return {thread:{id:'thread1',status:{type:'notLoaded'}}};
+    if(method==='thread/turns/list'||method==='thread/items/list')return {data:[]};
+    return {};
+  };
+  const s=new BridgeService(rpc,{workspaces:[process.cwd()]});
+  assert.equal((await s.read('thread1',undefined,{connect:false})).controlled,false);
+  assert.equal(rpc.calls.some(c=>c.method==='thread/resume'),false);
+});
+
+test('Stop uses an exact live turn without reading historical turns',async()=>{
+  const rpc=new FakeRpc(),s=new BridgeService(rpc,{workspaces:[]});
+  rpc.emit('notification',{method:'turn/started',params:{threadId:'t',turn:{id:'one',status:'inProgress'}}});
+  await s.stop('t','one');
+  assert.deepEqual(rpc.calls.map(c=>c.method),['thread/resume','thread/goal/get','turn/interrupt']);
+});
+test('a conflicting request ID is refused while the first receipt is being flushed',async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'codex-bridge-journal-'));
+  t.after(()=>removeTestDirectory(dir));
+  const journal=new Journal(path.join(dir,'receipts')),id='collision_123456789';
+  let release;journal.writing=new Promise(r=>{release=r;});
+  let invoked=0;const action=()=>++invoked;
+  const first=journal.run(id,'test',{text:'one'},action);
+  await assert.rejects(journal.run(id,'test',{text:'two'},action),/different action/);
+  const retry=journal.run(id,'test',{text:'one'},action);
+  assert.equal(invoked,0);release();
+  assert.deepEqual(await Promise.all([first,retry]),[1,1]);
+});
+
+test('goal mutations respect native ownership before changing stored goal state',async()=>{
+  const rpc=new FakeRpc();
+  rpc.request=async(method,params)=>{rpc.calls.push({method,params});throw Error('thread already has an active writer');};
+  const service=new BridgeService(rpc,{workspaces:[]});
+  await assert.rejects(service.goal('thread1',{action:'edit',objective:'A new objective'}),error=>error.code==='other_owner');
+  assert.deepEqual(rpc.calls.map(call=>call.method),['thread/resume']);
+});

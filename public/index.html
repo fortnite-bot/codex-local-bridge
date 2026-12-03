@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#101611">
+  <meta name="bridge-build" content="__BRIDGE_BUILD__">
+  <title>Codex Bridge</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/scheduling.css">
+  <link rel="stylesheet" href="/questions.css">
+  <link rel="stylesheet" href="/composer.css">
+  <link rel="stylesheet" href="/tool-card.css">
+  <link rel="stylesheet" href="/mobile.css">
+  <link rel="stylesheet" href="/session-controls.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <section id="reconnecting" class="login"><div class="login-card"><span class="eyebrow">YOUR PC, FROM HERE</span><h1>Connecting to your PC…</h1><p>Keep Tailscale connected on your phone, and keep the PC powered on and signed in.</p><p role="status">This page reconnects automatically.</p></div></section>
+  <section id="login" class="login" hidden>
+    <div class="login-card"><span class="eyebrow">YOUR PC, FROM HERE</span><h1>Codex Bridge</h1>
+      <p>Connect to the Codex sessions running on your computer.</p>
+      <form id="login-form"><label for="access-code">Bridge access code</label><input id="access-code" type="password" autocomplete="current-password" required><button>Connect</button></form>
+      <p id="login-error" role="alert"></p>
+    </div>
+  </section>
+  <div id="app" class="app" hidden>
+    <aside id="sidebar">
+      <header class="brand"><div><span class="eyebrow">LOCAL WORK, WITH YOU</span><h1>Codex Bridge</h1></div><button id="new-chat" class="icon" aria-label="Start new chat">＋</button></header>
+      <div class="connection"><span id="connection-dot" class="dot"></span><span id="host-label">Connecting…</span></div>
+      <input id="search" type="search" placeholder="Find a chat" aria-label="Find a chat">
+      <nav id="threads" aria-label="Codex chats"></nav>
+      <button id="more-chats" class="subtle" hidden>Load more chats</button>
+      <footer><button id="connect-phone" class="subtle">Connect phone</button><button id="all-schedules" class="subtle">Schedules</button><button id="sidebar-usage" class="subtle" aria-haspopup="dialog">Usage</button><button id="logout" class="subtle">Disconnect</button></footer>
+    </aside>
+    <main>
+      <section id="empty" class="empty"><span class="mark">⌘</span><h2>Your work is here.</h2><p>Open a chat to check progress or start something on your PC.</p><button id="empty-new">Start a local chat</button></section>
+      <section id="chat" class="chat" hidden>
+        <header class="chat-header"><button id="back" class="icon" aria-label="Back to chats">‹</button><div class="chat-heading"><h2 id="chat-title"></h2><p id="workspace-label"></p><span id="stream-state" class="stream-state">Connecting…</span></div><span id="run-state" class="pill"></span><button id="resume-goal" class="subtle" hidden>Resume goal</button><div class="chat-actions"><button id="chat-actions" type="button" class="icon" aria-label="Chat actions" aria-expanded="false" aria-controls="chat-options">⋯</button><div id="chat-options" class="composer-options" hidden><button id="archive-chat" type="button">Archive chat</button></div></div></header>
+        <div id="owner-note" class="owner-note" hidden><span><strong>Queue is available.</strong> Live controls need a Bridge connection. Release this chat in the original app, then tap Connect.</span><button id="attach" class="subtle">Connect</button></div>
+        <div id="messages" class="messages" role="log" aria-label="Chat messages"><button id="older" class="subtle" hidden>Load earlier messages</button><div id="message-items"></div></div>
+        <div class="chat-panels">
+        <details id="goal-panel" class="goal-panel" hidden><summary><span id="goal-state"></span><span id="goal-summary"></span></summary><p id="goal-objective"></p><p id="goal-usage" class="muted"></p><div class="goal-actions"><button id="pause-goal" class="subtle" type="button">Pause</button><button id="edit-goal" class="subtle" type="button">Edit</button><button id="delete-goal" class="subtle" type="button">Delete goal</button></div></details>
+        <section id="approvals" class="approvals" aria-label="Questions and approvals" aria-live="polite"></section>
+        <details id="queued-panel" class="queued-panel" aria-label="Queued messages" open hidden><summary>Queued messages <span id="queued-count"></span></summary><p id="queued-help"></p><div id="queued-messages" class="queued-messages" aria-live="polite"></div><button id="more-queued" class="subtle" type="button" hidden>Load more queued messages</button></details>
+        <details id="scheduled-panel" class="scheduled-panel"><summary>Scheduled messages <span id="schedule-count"></span></summary><div id="scheduled-messages" class="schedule-list"></div></details>
+        </div>
+        <form id="composer" class="composer">
+          <label for="message" class="sr-only">Message Codex</label>
+          <textarea id="message" placeholder="Work with Codex" rows="1" aria-describedby="delivery-note"></textarea>
+          <input id="image-files" type="file" accept="image/*" multiple hidden><div id="image-drafts" class="image-drafts" hidden></div>
+          <span id="delivery-note" class="sr-only"></span>
+          <div class="composer-toolbar">
+            <div class="composer-tools">
+              <button id="composer-more" class="tool-button" type="button" aria-label="More actions" title="More actions" aria-expanded="false" aria-controls="composer-options">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+              </button>
+              <div id="composer-options" class="composer-options" hidden>
+                <button id="add-images" type="button">Add photos</button>
+                <button id="connect-native" type="button" hidden>Connect for live control</button>
+                <button id="delivery-history" type="button">History</button>
+                <button id="followup-preference" type="button" hidden>Use Steer by default</button>
+                <button id="schedule" type="button">Schedule a message</button>
+                <button id="steer" type="submit" value="steer" hidden disabled><span id="alternate-label">Steer now</span> <kbd id="steer-shortcut"></kbd></button>
+              </div>
+            </div>
+            <button id="composer-usage" type="button" class="tool-button usage-button" aria-haspopup="dialog">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 17a9 9 0 1 1 16 0M12 13l4-5"/></svg> Usage
+            </button>
+            <button id="plan-mode" type="button" class="subtle plan-mode" aria-pressed="false" title="Enable Plan mode">Plan</button>
+            <button id="stop" type="button" class="round-action" aria-label="Stop response" title="Stop response" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/></svg>
+            </button>
+            <button id="queue" type="submit" class="round-action" aria-label="Send message" title="Send message" disabled>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path class="send-icon" d="M12 19V5m-6 6 6-6 6 6"/><path class="queue-icon" d="M5 6h13M5 11h8M5 16h6m3 1h6m-3-3 3 3-3 3"/></svg>
+            </button>
+          </div>
+        </form>
+      </section>
+      <p id="notice" class="notice" role="status" hidden></p>
+    </main>
+  </div>
+  <dialog id="goal-dialog" aria-labelledby="goal-title"><form id="goal-form"><h2 id="goal-title">Edit goal</h2><label for="goal-text">Objective</label><textarea id="goal-text" rows="5" required maxlength="50000"></textarea><label for="goal-budget">Token budget</label><input id="goal-budget" type="number" min="1" step="1"><p id="goal-error" role="alert"></p><div class="dialog-actions"><button type="button" id="cancel-goal" class="subtle">Cancel</button><button>Save</button></div></form></dialog>
+  <dialog id="history-dialog" aria-labelledby="history-title"><h2 id="history-title">History</h2><div id="delivery-history-items" class="schedule-list"></div><div class="dialog-actions"><button id="close-history" class="subtle" type="button">Close</button></div></dialog>
+  <dialog id="queue-edit" aria-labelledby="queue-edit-title"><form id="queue-edit-form">
+    <h2 id="queue-edit-title">Edit queued message</h2>
+    <label for="queue-edit-text">Message</label><textarea id="queue-edit-text" rows="5" required maxlength="50000"></textarea>
+    <p id="queue-edit-error" role="alert"></p>
+    <div class="dialog-actions"><button type="button" class="subtle" id="cancel-queue-edit">Cancel</button><button>Save</button></div>
+  </form></dialog>
+  <dialog id="usage-dialog" aria-labelledby="usage-title">
+    <header><h2 id="usage-title">Codex usage</h2><button id="close-usage" class="tool-button" type="button" aria-label="Close usage">×</button></header>
+    <div id="usage-content" role="status"></div>
+    <button id="refresh-usage" class="subtle" type="button">Refresh</button>
+  </dialog>
+  <dialog id="new-dialog"><form id="create-form"><span class="eyebrow">ON YOUR COMPUTER</span><h2>Start a local chat</h2><label for="workspace">Workspace</label><select id="workspace" required></select><label for="title">Chat name <span class="muted">(optional)</span></label><input id="title" maxlength="160" placeholder="What are you working on?"><label for="first-message">Instruction</label><textarea id="first-message" rows="5" required placeholder="Tell Codex what to do…"></textarea><div class="dialog-actions"><button type="button" id="cancel-new" class="subtle">Cancel</button><button id="create">Start chat</button></div></form></dialog>
+  <dialog id="phone-dialog"><span class="eyebrow">TAKE YOUR WORK WITH YOU</span><h2>Connect your phone</h2><p id="phone-help"></p><img id="phone-qr" alt="Scan to open your private Codex Bridge" width="280" height="280" hidden><p><a id="phone-link" hidden>Open the private bridge</a></p><p id="phone-private" class="muted" hidden>This code grants control of your local Codex sessions. Keep it private.</p><div class="dialog-actions"><button id="close-phone" class="subtle">Close</button></div></dialog>
+  <dialog id="schedule-dialog"><form id="schedule-form"><span class="eyebrow">DELIVER LATER</span><h2 id="schedule-heading">Schedule a message</h2><p id="schedule-chat" class="muted"></p><label for="schedule-message">Message</label><textarea id="schedule-message" rows="4" required maxlength="50000"></textarea><div class="schedule-fields"><div><label for="schedule-time">Date and time</label><input id="schedule-time" type="datetime-local" step="60" required></div><div><label for="schedule-mode">Delivery</label><select id="schedule-mode"><option value="queue">Queue</option><option value="steer">Steer</option></select></div></div><p id="schedule-zone" class="muted"></p><p id="schedule-explanation"></p><p id="schedule-error" role="alert" hidden></p><div class="dialog-actions"><button id="cancel-schedule-dialog" class="subtle" type="button">Cancel</button><button id="save-schedule">Schedule</button></div></form></dialog>
+  <dialog id="schedules-dialog"><span class="eyebrow">YOUR LOCAL CHATS</span><h2>Scheduled messages</h2><div id="all-scheduled-messages" class="schedule-list"></div><div class="dialog-actions"><button id="close-schedules" class="subtle">Close</button></div></dialog>
+</body>
+</html>

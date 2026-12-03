@@ -1,0 +1,34 @@
+.app>aside{min-width:0}
+.thread{min-width:0;max-width:100%;overflow:hidden}
+.stream-state{display:block;color:var(--muted);font-size:10px;margin-top:6px}
+.stream-state.connected{color:var(--accent)}
+.stream-state.connected:before{content:'●';font-size:8px;margin-right:5px}
+.scheduled-panel{flex-shrink:0;margin:0 max(28px,calc((100% - 800px)/2)) 4px;border:1px solid var(--line);border-radius:11px;background:#151e17;font-size:12px;max-height:28dvh;overflow:auto}
+.scheduled-panel>summary{cursor:pointer;padding:11px 13px;color:var(--muted);position:sticky;top:0;background:#151e17;z-index:1}
+#schedule-count{color:var(--accent);margin-left:5px}
+.schedule-list{padding:0 12px;overflow-wrap:anywhere}
+.schedule-list:empty{display:none}
+.schedule-card{border-top:1px solid var(--line);padding:12px 0;font-size:12px}
+.schedule-card h3{font-size:12px;font-weight:600;margin:0 0 7px;line-height:1.55}
+.schedule-card p{color:var(--muted);white-space:pre-wrap;line-height:1.6;margin:7px 0}
+.schedule-card .schedule-status{color:var(--accent);font-size:11px}
+.schedule-card .schedule-error{color:#e5a292}
+.schedule-card .schedule-buttons{display:flex;gap:7px;flex-wrap:wrap;margin-top:8px}
+.schedule-card button{min-height:36px;font-size:11px;padding:7px 10px}
+.schedule-card details pre{white-space:pre-wrap;max-height:180px;overflow:auto;line-height:1.6;color:var(--muted)}
+.schedule-fields{display:grid;grid-template-columns: minmax(0,1.8fr) minmax(90px,1fr);gap:12px}
+.schedule-fields>div{min-width:0}
+#schedule-mode{height:46px}
+#schedule-time{min-width:0;width:100%}
+#schedule-error{color:#e5a292}
+#schedules-dialog .schedule-list{max-height:55dvh;overflow:auto;padding:0}
+.composer-actions #queue,.composer-actions #steer{font-size:12px;min-width:64px}
+#delivery-note{font-size:10px}
+@media(max-width:700px){
+  .app{grid-template-columns:minmax(0,1fr)}
+  .scheduled-panel{margin:0 12px 4px;max-height:25dvh}
+  .schedule-fields{grid-template-columns:minmax(0,1fr)}
+  .composer-actions{gap:7px}
+  .composer-actions #schedule{margin-right:auto}
+  .notice{top:88px;bottom:auto}
+}

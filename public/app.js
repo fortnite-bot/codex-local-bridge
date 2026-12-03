@@ -1,0 +1,645 @@
+import {imageDrafts} from './attachments.js';
+import {sessionControls} from './session-controls.js';
+import {mobileLayout,fitPhoneViewport} from './viewport.js';
+import {toolCard} from './tool-card.js';
+import { LiveSocket } from './live-socket.js';
+import { LiveState } from './live-state.js';
+import { PendingRequestsView } from './requests.js';
+import { QueuedMessagesView, displayUserText } from './queue.js';
+import { closeComposerOptions, renderComposer, wireComposer, wireUsage } from './composer.js';
+
+const $ = id => document.getElementById(id);
+let state = { threadId: null, detail: null, threads: [], nextCursor: null, status: null, historyCursor: null };
+let socket, fallback, reconnectTimer, searchTimer, busy = false, noticeTimer, renderFrame;
+let viewGeneration = 0, loadingHistory = false, historyPaged = false, threadListVersion = 0;
+const dirtyItems = new Set();
+const items = new Map();
+const live = new LiveState(items);
+const renderedItems = new Map();
+let streamConnected = false;
+let booting=false,initialized=false,pairToken=null,pendingBuild=false,updating=false;
+let sendAttempt=null, stopping=null;
+let pushedQueue=null;
+let listTimer;
+const loadedBuild=document.querySelector('meta[name="bridge-build"]')?.content;
+
+let scheduleDraft = null, scheduleSaving = false, schedulesReading = false;
+let schedulesAgain = false;
+let scheduleJobs = [], allScheduleJobs = [];
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+const id = () => crypto.randomUUID ? crypto.randomUUID() : 'web_' + Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+const pendingRequests = new PendingRequestsView($('approvals'), {
+  send:(request, body) => api(`/api/approvals/${request}`, body), refresh:() => refreshDetail(), notice, requestId:id
+});
+const queuedMessages = new QueuedMessagesView({
+  onAction:queueAction,
+  panel:$('queued-panel'), list:$('queued-messages'), count:$('queued-count'), help:$('queued-help'), more:$('more-queued'),
+  loadMore:cursor=>api(`/api/threads/${state.threadId}/queue?cursor=${encodeURIComponent(cursor)}`)
+});
+
+let queueEdit=null;
+const pendingQueueActions=new Map();
+async function queueAction(action,item,detail,editedText) {
+  const thread=detail.thread.id, key=thread+'/'+item.id;
+  if (pendingQueueActions.has(key)) return;
+  if (action==='edit' && editedText===undefined) {
+    queueEdit={item,detail}; $('queue-edit-text').value=item.input[0].text;
+    $('queue-edit-error').textContent=''; $('queue-edit').showModal(); return;
+  }
+  const requestId=id();
+  pendingQueueActions.set(key,requestId);
+  try {
+    await api('/api/threads/'+thread+'/queue',{requestId,queuedId:item.id,action,
+      ...(action==='steer'?{expectedTurnId:detail.activeTurn.id}:{}),
+      ...(action==='edit'?{text:editedText,expectedText:item.input[0].text}:{})});
+    if (thread===state.threadId) queuedMessages.accepted.delete(item.id);
+    if (action==='edit') $('queue-edit').close();
+    notice(({edit:'Queued message updated.',delete:'Queued message deleted.',steer:'Steer delivered.',start:'Response started.'})[action]);
+  } catch(e) {
+    if (action==='edit') $('queue-edit-error').textContent=e.message;
+    else notice(e.message,true);
+  } finally {pendingQueueActions.delete(key);}
+}
+$('cancel-queue-edit').onclick=()=>$('queue-edit').close();
+$('queue-edit-form').onsubmit=e=>{
+  e.preventDefault();
+  if (queueEdit) queueAction('edit',queueEdit.item,queueEdit.detail,$('queue-edit-text').value);
+};
+
+const attachments=imageDrafts({render:renderHeader,notice,upload:async file=>{
+  const binary=new Uint8Array(await file.arrayBuffer());
+  if(socket?.ready)return socket.request({path:'/api/uploads',body:{mime:file.type},binary});
+  const response=await fetch('/api/uploads',{method:'POST',headers:{'Content-Type':file.type},body:file});
+  const result=await response.json();if(!response.ok)throw Error(result.error);return result;
+}});
+
+async function api(url, data) {
+  if (socket?.ready && !['/api/login','/api/logout','/api/connect'].includes(url)) {
+    try {
+      const frame={path:url,body:data};
+      if (data?.mode==='queue' && data.requestId && url.endsWith('/send')) return await socket.queue(frame,()=>httpApi(url,data,true));
+      return await socket.request(frame);
+    }
+    catch (e) { if (e.status === 401) showLogin(); throw e; }
+  }
+  return httpApi(url,data);
+}
+async function httpApi(url,data,probe=false) {
+  let res,value;
+  const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),data?45000:20000);
+  try{
+    res = await fetch(url, { signal:controller.signal,credentials: 'same-origin', ...(data ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) } : {}) });
+    value = await res.json();
+  }catch{
+    if(!probe)connectionLost();
+    const error=new Error(data?'Connection lost. Check the chat before retrying. Your input is kept.':'Reconnecting to your PC…');error.network=true;throw error;
+  }finally{clearTimeout(timeout);}
+  if (!res.ok) {
+    if (res.status === 401) showLogin();
+    const error = new Error(value.error || 'Request failed'); error.code = value.code; error.threadId = value.threadId; throw error;
+  }
+  return value;
+}
+function notice(text, error = false) {
+  $('notice').textContent = text; $('notice').classList.toggle('error', error); $('notice').hidden = false;
+  clearTimeout(noticeTimer); noticeTimer = setTimeout(() => $('notice').hidden = true, error ? 14000 : 6000);
+}
+function showLogin() { clearTimeout(reconnectTimer);reconnectTimer=null;$('reconnecting').hidden=true;$('login').hidden = false; $('app').hidden = true; closeTransport(); }
+async function login(token) {
+  pairToken=token;
+  try{await api('/api/login', { token });}catch(e){if(!e.network)pairToken=null;throw e;}
+  pairToken=null;$('login-error').textContent = ''; await boot();
+}
+$('login-form').addEventListener('submit', async e => { e.preventDefault(); try { await login($('access-code').value); $('access-code').value = ''; } catch (e) { $('login-error').textContent = e.message; } });
+$('logout').onclick = async () => { await api('/api/logout', {}); showLogin(); };
+$('connect-phone').onclick = async () => {
+  try {
+    const connection = await api('/api/connect');
+    $('phone-help').textContent = connection.configured ? 'Connect Tailscale on your phone, then scan this code with its camera. Your chats and tools run on this PC.' : 'Sign in to Tailscale on this PC and your phone. Then run the Connect Phone shortcut on your PC and return here for your private QR code.';
+    $('phone-qr').hidden = !connection.configured; $('phone-link').hidden = !connection.configured; $('phone-private').hidden = !connection.configured;
+    if (connection.configured) { $('phone-qr').src = connection.qr; $('phone-link').href = connection.url; }
+    $('phone-dialog').showModal();
+  } catch (e) { notice(e.message, true); }
+};
+$('close-phone').onclick = () => $('phone-dialog').close();
+
+async function refreshStatus() {
+  state.status = await api('/api/status');
+  state.clockOffset = Date.parse(state.status.serverNow)-Date.now();
+  $('reconnecting').hidden=true;maybeUpdate();
+  $('host-label').textContent = state.status.backendReady ? `On ${state.status.hostname}` : 'Connecting to your PC…';
+  $('connection-dot').classList.toggle('connected', state.status.backendReady);
+  const current = $('workspace').value; $('workspace').replaceChildren();
+  for (const w of state.status.workspaces) { const opt = el('option', '', w); opt.value = w; $('workspace').append(opt); }
+  if (state.status.workspaces.includes(current)) $('workspace').value = current;
+  return state.status.backendReady;
+}
+async function refreshThreads(append = false) {
+  const version = ++threadListVersion;
+  const q = new URLSearchParams({ search: $('search').value });
+  if (append && state.nextCursor) q.set('cursor', state.nextCursor);
+  const page = await api('/api/threads?' + q);
+  if (version !== threadListVersion) return;
+  state.threads = append ? [...state.threads, ...page.data] : page.data; state.nextCursor = page.nextCursor;
+  $('threads').replaceChildren();
+  for (const t of state.threads) {
+    const button = el('button', `thread${t.id === state.threadId ? ' selected' : ''}`);
+    button.append(el('strong', '', t.name || t.preview || 'Untitled chat'));
+    const name = t.cwd?.replaceAll('\\', '/').split('/').filter(Boolean).at(-1) || 'Local chat';
+    const running = t.status?.type === 'active';
+    button.append(el('small', '', `${running ? '● Running · ' : ''}${name}`));
+    button.dataset.id = t.id; button.onclick = () => openThread(t.id); $('threads').append(button);
+  }
+  if (!state.threads.length) $('threads').append(el('p', 'muted', 'No chats found.'));
+  $('more-chats').hidden = !state.nextCursor;
+}
+function itemObject(entry) { return entry.item || entry; }
+function messageNode(item) {
+  if (['reasoning', 'contextCompaction', 'enteredReviewMode', 'exitedReviewMode'].includes(item.type)) return null;
+  if (item.type === 'userMessage' || item.type === 'agentMessage' || item.type === 'plan') {
+    const text = item.type === 'userMessage' ? displayUserText((item.content || []).filter(c => c.type === 'text').map(c => c.text).join('\n')) : item.text || '';
+    const pictures=item.type==='userMessage'?(item.content || []).filter(c=>c.type==='image' && c.url?.startsWith('/api/')):[];
+    if (!text && !pictures.length) return null;
+    const node = el('article', `message ${item.type === 'userMessage' ? 'user' : 'assistant'}`);
+    node.append(el('div', 'role', item.type === 'userMessage' ? 'You' : item.type === 'plan' ? 'Plan' : 'Codex'));
+    if(text)node.append(el('div', 'body', text));
+    if(pictures.length){
+      const images=el('div','message-images');
+      for(const picture of pictures){const image=el('img');image.loading='lazy';image.alt='Attached image';image.src=picture.url;images.append(image);}
+      node.append(images);
+    }
+    return node;
+  }
+  const thread=state.threadId;
+  const media=(row,index)=>'/api/threads/'+thread+'/media/'+row+'/'+index;
+  if(item.type==='imageView') {
+    const card=el('article','message tool tool-card'),image=el('img');
+    image.alt='Image viewed by Codex';image.loading='lazy';image.src=media(item.id,0);
+    const pictures=el('div','tool-images');pictures.append(image);card.append(pictures);return card;
+  }
+  return toolCard(item,rowId=>api('/api/threads/'+thread+'/tools/'+rowId),media);
+}
+function renderMessages(earlier = false) {
+  const panel = $('messages'), nearEnd = panel.scrollHeight - panel.scrollTop - panel.clientHeight < 150;
+  const oldTop = panel.scrollTop, oldHeight = panel.scrollHeight;
+  const container = $('message-items'), kept = new Set();
+  let position = container.firstChild;
+  for (const item of items.values()) {
+    const previous = renderedItems.get(item.id);
+    const signature = previous?.item === item ? previous.signature : JSON.stringify(item);
+    let node = previous?.signature === signature ? previous.node : messageNode(item);
+    if (!node) continue;
+    if (previous?.node !== node) {
+      const detailsOpen = previous?.node.querySelector('details')?.open;
+      // Reuse the text node when only a streamed message body changed. Other
+      // messages, tool expanders and the user's selection stay in the DOM.
+      if (previous?.node.className === node.className && node.querySelector('.body')) {
+        previous.node.querySelector('.body').textContent = node.querySelector('.body').textContent; node = previous.node;
+      } else if (detailsOpen && node.querySelector('details')) node.querySelector('details').open = true;
+    }
+    if (node.dataset.item !== item.id) node.dataset.item = item.id;
+    kept.add(node); renderedItems.set(item.id,{item,signature,node});
+    if (node !== position) container.insertBefore(node,position);
+    position = node.nextSibling;
+  }
+  for (const node of [...container.children]) if (!kept.has(node)) node.remove();
+  for (const key of renderedItems.keys()) if (!items.has(key)) renderedItems.delete(key);
+  if (!items.size) container.append(el('p', 'muted', 'No messages yet.'));
+  if (earlier) panel.scrollTop = Math.max(0,oldTop + panel.scrollHeight - oldHeight - panel.clientHeight * 0.8);
+  else panel.scrollTop = nearEnd ? panel.scrollHeight : oldTop;
+}
+const renderSessionControls=sessionControls({api,getDetail:()=>state.detail,refresh:refreshDetail,notice,requestId:id,
+  archived:async thread=>{
+    if(state.threadId===thread){state.threadId=null;state.detail=null;closeTransport();history.replaceState(null,'','/');$('app').classList.remove('chat-open');$('chat').hidden=true;$('empty').hidden=false;connectEvents();}
+    await refreshThreads();
+  }
+});
+function renderHeader() {
+  const d = state.detail;
+  renderSessionControls(d);
+  renderComposer(d, busy, Boolean(stopping && stopping.threadId === state.threadId && stopping.turnId === (d?.activeTurn?.id || null)));
+  if (!d) { $('stop').hidden = true; $('resume-goal').hidden = true; $('owner-note').hidden = true; return; }
+  $('chat-title').textContent = d.thread.name || d.thread.preview || 'Local chat';
+  $('workspace-label').textContent = d.thread.cwd;
+  const active = Boolean(d.activeTurn), goalActive = d.goal?.status === 'active';
+  const observedActive = !d.controlled && Boolean(d.observed?.activeTurn);
+  const questions = (d.approvals || []).filter(a => a.method === 'item/tool/requestUserInput' && !pendingRequests.resolved.has(a.id));
+  $('run-state').textContent = questions.length ? questions.every(q=>q.status==='queued') ? 'Answer queued' : 'Answer needed' : goalActive && d.controlled ? 'Goal running' : active ? 'Running' : observedActive ? (d.observed.activity || 'Working') : d.controlled ? 'Ready' : 'Queue available';
+  $('run-state').classList.toggle('running', active || observedActive);
+  $('stream-state').textContent = streamConnected ? d.controlled ? 'Live' : 'Live · saved progress' : 'Reconnecting…';
+  $('stream-state').classList.toggle('connected', streamConnected);
+  $('resume-goal').hidden = !d.controlled || !['paused', 'blocked'].includes(d.goal?.status);
+  $('resume-goal').disabled = busy;
+  $('owner-note').hidden = true;
+}
+function renderApprovals() {
+  pendingRequests.render(state.detail?.approvals || []);
+}
+function applyDetail(data, earlier = false) {
+  live.envelope(data);
+  if (!earlier && pushedQueue && pushedQueue.streamId === data.streamId && pushedQueue.revision > (data.queueRevision ?? data.revision)) data.queue = pushedQueue.queue;
+  if (!data.controlled && !data.observed && state.detail?.observed) data.observed = state.detail.observed;
+  const entries = data.items.map(itemObject).reverse();
+  const firstView = !state.detail && !earlier;
+  if (!earlier && !data.partialItems && state.detail && entries.length &&
+      (data.historyView !== state.detail.historyView || !entries.some(item => items.has(item.id)))) {
+    items.clear(); live.revisions.clear(); historyPaged = false;
+  }
+  if (earlier) {
+    historyPaged = true;
+    const old = [...items.entries()]; items.clear(); live.snapshot(entries, data.revision);
+    for (const [k,v] of old) items.set(k,v);
+  } else {
+    live.snapshot(entries, data.revision);
+    const panel = $('messages');
+    if (!data.partialItems && !historyPaged && !loadingHistory && items.size > 600 && panel.scrollHeight-panel.scrollTop-panel.clientHeight < 150) {
+      const head = new Set(entries.map(item => item.id));
+      for (const key of items.keys()) if (!head.has(key) && (live.revisions.get(key) || 0) <= data.revision) {
+        items.delete(key); live.revisions.delete(key);
+      }
+    }
+  }
+  if (earlier || !historyPaged) state.historyCursor = data.nextCursor;
+  live.orderSaved();
+  if (!earlier && (data.revision || 0) >= live.turnRevision) state.detail = data;
+  else if (!state.detail) state.detail = data;
+  $('older').hidden = !state.historyCursor;
+  renderHeader(); if (!data.partialItems || entries.length) renderMessages(earlier); if (firstView) $('messages').scrollTop = $('messages').scrollHeight; renderApprovals(); queuedMessages.render({...state.detail,items:[...items.values()]});
+}
+// Update an existing message directly on a delta. Large open histories are
+// reconciled only when their structure changes.
+function renderStreamedMessages(itemId) {
+  dirtyItems.add(itemId);
+  if (renderFrame) return;
+  renderFrame = requestAnimationFrame(() => {
+    renderFrame = null;
+    const panel = $('messages'), follow = panel.scrollHeight-panel.scrollTop-panel.clientHeight < 150;
+    for (const id of dirtyItems) {
+      const row = renderedItems.get(id), item = items.get(id);
+      const isCommand = item?.type === 'commandExecution';
+      const target = row?.node.querySelector(isCommand ? '.tool-output' : '.body');
+      if (!target || (!isCommand && !['agentMessage','plan'].includes(item?.type))) { renderMessages(); break; }
+      target.textContent = isCommand ? item.aggregatedOutput || '' : item.text || '';
+      const expanded=isCommand && row.node.querySelector('.tool-full-output');
+      if (expanded) expanded.textContent=target.textContent;
+      row.item = item; row.signature = JSON.stringify(item);
+    }
+    dirtyItems.clear();
+    if (follow) panel.scrollTop = panel.scrollHeight;
+  });
+}
+async function refreshDetail() {
+  const thread = state.threadId, generation = viewGeneration;
+  if (!thread) return;
+  const data = await api('/api/threads/'+thread);
+  if (generation === viewGeneration) applyDetail(data);
+}
+async function loadHistory() {
+  if (loadingHistory || !state.historyCursor) return;
+  const generation = viewGeneration, thread = state.threadId;
+  loadingHistory = true;
+  const button = $('older');
+  button.disabled = true; button.textContent = 'Loading earlier messages…';
+  let cursor = state.historyCursor;
+  const seen = new Set();
+  try {
+    // Older pages can contain only internal records. Keep going until there is
+    // something new to display or the server confirms the start of the chat.
+    const count = renderedItems.size;
+    while (cursor && !seen.has(cursor)) {
+      seen.add(cursor);
+      const page = await api('/api/threads/'+thread+'/history?cursor='+encodeURIComponent(cursor));
+      if (generation !== viewGeneration) return;
+      applyDetail(page,true);
+      cursor = state.historyCursor;
+      if (renderedItems.size > count) break;
+    }
+    if (cursor && seen.has(cursor)) throw new Error('History did not advance. Try loading it again.');
+  } finally {
+    if (generation === viewGeneration) {
+      loadingHistory = false; button.disabled = false; button.textContent = 'Load earlier messages';
+    }
+  }
+}
+async function openThread(threadId) {
+  attachments.clear(attachments.ids());
+  closeComposerOptions();
+  state.threadId = threadId; state.detail = null; state.historyCursor = null; items.clear(); live.reset(); renderedItems.clear(); dirtyItems.clear(); pendingRequests.clear(); queuedMessages.clear();
+  pushedQueue = null;
+  viewGeneration++; historyPaged = false; loadingHistory = false;
+  $('older').hidden = true; $('older').disabled = false; $('older').textContent = 'Load earlier messages';
+  connectEvents();
+  $('empty').hidden = true; $('chat').hidden = false; $('app').classList.add('chat-open');
+  $('messages').scrollTop = 0;
+  $('chat-title').textContent = 'Opening chat…'; $('message-items').replaceChildren();
+  renderHeader(); $('scheduled-messages').replaceChildren(); delete $('scheduled-messages').dataset.signature; $('schedule-count').textContent = '';
+  history.replaceState(null, '', '/?chat=' + encodeURIComponent(threadId));
+  for (const row of $('threads').children) row.classList.toggle('selected',row.dataset.id === threadId);
+  if (socket?.ready || fallback) refreshSchedules().catch(() => {});
+}
+$('back').onclick = () => { $('app').classList.remove('chat-open'); refreshThreads().catch(() => {}); };
+$('older').onclick = () => loadHistory().catch(e => notice(e.message, true));
+$('more-chats').onclick = () => refreshThreads(true).catch(e => notice(e.message, true));
+$('search').oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => refreshThreads().catch(e => notice(e.message, true)), 350); };
+$('composer').addEventListener('submit', async e => {
+  e.preventDefault(); if (busy || !state.threadId || !state.detail) return;
+  const action=e.submitter?.value || $('queue').value;
+  const text = action==='resume' ? 'Continue.' : $('message').value; if (!text.trim() && !attachments.ids().length) return;
+  const deliveryThread=state.threadId;
+  // A missing receipt may coincide with the chat moving from idle to running.
+  // Retrying the same draft must use the original action, turn and receipt ID.
+  if (!sendAttempt || sendAttempt.thread!==deliveryThread || sendAttempt.body.text!==text || JSON.stringify(sendAttempt.body.attachments || [])!==JSON.stringify(attachments.ids())) {
+    const mode=action==='resume'?'start':action;
+    if (mode==='steer' && (!state.detail.controlled || !state.detail.activeTurn)) return;
+    sendAttempt={thread:deliveryThread,body:{requestId:id(),text,mode,attachments:attachments.ids(),...(mode==='steer'?{expectedTurnId:state.detail.activeTurn.id}:{})}};
+  }
+  const {body}=sendAttempt,{mode,requestId}=body;
+  busy = true; renderHeader();
+  try {
+    const result = await api('/api/threads/'+deliveryThread+'/send',body);
+    if(state.threadId!==deliveryThread){sendAttempt=null;notice(result.status==='queued'?'Queued in the previous chat.':'Instruction delivered to the previous chat.');return;}
+    if(result.status==='queued')queuedMessages.accept({id:result.queuedId,input:[{type:'text',text}],clientUserMessageId:requestId});
+    attachments.clear(body.attachments || []);
+    sendAttempt=null;
+    if ($('message').value === text) $('message').value = '';
+    notice(result.status === 'queued' ? 'Message accepted. It will run when the chat is ready.' : mode === 'steer' ? 'Steer delivered to the running response.' : 'Response started.');
+  } catch (e) { if (!e.network && e.code!=='delivery_unknown') sendAttempt=null; notice(e.message, true); }
+  finally { busy = false; renderHeader(); }
+});
+wireComposer(renderHeader);
+wireUsage(api);
+$('stop').onclick = async () => {
+  if (!state.detail?.controlled || (!state.detail.activeTurn && state.detail.goal?.status !== 'active')) return;
+  const target = {threadId:state.threadId,turnId:state.detail.activeTurn?.id || null};
+  if (stopping?.threadId === target.threadId && stopping?.turnId === target.turnId) return;
+  stopping = target; renderHeader();
+  try {
+    await api('/api/threads/'+target.threadId+'/stop',{requestId:id(),turnId:target.turnId});
+    if (state.threadId === target.threadId && state.detail?.activeTurn?.id === target.turnId) notice('Stop requested.');
+  } catch (e) { notice(e.message,true); }
+  finally { if (stopping === target) stopping=null; renderHeader(); }
+};
+$('resume-goal').onclick = async () => {
+  if (busy) return; busy = true; renderHeader();
+  try {
+    await api(`/api/threads/${state.threadId}/resume-goal`, { requestId: id() });
+    notice('Goal resumed on your PC.'); await refreshDetail();
+  } catch (e) { notice(e.message, true); }
+  finally { busy = false; renderHeader(); }
+};
+$('attach').onclick = async () => { try { await api(`/api/threads/${state.threadId}/attach`, { requestId: id() }); await refreshDetail(); } catch (e) { notice(e.message, true); } };
+function newChat() { $('new-dialog').showModal(); $('first-message').focus(); }
+$('new-chat').onclick = newChat; $('empty-new').onclick = newChat; $('cancel-new').onclick = () => $('new-dialog').close();
+$('create-form').addEventListener('submit', async e => {
+  e.preventDefault(); if (busy) return; busy = true; $('create').disabled = true;
+  try {
+    const result = await api('/api/threads', { requestId: id(), workspace: $('workspace').value, title: $('title').value, text: $('first-message').value });
+    $('new-dialog').close(); $('title').value = ''; $('first-message').value = ''; await openThread(result.threadId); notice('Started on your PC.');
+  } catch (e) {
+    if (e.threadId) { $('new-dialog').close(); await openThread(e.threadId); }
+    notice(e.message, true);
+  } finally { busy = false; $('create').disabled = false; renderHeader(); }
+});
+
+function localScheduleValue(date, timeZone) {
+  const parts = new Intl.DateTimeFormat('sv-SE', { timeZone, year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hourCycle:'h23' }).formatToParts(date);
+  const p = Object.fromEntries(parts.map(part => [part.type,part.value]));
+  return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`;
+}
+function scheduleTimeLabel(job) {
+  return new Intl.DateTimeFormat('en-GB', { timeZone:job.timeZone, dateStyle:'medium', timeStyle:'short' }).format(new Date(job.dueAt)) + ` · ${job.timeZone}`;
+}
+function scheduleExplanation() {
+  $('schedule-explanation').textContent = $('schedule-mode').value === 'queue'
+    ? 'Queue at this time. The message runs when the chat is ready. If the PC is offline, it waits until it reconnects.'
+    : 'Steer the response running at delivery time. It is not sent if the chat is idle, live control is unavailable, or the PC is over a minute late.';
+}
+function openSchedule(job = null) {
+  const threadId = job?.threadId || state.threadId;
+  if (!threadId) return;
+  if ($('schedules-dialog').open) $('schedules-dialog').close();
+  const timeZone = job?.timeZone || state.status?.timeZone || 'Europe/Amsterdam';
+  const now = new Date(Date.now() + (state.clockOffset || 0));
+  scheduleDraft = { threadId, id:job?.id || null, timeZone, composerText:job ? null : $('message').value };
+  $('schedule-heading').textContent = job ? 'Edit scheduled message' : 'Schedule a message';
+  $('schedule-chat').textContent = job?.threadTitle || state.detail?.thread.name || state.detail?.thread.preview || 'Local chat';
+  $('schedule-message').value = job?.text || $('message').value;
+  $('schedule-time').value = job?.dueLocal || localScheduleValue(new Date(now.getTime()+5*60000),timeZone);
+  $('schedule-time').min = localScheduleValue(now,timeZone);
+  $('schedule-mode').value = job?.mode || 'queue';
+  $('schedule-zone').textContent = `Time zone: ${timeZone}`;
+  $('save-schedule').textContent = job ? 'Save changes' : 'Schedule';
+  $('schedule-error').hidden = true; scheduleExplanation();
+  $('schedule-dialog').showModal(); $('schedule-message').focus();
+}
+$('schedule').onclick = () => openSchedule();
+$('schedule-mode').onchange = scheduleExplanation;
+$('cancel-schedule-dialog').onclick = () => { if (!scheduleSaving) $('schedule-dialog').close(); };
+$('schedule-form').addEventListener('submit', async e => {
+  e.preventDefault(); if (scheduleSaving || !scheduleDraft) return;
+  scheduleSaving = true; $('save-schedule').disabled = true; $('cancel-schedule-dialog').disabled = true; $('schedule-error').hidden = true;
+  const draft = { ...scheduleDraft };
+  try {
+    const endpoint = draft.id ? `/api/schedules/${draft.id}/update` : '/api/schedules';
+    await api(endpoint, { requestId:id(), threadId:draft.threadId, text:$('schedule-message').value, mode:$('schedule-mode').value, dueLocal:$('schedule-time').value, timeZone:draft.timeZone });
+    $('schedule-dialog').close();
+    if (!draft.id && draft.threadId === state.threadId && $('message').value === draft.composerText) {
+      $('message').value = ''; renderHeader();
+    }
+    await refreshSchedules(); $('scheduled-panel').open = true;
+    notice(draft.id ? 'Scheduled message updated.' : 'Message scheduled on your PC.');
+  } catch (e) { $('schedule-error').textContent = e.message; $('schedule-error').hidden = false; }
+  finally { scheduleSaving = false; $('save-schedule').disabled = false; $('cancel-schedule-dialog').disabled = false; }
+});
+
+function renderSchedules(container, jobs, global = false) {
+  const signature = JSON.stringify(jobs);
+  if (container.dataset.signature === signature) return;
+  container.dataset.signature = signature; container.replaceChildren();
+  if (!jobs.length) { container.append(el('p','muted',container.id==='delivery-history-items'?'No history yet.':'No messages scheduled.')); return; }
+  for (const job of jobs) {
+    const card = el('article','schedule-card'); card.dataset.scheduleId = job.id;
+    card.append(el('h3','', `${job.mode === 'queue' ? 'Queue' : 'Steer'} · ${scheduleTimeLabel(job)}`));
+    if (global) card.append(el('p','',job.threadTitle));
+    const label = job.waitingForPc ? 'Waiting for PC' : ({ scheduled:'Scheduled', dispatching:'Delivering…', delivered:job.mode === 'queue' ? 'Queued' : 'Steered', failed:'Not delivered', unknown:'Delivery uncertain', cancelled:'Cancelled' }[job.status] || job.status);
+    card.append(el('p','schedule-status',label),el('p','',job.text.length > 200 ? job.text.slice(0,200)+'…' : job.text));
+    if (job.text.length > 200) { const details = el('details'); details.append(el('summary','','Full message'),el('pre','',job.text)); card.append(details); }
+    if (job.error) card.append(el('p','schedule-error',job.error));
+    const buttons = el('div','schedule-buttons');
+    if (job.status === 'scheduled') {
+      const edit = el('button','subtle','Edit'), cancel = el('button','subtle','Cancel');
+      edit.type = cancel.type = 'button'; edit.onclick = () => openSchedule(job);
+      cancel.onclick = async () => {
+        cancel.disabled = true;
+        try { await api(`/api/schedules/${job.id}/cancel`,{requestId:id()}); await refreshSchedules(); notice('Scheduled message cancelled.'); }
+        catch (e) { notice(e.message,true); cancel.disabled = false; }
+      };
+      buttons.append(edit,cancel);
+    }
+    if (global) { const open = el('button','subtle','Open chat'); open.type='button'; open.onclick=()=>{$('schedules-dialog').close();openThread(job.threadId);};buttons.append(open); }
+    card.append(buttons); container.append(card);
+  }
+}
+async function refreshSchedules() {
+  if (schedulesReading) { schedulesAgain = true; return; }
+  schedulesReading = true; const requested = state.threadId;
+  try {
+    const all = $('schedules-dialog').open;
+    const page = await api('/api/schedules' + (all || !requested ? '' : '?threadId='+encodeURIComponent(requested)));
+    if (all) { allScheduleJobs = page.data; renderSchedules($('all-scheduled-messages'),allScheduleJobs.filter(job=>['scheduled','dispatching','failed','unknown'].includes(job.status)),true); }
+    if (requested === state.threadId) {
+      scheduleJobs = page.data.filter(job=>job.threadId===requested);
+      const pendingJobs=scheduleJobs.filter(job=>['scheduled','dispatching','failed','unknown'].includes(job.status));
+      $('scheduled-panel').hidden=!pendingJobs.length;
+      renderSchedules($('scheduled-messages'),pendingJobs);
+      const pending = scheduleJobs.filter(j=>['scheduled','dispatching'].includes(j.status)).length;
+      $('schedule-count').textContent = pending ? `(${pending})` : '';
+    }
+  } catch (e) {
+    for (const target of [$('scheduled-messages'),...($('schedules-dialog').open?[$('all-scheduled-messages')]:[])]) { target.dataset.signature=''; target.replaceChildren(el('p','schedule-error',e.message)); }
+  } finally { schedulesReading = false; if (schedulesAgain) { schedulesAgain = false; refreshSchedules(); } }
+}
+$('all-schedules').onclick = async () => { $('schedules-dialog').showModal(); await refreshSchedules(); };
+$('delivery-history').onclick=async()=>{
+  await refreshSchedules();
+  renderSchedules($('delivery-history-items'),scheduleJobs.filter(job=>['delivered','cancelled'].includes(job.status)));
+  $('history-dialog').showModal();
+};
+$('close-history').onclick=()=>$('history-dialog').close();
+$('close-schedules').onclick = () => $('schedules-dialog').close();
+function closeTransport() {
+  socket?.close(); socket = null;
+  fallback?.close(); fallback = null;
+  streamConnected = false;
+}
+const narrowScreen = mobileLayout;
+function refreshVisibleThreads() {
+  if (!narrowScreen.matches || !$('app').classList.contains('chat-open')) return refreshThreads();
+  return Promise.resolve();
+}
+narrowScreen.addEventListener('change',() => {
+  if (!narrowScreen.matches && !$('app').hidden) refreshThreads().catch(() => {});
+});
+function listChanged() {
+  if (listTimer) return;
+  listTimer = setTimeout(() => { listTimer = null; refreshVisibleThreads().catch(() => {}); },180);
+}
+function receiveEvent(m) {
+  const p = m.params || {};
+  if (m.method === 'bridge/threadsChanged') { listChanged(); return; }
+  if (m.method === 'bridge/schedulesChanged') { refreshSchedules().catch(() => {}); return; }
+  if (m.method === 'bridge/connected') {
+    refreshStatus().then(() => Promise.all([refreshVisibleThreads(),refreshSchedules()])).catch(() => {}); return;
+  }
+  if (m.method === 'bridge/disconnected' || m.method === 'bridge/streamError') {
+    streamConnected = false; renderHeader(); return;
+  }
+  if (!state.threadId || (p.threadId || p.thread?.id) !== state.threadId) return;
+  live.envelope(m);
+  if (m.method === 'bridge/queueSnapshot') {
+    pushedQueue = {streamId:m.streamId,revision:m.revision,queue:p.queue};
+    if (state.detail) {
+      state.detail.queue = p.queue;
+      queuedMessages.render({...state.detail,items:[...items.values()]});
+    }
+    return;
+  }
+  if (m.method === 'bridge/threadPatch') {
+    if (!state.detail || state.detail.historyView !== 'saved') { subscribe(); return; }
+    streamConnected = true;
+    applyDetail({...state.detail,...p.detail,items:p.detail.items || [],partialItems:true,revision:m.revision,streamId:m.streamId}); return;
+  }
+  if (m.method === 'bridge/threadSnapshot') {
+    streamConnected = true; applyDetail({...p.detail,revision:m.revision,streamId:m.streamId}); return;
+  }
+  if (m.method === 'bridge/requestResolved') { pendingRequests.resolve(p.id); renderHeader(); }
+  if (live.event(m)) renderStreamedMessages(p.itemId || p.item?.id);
+  if (state.detail && ['turn/started','turn/completed'].includes(m.method)) {
+    state.detail.activeTurn = m.method === 'turn/started' ? p.turn : null;
+    live.turnRevision = m.revision; renderHeader();
+  }
+}
+function subscribe() {
+  const transport = socket, generation = viewGeneration;
+  transport.request({subscribe:state.threadId,patches:true}).catch(e => {
+    if (transport === socket && generation === viewGeneration && !e.network) notice(e.message,true);
+  });
+}
+function startFallback() {
+  fallback?.close();
+  const source = fallback = new EventSource('/api/events'+(state.threadId ? '?threadId='+encodeURIComponent(state.threadId) : ''));
+  source.onmessage = ({data}) => { if (source === fallback) receiveEvent(JSON.parse(data)); };
+  source.onopen = () => { if (source === fallback) { streamConnected = true; renderHeader(); refreshVisibleThreads().catch(() => {}); refreshSchedules().catch(() => {}); } };
+  source.onerror = () => { if (source === fallback) { closeTransport(); connectionLost(); } };
+}
+function connectEvents() {
+  if (socket?.ready) { subscribe(); return; }
+  if (socket) return;
+  if (fallback) { startFallback(); return; }
+  let opened = false;
+  const transport = socket = new LiveSocket(receiveEvent,() => {
+    opened = true; streamConnected = true; renderHeader(); subscribe();
+    refreshVisibleThreads().catch(() => {}); refreshSchedules().catch(() => {});
+  },() => {
+    if (socket !== transport) return;
+    socket = null;
+    if (opened) connectionLost(); else startFallback();
+  });
+}
+async function boot() {
+  if (booting) return;
+  booting = true;
+  try {
+    await refreshStatus(); $('login').hidden = true; $('app').hidden = false; initialized = true;
+    const selected = new URLSearchParams(location.search).get('chat');
+    if (selected) await openThread(selected); else connectEvents();
+  } catch (e) { if (!e.network && $('login').hidden) notice(e.message,true); }
+  finally { booting = false; }
+}
+function connectionLost() {
+  streamConnected = false; $('host-label').textContent = 'Reconnecting…'; $('connection-dot').classList.remove('connected'); renderHeader();
+  if ($('app').hidden) { $('login').hidden = true; $('reconnecting').hidden = false; }
+  scheduleReconnect();
+}
+function scheduleReconnect(delay = 1200) {
+  if (reconnectTimer) return;
+  reconnectTimer = setTimeout(async () => {
+    reconnectTimer = null;
+    try {
+      if (pairToken) await login(pairToken);
+      else if (!initialized || $('app').hidden) await boot();
+      else { await refreshStatus(); connectEvents(); }
+    } catch (e) { if (e.network) scheduleReconnect(); }
+  },delay);
+}
+function maybeUpdate(){
+  if ($('queue-edit').open || pendingQueueActions.size) return;
+  if(updating||!loadedBuild||loadedBuild.includes('__')||!state.status?.buildId||state.status.buildId===loadedBuild)return;
+  pendingBuild=true;
+  const answers=[...$('approvals').querySelectorAll('input,textarea')].some(input=>['radio','checkbox'].includes(input.type)?input.checked:Boolean(input.value));
+  if(booting||busy||$('message').value||answers||document.querySelector('dialog[open]'))return;
+  updating=true;location.reload();
+}
+$('message').addEventListener('input',()=>{if(pendingBuild)setTimeout(maybeUpdate,500);});
+function foreground() {
+  if ($('app').hidden) { if ($('login').hidden) scheduleReconnect(0); return; }
+  if (fallback) closeTransport();
+  if (!socket?.ready) { scheduleReconnect(0); return; }
+  // An iOS tab may wake with a half-open connection. A single status request
+  // checks it immediately; the request deadline drives recovery if needed.
+  refreshStatus().then(() => { subscribe(); listChanged(); refreshSchedules(); }).catch(() => {});
+}
+document.addEventListener('visibilitychange',() => { if (!document.hidden) foreground(); });
+fitPhoneViewport($('message'));
+window.addEventListener('online',foreground);
+window.addEventListener('pageshow',event => { if (event.persisted) foreground(); });
+const fragment = new URLSearchParams(location.hash.slice(1));
+if (fragment.has('token')) {
+  const token = fragment.get('token'); history.replaceState(null, '', location.pathname + location.search);
+  login(token).catch(e => { if(!e.network){showLogin(); $('login-error').textContent = e.message;} });
+} else boot();
+if('serviceWorker' in navigator){
+  navigator.serviceWorker.register('/sw.js',{updateViaCache:'none'}).then(registration=>{
+    document.addEventListener('visibilitychange',()=>{if(!document.hidden)registration.update().catch(()=>{});});
+  }).catch(()=>{});
+}

@@ -1,0 +1,23 @@
+.request-controls,.question-group{border:0;margin:0;padding:0;min-width:0}
+.request-note{color:#d2c9ad;line-height:1.5;margin:6px 0 16px}
+.question-group{margin:0 0 20px}
+.question-group legend{font-weight:600;line-height:1.5;padding:0;width:100%;overflow-wrap:anywhere}
+.question-header{font-size:11px;color:var(--muted);margin:4px 0 10px}
+.approval .question-option{display:flex;align-items:flex-start;gap:12px;padding:12px;margin:8px 0;border:1px solid #625d40;border-radius:10px;cursor:pointer;min-height:44px}
+.question-option:has(input:checked){border-color:var(--accent);background:#c6e5ad12}
+.approval .question-option input{width:18px;height:18px;flex-shrink:0;margin:2px 0 0;accent-color:var(--accent);box-shadow:none}
+.question-option span{min-width:0;overflow-wrap:anywhere}
+.question-option strong{font-weight:600}.question-option small{display:block;color:#c3c4b5;line-height:1.5;margin-top:4px}
+.question-answer{width:100%;margin-top:8px;min-height:44px}
+.request-status{font-size:12px;line-height:1.5;color:var(--muted);margin:12px 0 0;overflow-wrap:anywhere}
+.request-status:empty{display:none}.request-error{color:#ffc0af}
+.request-controls:disabled{opacity:.65}
+.delivery-note{font-size:11px;line-height:1.5;color:var(--muted);margin:7px 2px 3px}
+.composer-actions #schedule{margin-right:auto}
+.queued-panel{flex-shrink:0;margin:0 max(28px,calc((100% - 800px)/2)) 6px;border:1px solid #536648;border-radius:11px;background:#1a2619;font-size:12px;max-height:28dvh;overflow:auto;overflow-wrap:anywhere}
+.queued-panel>summary{cursor:pointer;padding:11px 13px;color:var(--accent);position:sticky;top:0;background:#1a2619;z-index:1;font-weight:600}
+#queued-count{margin-left:5px}.queued-panel>p{margin:0;padding:0 13px 10px;color:var(--muted);font-size:11px;line-height:1.5}
+.queued-messages{padding:0 13px}.queued-card{border-top:1px solid var(--line);padding:11px 0}.queued-card h4{font-size:11px;color:var(--accent);margin:0 0 7px;font-weight:500}.queued-card p{white-space:pre-wrap;line-height:1.6;margin:0;max-height:160px;overflow:auto}.queued-panel>button{margin:0 13px 12px}
+@media(max-width:700px){.queued-panel{margin:0 12px 6px;max-height:25dvh}}
+.approvals{flex-shrink:0;scroll-padding:14px}
+@media(max-width:700px){.question-answer{font-size:16px}.approval .question-option{padding:12px 10px}.approvals{max-height:42dvh}}

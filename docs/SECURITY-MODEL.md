@@ -1,0 +1,35 @@
+# Security model
+
+## Scope and trust
+
+Single Windows user, trusted local filesystem, trusted VS Code/Codex installation, and a private tailnet. This is not a multi-user service or an Internet-facing deployment. All paired browsers have the local account's Bridge privileges; there is no per-chat access-control boundary.
+
+The Bridge is an agent-control surface. Prompt injection in repository content or model output is not solved by stripping input characters. Codex sandbox and approval policy remain the execution boundary. Browser display uses DOM text nodes, and the server applies a restrictive Content Security Policy.
+
+## Controls and verification
+
+| Boundary | Control | Evidence / limit |
+| --- | --- | --- |
+| Network | Loopback by default; private Tailscale Serve HTTPS; configured Host and exact Origin checks | Origin rejection exercised at the actual WebSocket upgrade boundary. Correct tailnet policy and proxy configuration remain operator responsibilities. |
+| Authentication | Random local access code; timing-safe comparison; signed HttpOnly, SameSite=Strict cookie; Secure on HTTPS; login attempt limit | Pairing grants broad control. Cookies last up to a year with renewal; logout clears the current browser cookie, while access-token rotation revokes all cookies. |
+| WebSocket | Encrypted protocol required by default; authenticated upgrade and per-message session checks; payload and connection caps; pending-request bound; burst budget; handshake timeout; output backpressure | Legacy protocol opt-in exists only for transport consumers; the shipped server does not enable it. Per-connection limits are not a distributed denial-of-service defense. |
+| Extra encryption | Ephemeral P-256 ECDH, HKDF-SHA-256, directional AES-256-GCM keys and sequence checks | Tests cover tampering, replay, reflection, cross-session records, and concurrent ordering. The custom record construction has not received independent cryptographic review. Peer authenticity relies on WSS and the pairing session. |
+| Input | Object shape, byte size, nesting/node limits, dangerous-key rejection, restricted API paths, route-specific IDs/enums/booleans and workspace allowlist | Preserve user prose literally; do not strip commands or HTML-like text from prompts. No arbitrary browser JSON-RPC endpoint. |
+| Uploads | 16 MiB limit, JPEG/PNG/WebP signature checks, random server filenames, attachment ID allowlist, no client-chosen paths | Signatures do not prove an image is well-formed or benign; uploads are not transcoded, scanned for malware, or automatically expired. Local disk quota remains an operational limit. |
+| Browser | CSP, no framing, nosniff, no-referrer, permissions policy and HSTS on HTTPS | No chat API caching; versioned static asset caching. Browser and OS compromise are outside scope. |
+| Agent permissions | New web chats use workspace-write and approvals on request; native permission/Plan/image fields pass through intact | No promise that an already trusted full-access session is sandboxed by the Bridge. Approval cards can grant real execution rights. |
+| Local owner relay | Separate random backend token; loopback-only bearer-authenticated channel; browser Origin rejected | Local processes running as the same user are trusted. A compromised local account can read tokens and chats. |
+| Delivery | Durable request IDs and fingerprints; uncertain actions are not automatically resent | Protects against duplicate delivery; does not make unrelated native commands transactional. |
+| Storage | Ignored runtime; restrictive Windows ACLs during setup/install; no runtime in releases | Schedules and native queue records contain prompts/photos. Logs and receipts may include private backend messages. Treat the entire runtime directory as sensitive. Data at rest is not separately encrypted by the app. |
+
+## Framework mapping
+
+Review criteria come from [OWASP ASVS 5.0](https://asvs.owasp.org/), the [WebSocket Security Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/WebSocket_Security_Cheat_Sheet.html), [Input Validation](https://cheatsheetseries.owasp.org/cheatsheets/Input_Validation_Cheat_Sheet.html), and [File Upload](https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html). These inform the controls above; this project does **not** claim ASVS certification, a completed penetration test, or exhaustive coverage of the standard.
+
+## Compatibility boundaries
+
+The companion discovers the installed official extension and matching native binary through VS Code's extension metadata. The CLI override and app-server protocol are upstream dependencies. The native composer queue mirror reads a private on-disk format and preserves native files on errors. Unsupported upstream changes can disable features and require maintenance; there is no three-month compatibility warranty.
+
+## Release privacy
+
+Build releases from an explicit source allowlist, scan both files and Git history with Gitleaks, inspect the remote tree while private, and test the exact commit before changing visibility. Generated runtime, personal test evidence, machine-specific paths, access codes, and bundled upstream binaries must never be published.

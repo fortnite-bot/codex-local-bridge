@@ -1,0 +1,132 @@
+const el = (tag, cls, text) => {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined) node.textContent = text;
+  return node;
+};
+
+// Reconcile individual cards: new questions and streaming snapshots must not
+// replace inputs the user is editing. Answers live in this tab's DOM only.
+export class PendingRequestsView {
+  constructor(container, { send, refresh, notice, requestId }) {
+    Object.assign(this, { container, send, refresh, notice, requestId });
+    this.cards = new Map(); this.resolved = new Set();
+  }
+  clear() { this.cards.clear(); this.resolved.clear(); this.container.replaceChildren(); }
+  resolve(id) {
+    this.resolved.add(id);
+    if (this.resolved.size > 1000) this.resolved.delete(this.resolved.values().next().value);
+    this.cards.get(id)?.node.remove(); this.cards.delete(id);
+  }
+  render(requests = []) {
+    const pending = new Set(requests.filter(a => !this.resolved.has(a.id)).map(a => a.id));
+    for (const [id, card] of this.cards) if (!pending.has(id)) { card.node.remove(); this.cards.delete(id); }
+    for (const a of requests) {
+      if (this.resolved.has(a.id)) continue;
+      const signature = JSON.stringify([a.method, a.params]);
+      let card = this.cards.get(a.id);
+      if (!card || card.signature !== signature) {
+        card?.node.remove(); card = this.create(a); card.signature = signature;
+        this.cards.set(a.id, card); this.container.append(card.node);
+      }
+      card.request = a;
+      if (!card.busy && a.status && a.status !== 'pending') {
+        card.controls.disabled = true;
+        card.status.textContent = a.status === 'queued' ? 'Answer queued. It will reach Codex when this chat is ready.' : a.status === 'sending' ? 'Sending answer…' : 'Answer delivery is uncertain. Check the chat before trying again.';
+      }
+    }
+  }
+  create(a) {
+    const node = el('form', 'approval'), controls = el('fieldset', 'request-controls');
+    node.dataset.requestId = a.id;
+    const question = a.method === 'item/tool/requestUserInput';
+    node.append(el('h3', '', question ? 'Question from Codex' : 'Codex needs your attention'));
+    const note = el('p', 'request-note', question
+      ? a.delivery === 'queue' ? 'Saved question from this chat. Your answer will be queued back to Codex.' : a.params.isBlocking === false ? 'You can answer while Codex continues. Reply here or in VS Code.' : 'Waiting for your answer. Reply here or in VS Code.'
+      : 'Respond here or in VS Code.');
+    node.append(note, controls);
+    if (question && a.params.questions?.length > 1) controls.append(el('p', 'request-note', `${a.params.questions.length} questions — scroll to answer each, then tap Send answers.`));
+    const status = el('p', 'request-status'); status.setAttribute('role', 'status'); node.append(status);
+    const card = { node, controls, status, busy:false, request:a };
+    const submit = async body => {
+      if (card.busy || card.controls.disabled) return;
+      card.busy = true; controls.disabled = true; status.classList.remove('request-error'); status.textContent = 'Sending answer…';
+      // Reusing this receipt after a network error cannot send the answer twice.
+      const fingerprint = JSON.stringify(body);
+      if (card.fingerprint !== fingerprint) { card.fingerprint = fingerprint; card.receipt = this.requestId(); }
+      try {
+        const result = await this.send(a.id, { ...body, requestId:card.receipt, ...(a.params.threadId?{threadId:a.params.threadId}:{}) });
+        if (result?.status === 'queued') {
+          status.textContent = 'Answer queued. It will reach Codex when this chat is ready.';
+          this.notice('Answer queued for this chat.');
+        } else {
+          this.resolve(a.id); this.notice(question ? 'Answer sent to Codex.' : 'Response sent to Codex.');
+        }
+        this.refresh().catch(() => {});
+      } catch (e) {
+        if (e.code === 'request_resolved') {
+          this.resolve(a.id); this.notice('This question was already answered or closed.');
+        } else {
+          status.textContent = e.message + ' Your answers are kept here.'; status.classList.add('request-error');
+          controls.disabled = e.code === 'delivery_unknown';
+        }
+        this.refresh().catch(() => {});
+      } finally { card.busy = false; }
+    };
+    if (question) {
+      const answers = [];
+      for (const [index, q] of (a.params.questions || []).entries()) {
+        const group = el('fieldset', 'question-group'), legend = el('legend', '', q.question);
+        group.append(legend);
+        if (q.header) group.append(el('p', 'question-header', q.header));
+        const name = `question-${a.id}-${index}`;
+        const input = el(q.isSecret ? 'input' : 'textarea', 'question-answer');
+        if (q.isSecret) input.type = 'password'; else input.rows = 2;
+        input.maxLength = 5000; input.autocomplete = 'off'; input.id = name + '-text';
+        input.spellcheck = !q.isSecret;
+        if (q.isSecret) { input.autocapitalize = 'none'; input.setAttribute('data-secret', 'true'); }
+        if (q.options?.length) {
+          const choices = [];
+          for (const option of q.options) {
+            const label = el('label', 'question-option'), radio = el('input');
+            radio.type = 'radio'; radio.name = name; radio.value = option.label;
+            const text = el('span'); text.append(el('strong', '', option.label));
+            if (option.description) text.append(el('small', '', option.description));
+            label.append(radio, text); group.append(label); choices.push(radio);
+          }
+          let other;
+          if (q.isOther) {
+            const label = el('label', 'question-option'); other = el('input');
+            other.type = 'radio'; other.name = name;
+            label.append(other, el('span', '', 'Write another answer')); group.append(label, input);
+            input.hidden = true; input.setAttribute('aria-label', q.question + ' — your answer');
+            for (const radio of [...choices, other]) radio.addEventListener('change', () => { input.hidden = !other.checked; if (other.checked) input.focus(); });
+          }
+          answers.push({ id:q.id, read:() => other?.checked ? input.value : choices.find(r => r.checked)?.value || '', group });
+        } else {
+          input.setAttribute('aria-label', q.question); group.append(input);
+          answers.push({ id:q.id, read:() => input.value, group });
+        }
+        controls.append(group);
+      }
+      const button = el('button', '', 'Send answers'); button.type = 'submit'; controls.append(button);
+      node.addEventListener('submit', event => {
+        event.preventDefault();
+        const missing = answers.find(q => !q.read().trim());
+        if (missing) {
+          status.textContent = 'Answer each question before sending.'; status.classList.add('request-error');
+          missing.group.querySelector('input, textarea')?.focus(); return;
+        }
+        submit({ answers:Object.fromEntries(answers.map(q => [q.id, q.read()])) });
+      });
+    } else if (['item/commandExecution/requestApproval', 'item/fileChange/requestApproval'].includes(a.method)) {
+      controls.append(el('pre', '', a.params.reason || a.params.command || JSON.stringify(a.params, null, 2)));
+      for (const [decision, label] of [['accept','Allow once'],['decline','Decline']]) {
+        const button = el('button', decision === 'decline' ? 'subtle' : '', label); button.type = 'button';
+        button.onclick = () => submit({ decision }); controls.append(button);
+      }
+      node.onsubmit = event => event.preventDefault();
+    } else controls.append(el('p', '', 'Handle this tool request in its originating VS Code window.'));
+    return card;
+  }
+}

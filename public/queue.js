@@ -1,0 +1,85 @@
+const el=(tag,cls,text)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node;};
+
+export function displayUserText(text, {answerFirst=false}={}) {
+  const match=/^\s*<send_user_message_question_reply>\s*([\s\S]*)\s*<\/send_user_message_question_reply>\s*$/.exec(text);
+  if (!match) return text;
+  try {
+    const answers=JSON.parse(match[1]);
+    if(Array.isArray(answers)&&answers.every(a=>typeof a.question==='string'&&typeof a.answer==='string'))return answers.map(a=>answerFirst?'Answer: '+a.answer+'\n\n'+a.question:a.question+'\n\nAnswer: '+a.answer).join('\n\n');
+  }catch{}
+  return text;
+}
+function inputText(input=[]) {
+  return displayUserText(input.map(c=>c.type==='text'?c.text:c.type==='image'?'[Image]':c.type==='localImage'?'[Local image]':'').filter(Boolean).join('\n'),{answerFirst:true});
+}
+
+export class QueuedMessagesView {
+  constructor({panel,list,count,help,more,loadMore,onAction}) {
+    Object.assign(this,{panel,list,count,help,more,loadMore,onAction});
+    this.accepted=new Map();this.extra=new Map();this.visibleIds=new Set();this.signature='';this.headSignature='';this.cursor=null;this.loading=false;this.generation=0;
+    more.onclick=()=>this.next();
+  }
+  clear(){this.accepted.clear();this.extra.clear();this.visibleIds.clear();this.signature='';this.headSignature='';this.detail=null;this.cursor=null;this.loading=false;this.generation++;this.list.replaceChildren();this.panel.hidden=true;this.more.disabled=false;this.more.hidden=true;}
+  accept(item){this.accepted.set(item.id,{...item,awaitingSnapshot:true});this.panel.open=true;if(this.detail)this.render(this.detail,false,true);}
+  async next(){
+    if(this.loading||!this.cursor)return;
+    const generation=this.generation;this.loading=true;this.more.disabled=true;
+    try{
+      const page=await this.loadMore(this.cursor);if(generation!==this.generation)return;
+      for(const q of page.data)this.extra.set(q.id,q);this.cursor=page.nextCursor;
+      this.render(this.detail,true);
+    }catch{if(generation===this.generation)this.help.textContent='Could not load more queued messages. Try again.';}
+    finally{if(generation===this.generation){this.loading=false;this.more.disabled=false;}}
+  }
+  render(detail,paging=false,local=false){
+    this.detail=detail;
+    const queue=detail.queue||{data:[],nextCursor:null}, delivered=new Set((detail.items||[]).map(x=>x.item||x).filter(x=>x.type==='userMessage').map(x=>x.clientId).filter(Boolean));
+    // A current snapshot replaces pages so consumed queue items cannot linger.
+    const headSignature=JSON.stringify(queue.data);
+    if(!paging&&headSignature!==this.headSignature){this.extra.clear();this.cursor=queue.nextCursor;this.headSignature=headSignature;}
+    else if(!paging&&!this.extra.size)this.cursor=queue.nextCursor;
+    const saved=new Map([...(queue.data||[]),...this.extra.values()].map(q=>[q.id,{...q,starting:false}]));
+    for(const [id,q]of this.accepted){
+      if(!local)q.awaitingSnapshot=false;
+      if(saved.has(id)){if(!local)this.accepted.delete(id);continue;}
+      if(!local && !q.awaitingSnapshot && !saved.has(id)){this.accepted.delete(id);continue;}
+      if(delivered.has(q.clientUserMessageId)){this.accepted.delete(id);continue;}
+      if(!saved.has(id))saved.set(id,{...q,starting:!q.awaitingSnapshot});
+    }
+    const rows=[...saved.values()].filter(q=>!delivered.has(q.clientUserMessageId));
+    if(rows.some(q=>!this.visibleIds.has(q.id)))this.panel.open=true;
+    this.visibleIds=new Set(rows.map(q=>q.id));
+    this.panel.hidden=!rows.length&&!queue.error;
+    this.count.textContent=queue.error?'(unavailable)':`(${rows.length}${this.cursor?'+' : ''})`;
+    this.more.hidden=!this.cursor;
+    this.help.textContent=queue.error||(!detail.controlled?'Waiting for this chat to become ready in its original app.':detail.activeTurn?'Waiting until the current response finishes.':'Waiting for the chat to start the next message.');
+    const interrupted=!detail.activeTurn && detail.turns?.[0]?.status==='interrupted';
+    if(interrupted && rows.length && detail.controlled)this.help.textContent='Queue paused after Stop. Choose Send now to continue.';
+    const signature=JSON.stringify([rows,detail.controlled,detail.activeTurn?.id]);if(signature===this.signature)return;this.signature=signature;
+    this.list.replaceChildren();
+    for(const [index,q]of rows.entries()){
+      const card=el('article','queued-card');card.dataset.queuedId=q.id;
+      card.append(el('h4','',`${index+1} · ${q.starting?'Starting…':q.source==='editor'?'Waiting in VS Code':'Waiting'}`));
+      card.append(el('p','',inputText(q.input)||'[Message with attachments]'));this.list.append(card);
+      const pictures=(q.input || []).filter(c=>c.type==='image' && c.url?.startsWith('/api/'));
+      if(pictures.length){
+        const images=el('div','message-images');
+        for(const picture of pictures){const image=el('img');image.alt='Queued image';image.src=picture.url;image.loading='lazy';images.append(image);}
+        card.append(images);
+      }
+      if (!this.onAction || q.starting || q.source==='editor') continue;
+      const actions=el('div','queued-actions');
+      const button=(label,action,parent)=>{
+        const node=el('button','subtle',label);node.type='button';
+        node.onclick=()=>this.onAction(action,q,detail);
+        parent.append(node);
+      };
+      if (detail.controlled) button(detail.activeTurn?'Steer':'Send now',detail.activeTurn?'steer':'start',actions);
+      const menu=el('details','queued-more');
+      const toggle=el('summary','','•••');toggle.setAttribute('aria-label','Queued message actions');menu.append(toggle);
+      if (q.input?.length===1 && q.input[0].type==='text' && !q.input[0].text_elements?.length) button('Edit message','edit',menu);
+      button('Delete queued message','delete',menu);
+      actions.append(menu);card.append(actions);
+    }
+  }
+}

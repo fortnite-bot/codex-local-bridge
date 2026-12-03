@@ -1,0 +1,116 @@
+import {EventEmitter} from 'node:events';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import {WebSocketServer,WebSocket} from 'ws';
+import {RpcError} from './rpc.mjs';
+
+const scoped=(owner,id)=>JSON.stringify(['owner',owner,id]);
+function unscoped(id){try{const v=JSON.parse(id);return v[0]==='owner'?v:null;}catch{return null;}}
+
+// The editor keeps its own matching Codex executable and initialization. This
+// connection branches JSON-RPC at the stdio boundary, never the webview DOM.
+export class OwnerHub extends EventEmitter {
+  constructor(server,token,{statusFile}={}){
+    super();this.owners=new Map();this.routes=new Map();this.sequence=0;this.statusFile=statusFile;
+    const wss=this.wss=new WebSocketServer({noServer:true,maxPayload:64*1024*1024,perMessageDeflate:false});
+    server.on('upgrade',(req,socket,head)=>{
+      if(req.url!=='/api/owner')return;
+      const local=['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
+      const given=Buffer.from(req.headers.authorization || ''),expected=Buffer.from('Bearer '+token);
+      if(!local || req.headers.origin || given.length!==expected.length || !crypto.timingSafeEqual(given,expected)){
+        socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');return;
+      }
+      wss.handleUpgrade(req,socket,head,ws=>this.accept(ws));
+    });
+  }
+  accept(ws){
+    let owner,alive=true;
+    const heartbeat=setInterval(()=>{if(!alive)return ws.terminate();alive=false;ws.ping();},30000);heartbeat.unref();
+    ws.on('pong',()=>{alive=true;});
+    ws.on('error',()=>ws.terminate());
+    const ready=setTimeout(()=>{if(!owner)ws.terminate();},5000);ready.unref();
+    ws.on('message',raw=>{
+      alive=true;
+      let frame;try{frame=JSON.parse(raw.toString());}catch{return ws.close(1008);}
+      if(!frame || typeof frame!=='object' || Array.isArray(frame))return ws.close(1008);
+      if(!owner){
+        if(frame.type!=='hello' || typeof frame.ownerId!=='string' || frame.ownerId.length>100 || !Array.isArray(frame.threads) || frame.threads.length>5000)return ws.close(1008);
+        clearTimeout(ready);
+        this.owners.get(frame.ownerId)?.ws.terminate();
+        owner={id:frame.ownerId,ws,threads:new Set(),pending:new Map(),epoch:crypto.randomUUID(),version:String(frame.version || '')};
+        this.owners.set(owner.id,owner);
+        for(const id of frame.threads)this.claim(owner,id);
+        return;
+      }
+      if(frame.type==='claim')return this.claim(owner,frame.threadId);
+      if(frame.type==='reply'){
+        const pending=owner.pending.get(frame.id);if(!pending)return;
+        clearTimeout(pending.timer);owner.pending.delete(frame.id);
+        frame.error?pending.reject(new RpcError(frame.error)):pending.resolve(frame.result);return;
+      }
+      if(frame.type==='native' && typeof frame.message?.method==='string'){
+        let m=frame.message;
+        const threadId=m.params?.threadId || m.params?.thread?.id;
+        if(threadId && !owner.threads.has(threadId))return;
+        if(m.id!==undefined)m={...m,id:scoped(owner.id,m.id)};
+        if(m.method==='serverRequest/resolved')m={...m,params:{...m.params,requestId:scoped(owner.id,m.params.requestId)}};
+        this.emit(m.id!==undefined?'request':'notification',m);
+      }
+    });
+    ws.on('close',()=>{
+      clearTimeout(ready);clearInterval(heartbeat);if(!owner)return;
+      if(this.owners.get(owner.id)===owner)this.owners.delete(owner.id);
+      for(const id of owner.threads)if(this.routes.get(id)===owner){this.routes.delete(id);this.emit('routeChanged',id);}
+      this.saveStatus();
+      for(const p of owner.pending.values()){clearTimeout(p.timer);p.reject(Error('The editor connection closed. Check delivery before retrying.'));}
+      owner.pending.clear();
+    });
+  }
+  claim(owner,id){
+    if(typeof id!=='string' || !/^[\w-]{1,120}$/.test(id))return;
+    owner.threads.add(id);
+    if(this.routes.get(id)!==owner){this.routes.set(id,owner);this.saveStatus();this.emit('routeChanged',id);}
+  }
+  saveStatus(){if(this.statusFile)try{fs.writeFileSync(this.statusFile,JSON.stringify({updatedAt:new Date().toISOString(),owners:[...this.owners.values()].map(o=>({id:o.id,version:o.version,threads:[...o.threads]}))}));}catch{}}
+  request(owner,method,params,timeout=30000){
+    if(owner.ws.readyState!==WebSocket.OPEN)return Promise.reject(Error('The editor is reconnecting.'));
+    const id=++this.sequence;
+    return new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>{owner.pending.delete(id);reject(Error(method+' timed out. Check delivery before retrying.'));},timeout);
+      owner.pending.set(id,{resolve,reject,timer});
+      owner.ws.send(JSON.stringify({type:'request',id,method,params}),error=>{
+        if(error){clearTimeout(timer);owner.pending.delete(id);reject(error);}
+      });
+    });
+  }
+  respond(id,result,error){
+    const key=unscoped(id),owner=key && this.owners.get(key[1]);
+    if(!owner)throw Error('The original editor question is no longer connected.');
+    return new Promise((resolve,reject)=>owner.ws.send(JSON.stringify({type:'answer',id:key[2],...(error?{error}:{result})}),e=>e?reject(e):resolve()));
+  }
+  close(){for(const o of this.owners.values())o.ws.close();this.wss.close();}
+}
+
+export class RoutedRpc extends EventEmitter {
+  constructor(fallback,hub){
+    super();this.fallback=fallback;this.hub=hub;this.bindings=[];
+    for(const source of [fallback,hub])for(const event of ['notification','request']){
+      const listener=m=>{
+        const id=m.params?.threadId || m.params?.thread?.id;
+        if(source===fallback && id && hub.routes.has(id))return;
+        this.emit(event,m);
+      };
+      source.on(event,listener);this.bindings.push(()=>source.off(event,listener));
+    }
+    const changed=id=>this.emit('routeChanged',id);hub.on('routeChanged',changed);this.bindings.push(()=>hub.off('routeChanged',changed));
+    const disconnected=()=>this.emit('disconnected');fallback.on('disconnected',disconnected);this.bindings.push(()=>fallback.off('disconnected',disconnected));
+  }
+  get ready(){return this.fallback.ready;}
+  get epoch(){return this.fallback.epoch;}
+  epochFor(id){return this.hub.routes.get(id)?.epoch || this.epoch;}
+  request(method,params={},timeout){const owner=this.hub.routes.get(params.threadId);return owner?this.hub.request(owner,method,params,timeout):this.fallback.request(method,params,timeout);}
+  respond(id,result){return unscoped(id)?this.hub.respond(id,result):this.fallback.respond(id,result);}
+  reject(id,message){return unscoped(id)?this.hub.respond(id,undefined,{code:-32601,message}):this.fallback.reject(id,message);}
+  dispose(){for(const off of this.bindings)off();this.bindings=[];}
+  close(){this.dispose();this.fallback.close();}
+}

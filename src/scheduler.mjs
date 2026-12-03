@@ -1,0 +1,165 @@
+import fs from 'node:fs';
+import crypto from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { Temporal } from '@js-temporal/polyfill';
+import { HttpError } from './journal.mjs';
+import { checkId, checkText } from './service.mjs';
+
+export const DEFAULT_TIME_ZONE = 'Europe/Amsterdam';
+const STEER_GRACE_MS = 60000;
+const copy = value => structuredClone(value);
+export const deliveryId = id => `scheduled_${id}`;
+
+export function scheduleTime(local, zone = DEFAULT_TIME_ZONE, now = Date.now()) {
+  if (typeof local !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/.test(local)) throw new HttpError(400, 'Choose a valid date and time.');
+  if (typeof zone !== 'string' || zone.length > 100) throw new HttpError(400, 'Choose a valid time zone.');
+  let time;
+  try {
+    time = Temporal.ZonedDateTime.from(`${local}[${zone}]`, { disambiguation: 'reject', overflow: 'reject' });
+  } catch { throw new HttpError(400, 'That time is invalid or ambiguous because of a clock change. Choose another time.'); }
+  if (time.epochMilliseconds <= now) throw new HttpError(400, 'Choose a time in the future.');
+  return { dueAt: time.toInstant().toString(), dueLocal: local, timeZone: time.timeZoneId };
+}
+
+// Claim on disk before dispatch. The delivery journal settles crash recovery:
+// a completed receipt is recovered, an uncertain receipt is never re-sent.
+export class MessageScheduler extends EventEmitter {
+  constructor({ file, deliver, ready = () => true, receipt, now = Date.now }) {
+    super(); this.file = file; this.deliver = deliver; this.ready = ready;
+    this.receipt = receipt; this.now = now; this.jobs = new Map(); this.running = false;
+    if (fs.existsSync(file)) {
+      const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (saved.version !== 1 || !Array.isArray(saved.jobs)) throw new Error('Unrecognized schedule storage format.');
+      for (const job of saved.jobs) this.jobs.set(job.id, job);
+      let changed = false;
+      for (const job of this.jobs.values()) {
+        if (job.status !== 'dispatching') continue;
+        const receiptValue = this.receipt?.(deliveryId(job.id));
+        if (receiptValue?.state === 'complete') {
+          job.status = 'delivered'; job.result = receiptValue.result; job.deliveredAt = receiptValue.at;
+        } else if (this.receipt && !receiptValue) {
+          // The journal is flushed before any upstream action. No receipt means
+          // dispatch had not begun, so this claim can safely return to pending.
+          job.status = 'scheduled'; delete job.dispatchingAt;
+        } else {
+          job.status = 'unknown'; job.error = 'Delivery was interrupted. Check the chat before scheduling this message again.';
+        }
+        changed = true;
+      }
+      if (changed) this.save();
+    }
+  }
+
+  save() {
+    const temporary = `${this.file}.${crypto.randomUUID()}.tmp`;
+    const fd = fs.openSync(temporary, 'wx', 0o600);
+    try { fs.writeFileSync(fd, JSON.stringify({ version: 1, jobs: [...this.jobs.values()] }, null, 2)); fs.fsyncSync(fd); }
+    finally { fs.closeSync(fd); }
+    fs.renameSync(temporary, this.file);
+  }
+
+  changed(job) { this.arm(); this.emit('changed', { threadId: job.threadId, scheduleId: job.id }); }
+
+  list(threadId) {
+    if (threadId) checkId(threadId);
+    return [...this.jobs.values()].filter(j => !threadId || j.threadId === threadId)
+      .sort((a,b) => {
+        const ap = a.status === 'scheduled' || a.status === 'dispatching';
+        const bp = b.status === 'scheduled' || b.status === 'dispatching';
+        return ap !== bp ? (ap ? -1 : 1) : ap ? a.dueAt.localeCompare(b.dueAt) : b.createdAt.localeCompare(a.createdAt);
+      }).map(j => ({ ...copy(j), waitingForPc: j.status === 'scheduled' && Date.parse(j.dueAt) <= this.now() && !this.ready() }));
+  }
+
+  get(id) {
+    checkId(id); const job = this.jobs.get(id);
+    if (!job) throw new HttpError(404, 'Scheduled message not found.');
+    return copy(job);
+  }
+
+  fields(input) {
+    checkId(input.threadId); checkText(input.text);
+    if (!['queue', 'steer'].includes(input.mode)) throw new HttpError(400, 'Choose Queue or Steer.');
+    return {
+      threadId: input.threadId, threadTitle: String(input.threadTitle || 'Local chat').slice(0, 180),
+      text: input.text, mode: input.mode,
+      ...scheduleTime(input.dueLocal, input.timeZone, this.now())
+    };
+  }
+
+  create(input) {
+    if ([...this.jobs.values()].filter(j => ['scheduled','dispatching'].includes(j.status)).length >= 100) throw new HttpError(409, 'There are already 100 pending messages. Cancel one before adding another.');
+    const fields = this.fields(input);
+    const job = { id: crypto.randomUUID(), ...fields, status: 'scheduled', createdAt: new Date(this.now()).toISOString() };
+    this.jobs.set(job.id, job);
+    try { this.save(); } catch (e) { this.jobs.delete(job.id); throw e; }
+    this.changed(job); return copy(job);
+  }
+
+  update(id, input) {
+    const previous = this.get(id);
+    if (previous.status !== 'scheduled') throw new HttpError(409, 'This message has already started delivery and cannot be edited.');
+    const job = { ...previous, ...this.fields({ ...input, threadId: previous.threadId, threadTitle: previous.threadTitle }), updatedAt: new Date(this.now()).toISOString() };
+    this.jobs.set(id, job);
+    try { this.save(); } catch (e) { this.jobs.set(id, previous); throw e; }
+    this.changed(job); return copy(job);
+  }
+
+  cancel(id) {
+    const previous = this.get(id);
+    if (previous.status === 'cancelled') return previous;
+    if (previous.status !== 'scheduled') throw new HttpError(409, 'This message has already started delivery. Check the chat before taking another action.');
+    const job = { ...previous, status: 'cancelled', cancelledAt: new Date(this.now()).toISOString() };
+    this.jobs.set(id, job);
+    try { this.save(); } catch (e) { this.jobs.set(id, previous); throw e; }
+    this.changed(job); return copy(job);
+  }
+
+  async tick() {
+    if (this.running) return;
+    this.running = true;
+    try {
+      const due = [...this.jobs.values()].filter(j => j.status === 'scheduled' && Date.parse(j.dueAt) <= this.now())
+        .sort((a,b) => a.dueAt.localeCompare(b.dueAt) || a.createdAt.localeCompare(b.createdAt));
+      for (const job of due) {
+        // A preceding awaited dispatch may have allowed an edit or cancellation.
+        if (this.jobs.get(job.id) !== job || job.status !== 'scheduled' || Date.parse(job.dueAt) > this.now()) continue;
+        if (job.mode === 'steer' && this.now() - Date.parse(job.dueAt) > STEER_GRACE_MS) {
+          job.status = 'failed'; job.error = 'The PC was over a minute late. Steer was not sent.'; this.save(); this.changed(job); continue;
+        }
+        if (!this.ready()) continue;
+        job.status = 'dispatching'; job.dispatchingAt = new Date(this.now()).toISOString();
+        try { this.save(); }
+        catch (e) { job.status = 'scheduled'; delete job.dispatchingAt; throw e; }
+        this.changed(job);
+        try {
+          job.result = await this.deliver(copy(job), deliveryId(job.id));
+          job.status = 'delivered'; job.deliveredAt = new Date(this.now()).toISOString();
+        } catch (e) {
+          job.status = /delivery_unknown|timed out|connection closed|not connected/i.test(`${e.code || ''} ${e.message}`) ? 'unknown' : 'failed';
+          job.error = String(e.message).slice(0, 1500);
+        }
+        this.save(); this.changed(job);
+      }
+    } finally { this.running = false; }
+  }
+
+  // Wake at the next delivery deadline or when backend readiness changes.
+  arm() {
+    clearTimeout(this.timer);
+    if (!this.started || this.running) return;
+    const now = this.now(), ready = this.ready();
+    let next = Infinity;
+    for (const job of this.jobs.values()) {
+      if (job.status !== 'scheduled') continue;
+      const due = Date.parse(job.dueAt);
+      if (due > now || ready) next = Math.min(next,due);
+      else if (job.mode === 'steer') next = Math.min(next,due + STEER_GRACE_MS + 1);
+    }
+    if (!Number.isFinite(next)) return;
+    this.timer = setTimeout(() => this.tick().then(() => this.arm(),error => this.emit('fault',error)),
+      Math.max(0,Math.min(next-now,2147483647)));
+    this.timer.unref();
+  }
+  start() { this.started = true; this.arm(); }
+  stop() { this.started = false; clearTimeout(this.timer); }
+}

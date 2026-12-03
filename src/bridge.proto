@@ -1,0 +1,20 @@
+syntax = "proto3";
+package bridge.v1;
+import "google/protobuf/struct.proto";
+
+// One uncompressed gRPC-style record per binary WebSocket message.
+// route is an API path, a native event method, or a reserved @ control name.
+message Envelope {
+  string route = 1;
+  google.protobuf.Value payload = 2;
+  uint32 id = 3;
+}
+
+// v2 encrypts application metadata and raw image bytes before protobuf framing.
+// The initial key exchange is authenticated by the private WSS connection.
+message CryptoRecord {
+  uint32 kind = 1;
+  bytes data = 2;
+  bytes salt = 3;
+  uint32 sequence = 4;
+}
