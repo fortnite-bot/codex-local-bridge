@@ -3,10 +3,17 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { LiveState } from '../public/live-state.js';
+import { LiveState,historyAddedVisibleItems } from '../public/live-state.js';
 import { RolloutActivity, ThreadStreams } from '../src/thread-streams.mjs';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve,ms));
+
+test('a concurrent live item is not evidence that an invisible older history page added content',()=>{
+  const before=new Set(['known']),after=new Set(['known','live']);
+  assert.equal(historyAddedVisibleItems([{item:{id:'hidden'}}],before,after),false);
+  assert.equal(historyAddedVisibleItems([{item:{id:'known'}}],before,after),false);
+  after.add('earlier');assert.equal(historyAddedVisibleItems([{item:{id:'earlier'}}],before,after),true);
+});
 async function until(predicate, timeout = 3000) {
   const end=Date.now()+timeout;
   while(!predicate()) { if(Date.now()>end)throw new Error('Expected stream update did not arrive');await sleep(10); }

@@ -3,7 +3,7 @@ import {sessionControls} from './session-controls.js';
 import {mobileLayout,fitPhoneViewport} from './viewport.js';
 import {toolCard} from './tool-card.js';
 import { LiveSocket } from './live-socket.js';
-import { LiveState } from './live-state.js';
+import { LiveState,historyAddedVisibleItems } from './live-state.js';
 import { PendingRequestsView } from './requests.js';
 import { QueuedMessagesView, displayUserText } from './queue.js';
 import { closeComposerOptions, renderComposer, wireComposer, wireUsage } from './composer.js';
@@ -310,14 +310,14 @@ async function loadHistory() {
   try {
     // Older pages can contain only internal records. Keep going until there is
     // something new to display or the server confirms the start of the chat.
-    const count = renderedItems.size;
     while (cursor && !seen.has(cursor)) {
       seen.add(cursor);
+      const before=new Set(renderedItems.keys());
       const page = await api('/api/threads/'+thread+'/history?cursor='+encodeURIComponent(cursor));
       if (generation !== viewGeneration) return;
       applyDetail(page,true);
       cursor = state.historyCursor;
-      if (renderedItems.size > count) break;
+      if (historyAddedVisibleItems(page.items||[],before,renderedItems)) break;
     }
     if (cursor && seen.has(cursor)) throw new Error('History did not advance. Try loading it again.');
   } finally {

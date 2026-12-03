@@ -1,6 +1,10 @@
 const visibleTypes = new Set(['userMessage','agentMessage','plan','commandExecution','mcpToolCall','fileChange','dynamicToolCall','imageView','savedToolCall']);
 const bounded = text => text.length > 18000 ? text.slice(0,9000) + '\n[…display shortened…]\n' + text.slice(-9000) : text;
 
+export function historyAddedVisibleItems(entries,before,rendered){
+  return entries.some(entry=>{const id=(entry.item||entry).id;return !before.has(id)&&rendered.has(id);});
+}
+
 // Reconcile snapshots without overwriting newer streamed text. A server restart
 // starts a new revision space; reconnecting then fills any missed events from
 // current history instead of replaying actions.
