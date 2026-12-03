@@ -24,6 +24,7 @@
   align-items: center;
 }
 .composer-toolbar { gap: 4px; }
+.composer-toolbar > .round-action { margin-inline-start:auto; flex-shrink:0; }
 .composer-tools { position: relative; }
 .tool-button, .round-action {
   justify-content: center;
