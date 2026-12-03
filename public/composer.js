@@ -135,7 +135,7 @@ export function wireUsage(api) {
       refresh.disabled = false;
     }
   }
-  for (const id of ['composer-usage', 'sidebar-usage']) byId(id).onclick = () => {
+  for (const id of ['sidebar-usage']) byId(id).onclick = () => {
     dialog.showModal();
     load();
   };
