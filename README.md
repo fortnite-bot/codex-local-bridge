@@ -65,6 +65,8 @@ The app-server sending queue is shared with Codex. Its controls, including prior
 
 Approval cards show the command, reason, working directory, and requested access. Command choices follow the native request, including a session choice when Codex offers it. Additional permission requests can grant exactly the displayed access for the current turn or decline it. An unknown permission format can be declined here and reviewed in Codex; the browser cannot submit a broader custom grant.
 
+Updated native relays keep a bounded in-memory snapshot of unanswered requests and send it when reconnecting. The web service also restores callbacks if a relay connects before backend startup finishes. The phone keeps a typed answer in its card while the owner is offline, disables sending, and re-enables it after recovery. Requests answered in VS Code while disconnected are removed when the complete snapshot arrives. This recovers pending questions; it never repeats an action or an uncertain response.
+
 VS Code also has a separate composer queue. Its pending text and photos appear in the Bridge, but native-only editing and priority remain limited. Normally VS Code consumes those records. When a recorded native send failure appears, the Bridge can hand a supported text/photo message to the app-server queue using the same client message ID. It checks existing queued and delivered identities before adding it. A known native failure bypasses the normal idle grace period while preserving FIFO, including messages already ahead of it. An active response is not interrupted to make room.
 
 For other Bridge queue entries, the native consumer gets an idle minute before the Bridge attempts activation. Stop pauses automatic advancement. An uncertain delivery after a disconnect is not automatically repeated. Messages with unsupported rich context, explicit permission overrides, or an incompatible captured Plan mode remain in VS Code for a native retry.
@@ -91,6 +93,8 @@ The editor keeps its own backend. The relay forwards native input and output and
 Live native events feed the conversation directly. Filesystem notifications cover persisted queue, draft, and saved-state changes; healthy conversation updates do not rely on interval refreshes. Connection heartbeats and recovery timers still exist. Read-only saved progress is available when the owning live connection is unavailable.
 
 When a backend explicitly rejects `thread/items/list` as unimplemented, the website and shared editor connector can page full native turns instead. The adapter preserves item identities, outputs, photos, and forward/reverse cursors. Working native item endpoints pass through unchanged; support is checked again after reconnection. Connector changes apply to new editor connections without restarting running engines.
+
+A running relay keeps its loaded code. Relay updates take effect when the editor next starts that connector process; installing the Bridge does not reload active editor work.
 
 The browser uses binary records with ephemeral ECDH, HKDF-SHA-256, and directional AES-256-GCM keys inside authenticated WSS. This extra channel is not a replacement for TLS, a formally audited protocol, or protection against a compromised browser or PC. See [the security model](docs/SECURITY-MODEL.md).
 

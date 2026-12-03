@@ -8,13 +8,14 @@ import {assets,assetContents,buildId} from '../src/assets.mjs';
 // Account-free native protocol -> service -> encrypted socket -> real phone UI.
 // Responses end in a fixture RPC object; no host permission is granted.
 const rpc=new EventEmitter();rpc.epoch=1;rpc.sent=[];
+let ownerAvailable=true;rpc.canRespond=()=>ownerAvailable;
 rpc.respond=async(id,result)=>{
   rpc.sent.push({id,result});
   queueMicrotask(()=>rpc.emit('notification',{method:'serverRequest/resolved',params:{threadId:'fixture',requestId:id}}));
 };
 const service=new BridgeService(rpc,{workspaces:[]});
 const thread={id:'fixture',name:'Permission fixture',cwd:'fixture'};
-const detail=()=>({thread,controlled:true,activeTurn:{id:'fixture-turn'},goal:null,items:[],turns:[],queue:{data:[]},approvals:[...service.approvals.values()].map(({rpcId,...request})=>request)});
+const detail=()=>({thread,controlled:ownerAvailable,activeTurn:{id:'fixture-turn'},goal:null,items:[],turns:[],queue:{data:[]},approvals:service.approvalViews('fixture')});
 let send,revision=0;
 const push=()=>send?.({event:{method:'bridge/threadSnapshot',streamId:'fixture',revision:++revision,params:{threadId:'fixture',detail:detail()}}});
 service.on('event',push);
@@ -72,7 +73,19 @@ try{
   assert.equal(await session.getByRole('button',{name:'Allow once',exact:true}).count(),0);
   await session.getByRole('button',{name:'Allow for this session',exact:true}).click();await session.waitFor({state:'detached'});
   assert.deepEqual(rpc.sent[3],{id:'session-command',result:{decision:'acceptForSession'}});
+  const questionParams={questions:[{id:'answer',question:'Reconnect draft fixture'}]};
+  ask('draft-question','item/tool/requestUserInput',questionParams);
+  const question=page.locator('form.approval').filter({hasText:'Reconnect draft fixture'});await question.waitFor();
+  await question.locator('textarea').fill('Keep this phone answer');await question.evaluate(node=>window.fixtureQuestionCard=node);
+  ownerAvailable=false;push();await page.waitForFunction(()=>document.querySelector('form.approval fieldset').disabled);
+  assert.equal(await question.locator('textarea').inputValue(),'Keep this phone answer');assert.match(await question.textContent(),/Waiting for Codex to reconnect/);
+  ownerAvailable=true;ask('draft-question','item/tool/requestUserInput',questionParams);push();
+  await page.waitForFunction(()=>!document.querySelector('form.approval fieldset').disabled);
+  assert.equal(await question.evaluate(node=>node===window.fixtureQuestionCard),true);assert.equal(await question.locator('textarea').inputValue(),'Keep this phone answer');
+  await question.getByRole('button',{name:'Send answers'}).click();await question.waitFor({state:'detached'});
+  assert.deepEqual(JSON.parse(JSON.stringify(rpc.sent[4])),{id:'draft-question',result:{answers:{answer:{answers:['Keep this phone answer']}}}});
   assert.equal(requests.length,reads);assert.equal(sockets,1);assert.deepEqual(errors,[]);
   console.log('PASS Permission grants preserve exact native access with turn scope; unknown formats can be declined; command reason and command remain visible.');
   console.log('PASS iPhone 13 Pro UI replies through one encrypted socket, zero HTTP checks, no script injection, and exact backend request IDs.');
+  console.log('PASS A native owner disconnect preserves the question card and typed phone answer, disables sending while offline, and re-enables it after replay.');
 }finally{await browser.close();}

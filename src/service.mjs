@@ -97,7 +97,7 @@ export class BridgeService extends EventEmitter {
       }
       this.emit('event', m);
     });
-    rpc.on('request', m => {
+    const receiveRequest=m=>{
       // Replayed requests keep their card and draft. Browser IDs are scoped to
       // this process, so a stale tab cannot answer a reused backend request ID.
       const key = requestKey(m.id), previous = this.requestIds.get(key);
@@ -106,7 +106,21 @@ export class BridgeService extends EventEmitter {
       const id = 'request_'+crypto.createHash('sha256').update(JSON.stringify([this.requestScope,m.id,m.method,m.params])).digest('hex').slice(0,40); this.requestIds.set(key, id);
       this.approvals.set(id, { id, rpcId: m.id, method: m.method, params: m.params, status: 'pending', receivedAt: new Date().toISOString() });
       this.emit('event', { method: 'bridge/approval', params: { threadId:m.params?.threadId } });
+    };
+    rpc.on('request',receiveRequest);
+    rpc.on('requestsSnapshot',({threadIds,requestIds,complete=true})=>{
+      const threads=new Set(threadIds),pending=new Set(requestIds.map(requestKey));
+      for(const [id,request]of this.approvals){
+        let scope;try{scope=typeof request.rpcId==='string'?JSON.parse(request.rpcId):null;}catch{}
+        if(scope?.[0]!=='owner'||!threads.has(request.params?.threadId)||pending.has(requestKey(request.rpcId)))continue;
+        if(!complete){if(request.status==='pending'){request.status='unverified';this.emit('event',{method:'bridge/approval',params:{threadId:request.params.threadId}});}continue;}
+        this.approvals.delete(id);this.requestIds.delete(requestKey(request.rpcId));this.answering.get(id)?.resolve({status:'answered'});
+        this.emit('event',{method:'bridge/requestResolved',params:{threadId:request.params.threadId,id}});
+      }
     });
+    // An owner can reconnect before backend recovery constructs this service.
+    // Restore its still-pending callbacks after installing the live listener.
+    for(const request of rpc.pendingRequests?.()||[])receiveRequest(request);
     rpc.on('disconnected', () => {
       for(const id of this.queueTimers.keys())this.cancelQueueDeadline(id);
       for (const pending of this.answering.values()) pending.reject(new HttpError(503, 'Connection lost while sending the answer. Reconnect and check the question before trying again.', 'delivery_unknown'));
@@ -218,7 +232,7 @@ export class BridgeService extends EventEmitter {
     return limitOutput({
       thread, controlled, activeTurn, nativeDraft:this.editorDrafts?.read(id)||null, goal: goalReply.goal || null, settings:this.settings.get(id) || null, turns: turns.data, historyView:history.historyView,
       items: entries.map(entry=>entry.item?{...entry,item:this.publicItem(id,entry.item)}:this.publicItem(id,entry)), nextCursor: history.nextCursor, queue,
-      approvals: [...this.approvals.values()].filter(a => a.params?.threadId === id).map(({ rpcId, ...a }) => a).concat(savedApprovals)
+      approvals: this.approvalViews(id).concat(savedApprovals)
     });
   }
 
@@ -274,7 +288,11 @@ export class BridgeService extends EventEmitter {
     if (!timeline?.messageCount) return this.read(thread.id,null,{connect:false});
     const [queue,{goal}] = await Promise.all([this.queue(thread.id),this.rpc.request('thread/goal/get',{threadId:thread.id})]);
     const history=Number.isSafeInteger(previous.savedVersion) && previous.savedVersion<=timeline.version ? timeline.updates(previous.savedVersion) : timeline.page();
-    return {...previous,...history,queue,nativeDraft:this.editorDrafts?.read(thread.id)||null,goal:goal || null,approvals:savedApprovals};
+    return {...previous,...history,queue,nativeDraft:this.editorDrafts?.read(thread.id)||null,goal:goal || null,approvals:this.approvalViews(thread.id).concat(savedApprovals)};
+  }
+
+  approvalViews(threadId){
+    return [...this.approvals.values()].filter(request=>request.params?.threadId===threadId).map(({rpcId,...request})=>({...request,status:request.status==='pending'&&this.rpc.canRespond&&!this.rpc.canRespond(rpcId)?'offline':request.status}));
   }
 
   async queue(id, cursor) {

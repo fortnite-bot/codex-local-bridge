@@ -34,7 +34,10 @@ export class PendingRequestsView {
       card.request = a;
       if (!card.busy && a.status && a.status !== 'pending') {
         card.controls.disabled = true;
-        card.status.textContent = a.status === 'queued' ? 'Answer queued. It will reach Codex when this chat is ready.' : a.status === 'sending' ? 'Sending answer…' : 'Answer delivery is uncertain. Check the chat before trying again.';
+        card.offline=a.status==='offline';
+        card.status.textContent = card.offline?'Waiting for Codex to reconnect. Your answers are kept here.':a.status==='unverified'?'Check this request in Codex before answering here.':a.status === 'queued' ? 'Answer queued. It will reach Codex when this chat is ready.' : a.status === 'sending' ? 'Sending answer…' : 'Answer delivery is uncertain. Check the chat before trying again.';
+      }else if(!card.busy&&card.offline){
+        card.offline=false;card.controls.disabled=false;card.status.textContent='';
       }
     }
   }

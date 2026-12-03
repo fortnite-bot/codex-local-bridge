@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import {spawn} from 'node:child_process';
 import WebSocket from 'ws';
 import {installSharedEditor} from './shared-editor.mjs';
+import {PendingNativeRequests} from './pending-native-requests.mjs';
 import {ROOT,RUNTIME,loadConfig,secrets,webUrl,safeEnv} from './config.mjs';
 
 const native=process.env.CODEX_BRIDGE_NATIVE_CLI;
@@ -17,6 +18,7 @@ child.on('exit',code=>{process.exitCode=code??1;finished=true;clearTimeout(retry
 let finished=false,retry,socket,attempt=0,version='',initialized=false;
 if(relay){
   const ownerId=crypto.randomUUID(),prefix='bridge_'+crypto.randomUUID()+'_',pending=new Map(),nativeRequests=new Map(),threads=new Set();
+  const pendingQuestions=new PendingNativeRequests();
   let sequence=0;
   let sharedEditor,initializeParams;
   // Forward native bytes immediately; branching or reconnecting never stalls
@@ -26,6 +28,7 @@ if(relay){
   const claim=id=>{if(typeof id==='string' && !threads.has(id)){threads.add(id);send({type:'claim',threadId:id});}};
   const observe=line=>{
     let m;try{m=JSON.parse(line);}catch{return;}
+    pendingQuestions.observe(m);
     if(m.id!==undefined && !m.method){
       const key=String(m.id),request=pending.get(key);
       if(request){pending.delete(key);send({type:'reply',id:request,...(m.error?{error:m.error}:{result:m.result})});return;}
@@ -63,7 +66,7 @@ if(relay){
       const web=spawn(process.execPath,[path.join(ROOT,'src/server.mjs')],{cwd:ROOT,windowsHide:true,detached:true,env:safeEnv(),stdio:['ignore',log,log]});web.on('error',()=>{});web.unref();fs.closeSync(log);
     }
     const ws=socket=new WebSocket(webUrl(config).replace('http:','ws:')+'/api/owner',{headers:{Authorization:'Bearer '+secrets().backendToken},handshakeTimeout:5000,perMessageDeflate:false,maxPayload:64*1024*1024});
-    ws.on('open',()=>{attempt=0;ws.send(JSON.stringify({type:'hello',ownerId,version,threads:[...threads]}));});
+    ws.on('open',()=>{attempt=0;ws.send(JSON.stringify({type:'hello',ownerId,version,threads:[...threads],requests:pendingQuestions.snapshot(),requestsComplete:pendingQuestions.complete}));});
     ws.on('error',()=>{});
     ws.on('message',data=>{
       let frame;try{frame=JSON.parse(data.toString());}catch{return;}
