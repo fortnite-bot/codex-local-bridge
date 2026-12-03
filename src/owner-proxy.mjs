@@ -31,7 +31,7 @@ if(relay){
       if(request){pending.delete(key);send({type:'reply',id:request,...(m.error?{error:m.error}:{result:m.result})});return;}
       const requestInfo=nativeRequests.get(key),method=requestInfo?.method;nativeRequests.delete(key);
       if(!m.error && ['thread/start','thread/resume','thread/fork'].includes(method))claim(m.result?.thread?.id);
-      if(!m.error && requestInfo?.params?.threadId && /^(?:thread\/(?:queue\/(?:add|update|delete|start|clear)|goal\/(?:set|clear)|settings\/update)|turn\/(?:start|steer|interrupt))$/.test(method))send({type:'native',message:{method:'bridge/ownerMutation',params:{threadId:requestInfo.params.threadId,method}}});
+      if(!m.error && requestInfo?.params?.threadId && /^(?:thread\/(?:queue\/(?:add|update|delete|start|clear|reorder)|goal\/(?:set|clear)|settings\/update)|turn\/(?:start|steer|interrupt))$/.test(method))send({type:'native',message:{method:'bridge/ownerMutation',params:{threadId:requestInfo.params.threadId,method}}});
       if(method==='initialize' && !m.error){version=m.result?.userAgent || '';initialized=true;sharedEditor=installSharedEditor({child,output,nativeRequests,initializeParams});connect();}
       return;
     }

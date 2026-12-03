@@ -51,10 +51,11 @@ async function queueAction(action,item,detail,editedText) {
   try {
     await api('/api/threads/'+thread+'/queue',{requestId,queuedId:item.id,action,
       ...(action==='steer'?{expectedTurnId:detail.activeTurn.id}:{}),
+      ...(action==='reorder'?editedText:{}),
       ...(action==='edit'?{text:editedText,expectedText:item.input[0].text}:{})});
     if (thread===state.threadId) queuedMessages.accepted.delete(item.id);
     if (action==='edit') $('queue-edit').close();
-    notice(({edit:'Queued message updated.',delete:'Queued message deleted.',steer:'Steer delivered.',start:'Response started.'})[action]);
+    notice(({reorder:'Queue order updated in Codex.',edit:'Queued message updated.',delete:'Queued message deleted.',steer:'Steer delivered.',start:'Response started.'})[action]);
   } catch(e) {
     if (action==='edit') $('queue-edit-error').textContent=e.message;
     else notice(e.message,true);
