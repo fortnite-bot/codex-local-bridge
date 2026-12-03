@@ -16,11 +16,11 @@ export class NativeQueueFallback {
       const requestId='native_fallback_'+crypto.createHash('sha256').update(JSON.stringify([id,row.id])).digest('hex');
       const signature=crypto.createHash('sha256').update(JSON.stringify(row)).digest('hex');
       const previous=this.journal.entries.get(requestId);
-      if(previous?.state==='complete'){this.accepted.add(row.id);service.nativeFallbackIds.add(row.id);continue;}
+      if(previous?.state==='complete'){this.accepted.add(row.id);service.nativeFallbackIds.add(row.id);if(previous.result?.status==='queued')service.nativeFallbackThreads.add(id);continue;}
       if(previous)continue;
       const result=await this.journal.run(requestId,'native-fallback:'+id,{signature},()=>service.fallbackNative(id,row),{surface:'native_queue_failure'});
       this.accepted.add(row.id);service.nativeFallbackIds.add(row.id);
-      if(result.status==='queued')service.advanceQueue(id);
+      if(result.status==='queued'){service.nativeFallbackThreads.add(id);service.advanceQueue(id);}
     }
   }
 }

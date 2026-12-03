@@ -29,6 +29,7 @@ export class BridgeService extends EventEmitter {
     this.savedQuestions = savedQuestions;
     this.editorQueue=editorQueue;
     this.nativeFallbackIds=new Set();
+    this.nativeFallbackThreads=new Set();
     this.legacyHistory = new Set();
     this.waitingQueues = new Set();
     this.queueOperations = new Map();
@@ -385,7 +386,7 @@ export class BridgeService extends EventEmitter {
       if (await this.activeTurn(id)) {this.cancelQueueDeadline(id);return;}
       const {data}=await this.rpc.request('thread/queue/list',{threadId:id,limit:1});
       if (!data.length) {this.waitingQueues.delete(id);this.cancelQueueDeadline(id);return;}
-      if(this.nativeFallbackIds.has(data[0].clientUserMessageId)){
+      if(this.nativeFallbackIds.has(data[0].clientUserMessageId) || this.nativeFallbackThreads.has(id)){
         this.cancelQueueDeadline(id);
         await this.rpc.request('thread/queue/start',{threadId:id,queuedSubmissionId:data[0].id});
         return;

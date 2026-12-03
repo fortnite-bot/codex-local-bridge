@@ -49,3 +49,10 @@ test('confirmed native failures bypass the idle minute but never start during an
   active=false;service.advanceQueue('thread');await service.queueOperations.get('thread');
   assert.equal(rpc.calls.filter(c=>c.method==='thread/queue/start').length,1);assert.equal(service.queueTimers.size,0);
 });
+
+test('fallback preserves FIFO when an earlier external message is ahead of the failed native message',async()=>{
+  const {service,rpc}=fixture();service.waitingQueues.add('thread');service.nativeFallbackThreads.add('thread');service.activeTurn=async()=>null;
+  const base=rpc.request;rpc.request=async(m,p)=>m==='thread/queue/list'?{data:[{id:'earlier-message',clientUserMessageId:'earlier-client'}]}:base(m,p);
+  service.advanceQueue('thread');await service.queueOperations.get('thread');
+  assert.equal(rpc.calls.find(c=>c.method==='thread/queue/start').params.queuedSubmissionId,'earlier-message');
+});
