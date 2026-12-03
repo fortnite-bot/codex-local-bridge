@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import {RpcClient} from './rpc.mjs';
 import {backendUrl,loadConfig,secrets} from './config.mjs';
+import {ItemHistory} from './item-history.mjs';
 
 const threadOf=m=>m.params?.threadId || m.params?.thread?.id || m.params?.conversationId || m.params?.thread_id;
 
@@ -9,6 +10,7 @@ const threadOf=m=>m.params?.threadId || m.params?.thread?.id || m.params?.conver
 export class SharedEditor {
   constructor({rpc,write}){
     this.rpc=rpc;this.write=write;this.threads=new Map();this.questions=new Map();this.reverseQuestions=new Map();
+    this.itemHistory=new ItemHistory(rpc);
     rpc.on('notification',m=>this.notification(m));
     rpc.on('request',m=>{
       if(!this.threads.has(threadOf(m)))return;
@@ -54,7 +56,7 @@ export class SharedEditor {
       return;
     }
     try{
-      const result=await this.rpc.request(message.method,message.params);
+      const result=message.method==='thread/items/list'?await this.itemHistory.list(message.params):await this.rpc.request(message.method,message.params);
       if(message.id!==undefined)this.write({id:message.id,result});
     }catch(error){if(message.id!==undefined)this.write({id:message.id,error:{code:typeof error.code==='number'?error.code:-32603,message:error.message,...(error.data?{data:error.data}:{})}});}
   }

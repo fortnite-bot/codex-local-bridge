@@ -33,3 +33,16 @@ test('native and phone server question IDs cannot collide and only joined-thread
   rpc.emit('notification',{method:'item/agentMessage/delta',params:{threadId:'foreign',delta:'other'}});assert.equal(writes.length,1);
   rpc.emit('notification',{method:'item/agentMessage/delta',params:{threadId:'phone',delta:'visible'}});assert.equal(writes.length,2);
 });
+
+test('a joined editor can read full item history when the backend leaves the item endpoint unimplemented',async()=>{
+  const {rpc,writes,shared}=fixture();await shared.adopt({id:1,method:'thread/resume',params:{threadId:'phone'}});writes.length=0;
+  const original=rpc.request;
+  rpc.request=async(method,params)=>{
+    if(method==='thread/items/list')throw Object.assign(Error('thread/items/list is not supported yet'),{code:-32601});
+    if(method==='thread/turns/list'){assert.equal(params.itemsView,'full');return {data:[{id:'turn',itemsView:'full',items:[{id:'user',type:'userMessage',clientId:'original',content:[{type:'image',url:'original-photo'}]}]}],nextCursor:null,backwardsCursor:'turn-anchor'};}
+    return original(method,params);
+  };
+  await shared.dispatch({id:'native-history',method:'thread/items/list',params:{threadId:'phone',limit:100,sortDirection:'desc'}});
+  assert.equal(writes[0].id,'native-history');assert.equal(writes[0].result.data[0].item.clientId,'original');assert.equal(writes[0].result.data[0].item.content[0].url,'original-photo');
+  assert.equal(rpc.calls.some(c=>/turn\/(?:start|steer|interrupt)|thread\/queue\//.test(c.method)),false);
+});
