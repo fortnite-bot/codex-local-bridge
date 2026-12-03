@@ -78,3 +78,38 @@ test('a web restart keeps question IDs stable only for the same live engine and 
   assert.equal([...a.approvals.keys()][0],[...b.approvals.keys()][0]);assert.notEqual([...a.approvals.keys()][0],[...c.approvals.keys()][0]);
 });
 class FakeQuestionRpc extends EventEmitter {constructor(){super();this.epoch=1;}}
+
+test('phone permission approval grants only the exact requested access for the current turn',async()=>{
+  const {rpc,service}=fixture();
+  const permissions={network:{enabled:true},fileSystem:{read:null,write:['/fixture'],entries:[{path:{type:'glob_pattern',pattern:'/fixture/**/*.txt'},access:'write'}],globScanMaxDepth:3}};
+  rpc.emit('request',{id:'permission-request',method:'item/permissions/requestApproval',params:{threadId:'thread1',turnId:'turn1',permissions}});
+  const request=[...service.approvals.values()][0];
+  for(const body of [{decision:'accept',scope:'session'},{decision:'accept',permissions:{network:{enabled:true}}},{decision:'acceptForSession'}])await assert.rejects(service.answer(request.id,body),/Allow for this turn/);
+  assert.equal(rpc.sent.length,0);
+  const result=service.answer(request.id,{decision:'accept'});await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(rpc.sent[0],{id:'permission-request',result:{permissions,scope:'turn'}});
+  assert.notStrictEqual(rpc.sent[0].result.permissions.fileSystem,permissions.fileSystem);
+  rpc.emit('notification',{method:'serverRequest/resolved',params:{threadId:'thread1',requestId:'permission-request'}});
+  assert.deepEqual(await result,{status:'answered'});
+});
+
+test('unknown permission formats cannot be granted but can always be declined',async()=>{
+  const {rpc,service}=fixture();
+  rpc.emit('request',{id:'new-permission',method:'item/permissions/requestApproval',params:{threadId:'thread1',permissions:{futureAccess:{all:true}}}});
+  const request=[...service.approvals.values()][0];
+  await assert.rejects(service.answer(request.id,{decision:'accept'}),/originating Codex app/);assert.equal(rpc.sent.length,0);
+  const answer=service.answer(request.id,{decision:'decline'});await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(rpc.sent[0].result,{permissions:{},scope:'turn'});
+  rpc.emit('notification',{method:'serverRequest/resolved',params:{threadId:'thread1',requestId:'new-permission'}});
+  await answer;
+});
+
+test('command approval choices follow native available decisions instead of inventing a wider grant',async()=>{
+  const {rpc,service}=fixture();
+  rpc.emit('request',{id:'command-approval',method:'item/commandExecution/requestApproval',params:{threadId:'thread1',command:'echo fixture',availableDecisions:['acceptForSession','cancel']}});
+  const request=[...service.approvals.values()][0];
+  await assert.rejects(service.answer(request.id,{decision:'accept'}),/available approval/);assert.equal(rpc.sent.length,0);
+  const answer=service.answer(request.id,{decision:'acceptForSession'});await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(rpc.sent[0].result,{decision:'acceptForSession'});
+  rpc.emit('notification',{method:'serverRequest/resolved',params:{threadId:'thread1',requestId:'command-approval'}});await answer;
+});
