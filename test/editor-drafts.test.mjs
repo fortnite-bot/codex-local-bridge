@@ -27,8 +27,9 @@ test('read-only database mirror observes commits, draft deletion and never chang
   write(state('Unsent native text'));const mirror=new EditorDrafts({userRoot:null,files:[file]});
   t.after(()=>{mirror.close();db.close();const real=fs.realpathSync(directory);if(path.dirname(real)!==fs.realpathSync(os.tmpdir())||!path.basename(real).startsWith('bridge-drafts-'))throw Error('Unexpected cleanup path');fs.rmSync(real,{recursive:true});});
   assert.equal(mirror.read('thread').text,'Unsent native text');
-  let changed=once(mirror,'changed');write(state('Updated native draft'));await changed;
+  async function commit(value){let timer;const changed=once(mirror,'changed');try{write(value);await Promise.race([changed,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Draft change event did not arrive')),5000);})]);}finally{clearTimeout(timer);}}
+  await commit(state('Updated native draft'));
   assert.equal(mirror.read('thread').text,'Updated native draft');
   assert.equal(JSON.parse(db.prepare('SELECT value FROM ItemTable WHERE key=?').get('openai.chatgpt').value)['persisted-atom-state']['composer-prompt-drafts-v2']['local:thread'].prompt,'Updated native draft');
-  changed=once(mirror,'changed');write(state(''));await changed;assert.equal(mirror.read('thread'),null);
+  await commit(state(''));assert.equal(mirror.read('thread'),null);
 });
