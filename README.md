@@ -58,7 +58,7 @@ The browser uses binary records with ephemeral ECDH, HKDF-SHA-256, and direction
 ## Current limits
 
 - The Codex app-server protocol and `chatgpt.cliExecutable` override can change. Matching executable discovery reduces version coupling; it cannot guarantee future compatibility.
-- Native composer queue records are mirrored read-only, including images. Editing those records still happens in VS Code. The external app-server queue has website controls.
+- Native composer queue records are mirrored, including images. A recorded native send failure hands supported text/photo messages to the Bridge queue with the original client message ID. Normal waiting messages stay native; editing native records still happens in VS Code. Uncertain deliveries are not automatically retried. Additional rich context or explicit permission overrides require a native retry.
 - Unsent composer drafts are not synchronized.
 - Native composer queue discovery currently targets standard VS Code on Windows. Its persisted queue format is private; an unsupported format is reported without changing native files.
 - No uninterrupted 20-hour or three-month compatibility guarantee has been established.

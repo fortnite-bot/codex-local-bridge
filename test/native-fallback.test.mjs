@@ -1,0 +1,51 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {EventEmitter} from 'node:events';
+import {BridgeService} from '../src/service.mjs';
+import {NativeQueueFallback} from '../src/native-queue-fallback.mjs';
+
+function fixture(){
+  const row={id:'native-message',text:'Keep both pictures',pausedReason:'Native queue failed',context:{imageAttachments:[{src:'data:image/png;base64,aGVsbG8='},{src:'data:image/jpeg;base64,d29ybGQ='}]},responsesapiClientMetadata:{source:'test'}};
+  const rpc=new EventEmitter();rpc.epoch=1;rpc.calls=[];
+  rpc.request=async(method,params)=>{rpc.calls.push({method,params});if(method==='thread/queue/list')return {data:[]};if(method==='thread/turns/list')return {data:[],nextCursor:null};if(method==='thread/queue/add')return {queuedSubmission:{id:'external-message'}};return {};};
+  const service=new BridgeService(rpc,{},{editorQueue:{failed:async()=>[row]}});
+  return {row,rpc,service};
+}
+test('native failed submission falls back with the original identity, exact text, photos and metadata',async()=>{
+  const {row,rpc,service}=fixture();const result=await service.fallbackNative('thread',row);
+  assert.equal(result.queuedId,'external-message');
+  const add=rpc.calls.find(c=>c.method==='thread/queue/add');
+  assert.equal(add.params.clientUserMessageId,row.id);assert.equal(add.params.input[0].text,row.text);
+  assert.deepEqual(add.params.input.slice(1).map(i=>i.url),row.context.imageAttachments.map(i=>i.src));
+  assert.deepEqual(add.params.responsesapiClientMetadata,row.responsesapiClientMetadata);
+});
+test('already delivered identities are not enqueued again',async()=>{
+  const {row,rpc,service}=fixture(),base=rpc.request;
+  rpc.request=async(m,p)=>m==='thread/turns/list'?{data:[{items:[{type:'userMessage',clientId:row.id}]}]}:base(m,p);
+  assert.equal((await service.fallbackNative('thread',row)).status,'already_delivered');
+  assert.equal(rpc.calls.some(c=>c.method==='thread/queue/add'),false);
+});
+test('a concurrent native edit and unsupported rich context leave the native message intact',async()=>{
+  const {row,rpc,service}=fixture();service.editorQueue.failed=async()=>[{...row,text:'Edited'}];
+  await assert.rejects(service.fallbackNative('thread',row),/queue changed/);
+  await assert.rejects(service.fallbackNative('thread',{...row,context:{addedFiles:['important-context']}}),/preserve that context/);
+  assert.equal(rpc.calls.some(c=>c.method==='thread/queue/add'),false);
+});
+test('failure events coalesce and uncertain delivery never retries after recovery',async()=>{
+  const entries=new Map();let calls=0;
+  const service={nativeFallbackIds:new Set(),fallbackNative:async()=>{calls++;throw Error('Connection lost after delivery');}};
+  const journal={entries,async run(id,_operation,_input,action){entries.set(id,{state:'pending'});return action();}};
+  const queue={failed:async()=>[{id:'native',text:'test',pausedReason:'failed'}],failedThreads:async()=>['thread']};
+  const fallback=new NativeQueueFallback({editorQueue:queue,journal,service:()=>service});
+  await Promise.all([fallback.changed('thread'),fallback.changed('thread')]);await fallback.recover();
+  assert.equal(calls,1);
+});
+test('confirmed native failures bypass the idle minute but never start during an active turn',async()=>{
+  const {service,rpc}=fixture();service.nativeFallbackIds.add('native-message');service.waitingQueues.add('thread');
+  let active=true;service.activeTurn=async()=>active?{id:'running'}:null;
+  const base=rpc.request;rpc.request=async(m,p)=>m==='thread/queue/list'?{data:[{id:'external-message',clientUserMessageId:'native-message'}]}:base(m,p);
+  service.advanceQueue('thread');await service.queueOperations.get('thread');
+  assert.equal(rpc.calls.some(c=>c.method==='thread/queue/start'),false);
+  active=false;service.advanceQueue('thread');await service.queueOperations.get('thread');
+  assert.equal(rpc.calls.filter(c=>c.method==='thread/queue/start').length,1);assert.equal(service.queueTimers.size,0);
+});
