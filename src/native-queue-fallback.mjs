@@ -11,10 +11,12 @@ export class NativeQueueFallback {
     // A second storage event can arrive while a delivery awaits its receipt.
     // Drain that event too, without polling or retrying uncertain submissions.
     const task=Promise.resolve().then(async()=>{
-      while(this.dirty.delete(id)){
-        try{await this.deliver(id);}catch(error){this.onError(id,error);}
-      }
-    }).finally(()=>this.pending.delete(id));
+      try{
+        while(this.dirty.delete(id)){
+          try{await this.deliver(id);}catch(error){this.onError(id,error);}
+        }
+      }finally{this.pending.delete(id);}
+    });
     this.pending.set(id,task);return task;
   }
   async deliver(id){
