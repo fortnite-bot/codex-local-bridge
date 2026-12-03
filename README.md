@@ -81,4 +81,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), and the [rel
 
 Disable the configured Tailscale Serve route with `tailscale serve --https=8443 off`. Remove the **Codex Bridge Background** task and the `Codex Bridge` user sign-in entry if background installation was enabled. Finish active work before stopping Bridge processes. Uninstall the local companion and clear its `chatgpt.cliExecutable` setting to restore the normal native launcher on the next editor connection. Keep or securely remove local runtime data according to your needs.
 
-MIT licensed. Third-party dependencies retain their own licenses.
+MIT licensed. Third-party dependencies retain their own licenses; see [bundled-code notices](docs/THIRD-PARTY-NOTICES.md).
