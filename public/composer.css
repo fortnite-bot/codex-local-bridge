@@ -38,7 +38,6 @@
 }
 .tool-button:hover, .composer-options button:hover { background: #2a362c; color: #fff; }
 .composer-toolbar svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-.usage-button { gap: 6px; border-radius: 22px; padding: 0 12px; margin-right: auto; font-size: 13px; }
 .round-action { background: #e2eade; color: #172019; }
 .round-action:disabled { cursor: default; opacity: .4; }
 #stop:has(+ #queue:not([hidden])) { background: #303e32; color: #ecf1ea; }
