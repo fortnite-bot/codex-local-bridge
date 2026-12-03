@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
-import {chromium} from 'playwright';
+import {chromium,webkit} from 'playwright';
 import {EditorDrafts} from '../src/editor-drafts.mjs';
 import {SecureChannel} from '../public/channel-crypto.js';
 import {assets,assetContents,buildId} from '../src/assets.mjs';
@@ -14,12 +14,12 @@ const directory=fs.mkdtempSync(path.join(os.tmpdir(),'bridge-draft-browser-')),f
 const db=new DatabaseSync(file);db.exec('PRAGMA journal_mode=WAL;CREATE TABLE ItemTable (key TEXT PRIMARY KEY,value TEXT)');
 const write=text=>db.prepare('INSERT OR REPLACE INTO ItemTable VALUES (?,?)').run('openai.chatgpt',JSON.stringify({'persisted-atom-state':{'composer-prompt-drafts-v2':{'local:fixture':{prompt:text}}}}));
 write('Native draft one');const mirror=new EditorDrafts({userRoot:null,files:[file]});
-const browser=await chromium.launch({channel:'chrome',headless:true}),origin='http://127.0.0.1:38919';
+const browser=process.argv.includes('--webkit')?await webkit.launch():await chromium.launch({channel:'chrome',headless:true}),origin='http://127.0.0.1:38919';
 try{
   const context=await browser.newContext({viewport:{width:390,height:844},deviceScaleFactor:3,isMobile:true,hasTouch:true,serviceWorkers:'block'});
-  const page=await context.newPage(),errors=[],requests=[];let send,sockets=0,revision=0;
+  const page=await context.newPage(),errors=[],requests=[];let send,sockets=0,revision=0,activeTurn=null;
   page.on('pageerror',error=>errors.push(error.message));
-  const thread={id:'fixture',name:'Draft integration fixture',cwd:'fixture'},detail=()=>({thread,controlled:true,activeTurn:null,goal:null,items:[],approvals:[],turns:[],queue:{data:[],nextCursor:null},nativeDraft:mirror.read('fixture')});
+  const thread={id:'fixture',name:'Draft integration fixture',cwd:'fixture'},detail=()=>({thread,controlled:true,activeTurn,goal:null,items:[],approvals:[],turns:[],queue:{data:[],nextCursor:null},nativeDraft:mirror.read('fixture')});
   const push=()=>send?.({event:{method:'bridge/threadSnapshot',streamId:'fixture',revision:++revision,params:{threadId:'fixture',detail:detail()}}});
   mirror.on('changed',push);
   await page.route(origin+'/**',async route=>{
@@ -47,6 +47,13 @@ try{
   await page.locator('#native-draft').evaluate(node=>node.open=true);
   assert.equal(await page.locator('#native-draft-text').textContent(),'Native draft one');
   await page.getByRole('button',{name:'Use text on phone'}).click();assert.equal(await page.locator('#message').inputValue(),'Native draft one');
+  for(const size of [{width:390,height:844},{width:390,height:440},{width:844,height:390}]){
+    await page.setViewportSize(size);
+    const composer=await page.locator('#composer').boundingBox(),send=await page.locator('#queue').boundingBox();
+    assert.ok(send && composer && composer.x+composer.width-(send.x+send.width)<=14,'Send stays at the right edge at '+JSON.stringify(size));
+    assert.ok(send.x>composer.x+composer.width/2,'Send remains in the right half');
+  }
+  await page.setViewportSize({width:390,height:844});
   await page.locator('#message').fill('Keep my phone edit');const reads=requests.length;
   write('Native draft two');await page.waitForFunction(()=>document.getElementById('native-draft-text').textContent==='Native draft two');
   assert.equal(await page.locator('#message').inputValue(),'Keep my phone edit');
@@ -54,6 +61,14 @@ try{
   write('');await page.locator('#native-draft').waitFor({state:'hidden'});
   assert.equal(requests.length,reads);assert.equal(sockets,1);assert.deepEqual(errors,[]);
   assert.equal(await page.locator('#owner-note').count(),0);assert.equal(await page.locator('#composer-usage').count(),0);
+  await page.locator('#message').fill('');activeTurn={id:'fixture-running'};push();await page.locator('#stop').waitFor({state:'visible'});
+  for(const size of [{width:390,height:844},{width:390,height:440},{width:844,height:390}]){
+    await page.setViewportSize(size);
+    const composer=await page.locator('#composer').boundingBox(),stop=await page.locator('#stop').boundingBox();
+    assert.ok(stop && composer && composer.x+composer.width-(stop.x+stop.width)<=14,'Stop stays at the right edge at '+JSON.stringify(size));
+    assert.ok(stop.x>composer.x+composer.width/2,'Stop remains in the right half');
+  }
+  console.log('PASS Send and Stop stay right-aligned in iPhone 13 Pro portrait, reduced keyboard viewport and landscape.');
   console.log('PASS Native-format draft commits and deletion update the open phone view through one encrypted socket, with zero HTTP checks and no lost phone edits. Obsolete banner and duplicate Usage are absent.');
 }finally{
   mirror.close();await browser.close();db.close();
