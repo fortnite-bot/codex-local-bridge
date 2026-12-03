@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import {WebSocketServer,WebSocket} from 'ws';
 import {RpcError} from './rpc.mjs';
+import {PendingNativeRequests} from './pending-native-requests.mjs';
 
 const scoped=(owner,id)=>JSON.stringify(['owner',owner,id]);
 function unscoped(id){try{const v=JSON.parse(id);return v[0]==='owner'?v:null;}catch{return null;}}
@@ -34,12 +35,16 @@ export class OwnerHub extends EventEmitter {
       let frame;try{frame=JSON.parse(raw.toString());}catch{return ws.close(1008);}
       if(!frame || typeof frame!=='object' || Array.isArray(frame))return ws.close(1008);
       if(!owner){
-        if(frame.type!=='hello' || typeof frame.ownerId!=='string' || frame.ownerId.length>100 || !Array.isArray(frame.threads) || frame.threads.length>5000)return ws.close(1008);
+        if(frame.type!=='hello' || typeof frame.ownerId!=='string' || frame.ownerId.length>100 || !Array.isArray(frame.threads) || frame.threads.length>5000 || frame.requests!==undefined&&(!Array.isArray(frame.requests)||frame.requests.length>512))return ws.close(1008);
+        if(frame.requestsComplete!==undefined&&(typeof frame.requestsComplete!=='boolean'||!Array.isArray(frame.requests)))return ws.close(1008);
+        if(frame.requests?.some(m=>!m||typeof m.method!=='string'||!['string','number'].includes(typeof m.id)||!frame.threads.includes(m.params?.threadId)))return ws.close(1008);
         clearTimeout(ready);
         this.owners.get(frame.ownerId)?.ws.terminate();
-        owner={id:frame.ownerId,ws,threads:new Set(),pending:new Map(),epoch:crypto.randomUUID(),version:String(frame.version || '')};
+        owner={id:frame.ownerId,ws,threads:new Set(),pending:new Map(),questions:new PendingNativeRequests(),epoch:crypto.randomUUID(),version:String(frame.version || '')};
         this.owners.set(owner.id,owner);
         for(const id of frame.threads)this.claim(owner,id);
+        for(const message of frame.requests||[])this.native(owner,message);
+        if(frame.requestsComplete!==undefined)this.emit('requestsSnapshot',{threadIds:[...owner.threads],requestIds:owner.questions.snapshot().map(message=>message.id),complete:frame.requestsComplete&&owner.questions.complete});
         return;
       }
       if(frame.type==='claim')return this.claim(owner,frame.threadId);
@@ -49,12 +54,7 @@ export class OwnerHub extends EventEmitter {
         frame.error?pending.reject(new RpcError(frame.error)):pending.resolve(frame.result);return;
       }
       if(frame.type==='native' && typeof frame.message?.method==='string'){
-        let m=frame.message;
-        const threadId=m.params?.threadId || m.params?.thread?.id;
-        if(threadId && !owner.threads.has(threadId))return;
-        if(m.id!==undefined)m={...m,id:scoped(owner.id,m.id)};
-        if(m.method==='serverRequest/resolved')m={...m,params:{...m.params,requestId:scoped(owner.id,m.params.requestId)}};
-        this.emit(m.id!==undefined?'request':'notification',m);
+        this.native(owner,frame.message);
       }
     });
     ws.on('close',()=>{
@@ -66,6 +66,17 @@ export class OwnerHub extends EventEmitter {
       owner.pending.clear();
     });
   }
+  native(owner,message){
+    if(!message||typeof message.method!=='string')return;
+    const threadId=message.params?.threadId||message.params?.thread?.id;
+    if(threadId&&!owner.threads.has(threadId))return;
+    let m=message;
+    if(m.id!==undefined)m={...m,id:scoped(owner.id,m.id)};
+    if(m.method==='serverRequest/resolved')m={...m,params:{...m.params,requestId:scoped(owner.id,m.params?.requestId)}};
+    owner.questions.observe(m);
+    this.emit(m.id!==undefined?'request':'notification',m);
+  }
+  pendingRequests(){return [...this.owners.values()].flatMap(owner=>owner.questions.snapshot());}
   claim(owner,id){
     if(typeof id!=='string' || !/^[\w-]{1,120}$/.test(id))return;
     owner.threads.add(id);
@@ -103,10 +114,13 @@ export class RoutedRpc extends EventEmitter {
       source.on(event,listener);this.bindings.push(()=>source.off(event,listener));
     }
     const changed=id=>this.emit('routeChanged',id);hub.on('routeChanged',changed);this.bindings.push(()=>hub.off('routeChanged',changed));
+    const snapshot=value=>this.emit('requestsSnapshot',value);hub.on('requestsSnapshot',snapshot);this.bindings.push(()=>hub.off('requestsSnapshot',snapshot));
     const disconnected=()=>this.emit('disconnected');fallback.on('disconnected',disconnected);this.bindings.push(()=>fallback.off('disconnected',disconnected));
   }
   get ready(){return this.fallback.ready;}
   get epoch(){return this.fallback.epoch;}
+  pendingRequests(){return this.hub.pendingRequests();}
+  canRespond(id){const key=unscoped(id);return key?this.hub.owners.get(key[1])?.ws.readyState===WebSocket.OPEN:Boolean(this.fallback.ready);}
   epochFor(id){return this.hub.routes.get(id)?.epoch || this.epoch;}
   request(method,params={},timeout){const owner=this.hub.routes.get(params.threadId);return owner?this.hub.request(owner,method,params,timeout):this.fallback.request(method,params,timeout);}
   respond(id,result){return unscoped(id)?this.hub.respond(id,result):this.fallback.respond(id,result);}

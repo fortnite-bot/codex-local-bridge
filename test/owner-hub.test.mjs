@@ -5,12 +5,19 @@ import {once,EventEmitter} from 'node:events';
 import {WebSocket} from 'ws';
 import {OwnerHub,RoutedRpc} from '../src/owner-hub.mjs';
 import {watchSavedState} from '../src/saved-state-watch.mjs';
+import {BridgeService} from '../src/service.mjs';
+import {PendingNativeRequests} from '../src/pending-native-requests.mjs';
 
 test('owner channel rejects malformed envelopes without crashing the server',async t=>{
   const server=http.createServer(),hub=new OwnerHub(server,'test-only');
   server.listen(0,'127.0.0.1');await once(server,'listening');
   t.after(()=>{hub.close();server.close();});
-  for(const message of [null,[],{type:'hello',ownerId:'test',threads:Array(5001).fill('test')}]){
+  for(const message of [null,[],{type:'hello',ownerId:'test',threads:Array(5001).fill('test')},
+    {type:'hello',ownerId:'test',threads:[],requests:null},
+    {type:'hello',ownerId:'test',threads:[],requestsComplete:true},
+    {type:'hello',ownerId:'test',threads:['thread'],requests:[{id:0,method:'item/tool/requestUserInput',params:{threadId:'other'}}]},
+    {type:'hello',ownerId:'test',threads:['thread'],requests:[{id:{bad:true},method:'item/tool/requestUserInput',params:{threadId:'thread'}}]}
+  ]){
     const ws=new WebSocket(`ws://127.0.0.1:${server.address().port}/api/owner`,{headers:{Authorization:'Bearer test-only'}});
     await once(ws,'open');const closed=once(ws,'close');ws.send(JSON.stringify(message));
     assert.equal((await closed)[0],1008);
@@ -44,4 +51,36 @@ test('database commit notifications refresh foreign queues without polling or ha
   const stop=watchSavedState(streams,{home:'fixture',watchDirectory:(_path,_options,fn)=>{changed=fn;return watcher;}});
   changed('change','queue_42.sqlite-wal');changed('rename','goals_99.sqlite');changed('change','logs_2.sqlite-wal');
   assert.deepEqual(calls,['queue:foreign','goal:foreign']);stop();
+});
+
+test('pending native callbacks survive service startup ordering and owner reconnect, with offline answers reconciled',async t=>{
+  const server=http.createServer(),hub=new OwnerHub(server,'fixture'),sockets=[];
+  server.listen(0,'127.0.0.1');await once(server,'listening');
+  const fallback=new EventEmitter();fallback.epoch=1;fallback.ready=true;
+  const rpc=new RoutedRpc(fallback,hub),native=new PendingNativeRequests();
+  t.after(()=>{rpc.dispose();for(const ws of sockets)ws.terminate();hub.close();server.close();});
+  const question=id=>({id,method:'item/permissions/requestApproval',params:{threadId:'thread',turnId:'turn',permissions:{network:{enabled:true},fileSystem:null}}});
+  native.observe(question(0));native.observe(question('0'));
+  async function connect(){
+    const ws=new WebSocket(`ws://127.0.0.1:${server.address().port}/api/owner`,{headers:{Authorization:'Bearer fixture'}});sockets.push(ws);await once(ws,'open');
+    const ready=once(hub,'requestsSnapshot');ws.send(JSON.stringify({type:'hello',ownerId:'native',threads:['thread'],requests:native.snapshot(),requestsComplete:native.complete}));await ready;return ws;
+  }
+  let ws=await connect();
+  // The relay connected before the service installed its request listener.
+  const service=new BridgeService(rpc,{},{requestScope:'same-native-engine'});
+  assert.equal(service.approvals.size,2);const first=[...service.approvals.values()].find(q=>JSON.parse(q.rpcId)[2]===0),second=[...service.approvals.values()].find(q=>JSON.parse(q.rpcId)[2]==='0');
+  const received=once(ws,'message'),answer=service.answer(first.id,{decision:'decline'});
+  const frame=JSON.parse((await received)[0]);assert.equal(frame.type,'answer');assert.equal(frame.id,0);assert.deepEqual(frame.result,{permissions:{},scope:'turn'});
+  native.observe({method:'serverRequest/resolved',params:{requestId:0}});
+  ws.send(JSON.stringify({type:'native',message:{method:'serverRequest/resolved',params:{threadId:'thread',requestId:0}}}));await answer;
+  assert.equal(service.approvals.size,1);
+  let lost=once(hub,'routeChanged');ws.close();await lost;
+  assert.equal(service.approvalViews('thread')[0].status,'offline');
+  ws=await connect();assert.equal(service.approvals.size,1);assert.equal([...service.approvals.keys()][0],second.id);assert.equal(service.approvalViews('thread')[0].status,'pending');
+  lost=once(hub,'routeChanged');ws.close();await lost;
+  // Answering in the primary app while the web channel is down must not leave
+  // a stale phone card or resend an old response when the relay reconnects.
+  native.observe({method:'serverRequest/resolved',params:{requestId:'0'}});
+  ws=await connect();assert.equal(service.approvals.size,0);
+  const recreated=new BridgeService(rpc,{},{requestScope:'same-native-engine'});assert.equal(recreated.approvals.size,0);
 });
