@@ -125,9 +125,10 @@ To exercise native-format draft commits and deletion through the real phone UI a
 ```powershell
 node scripts/draft-browser-check.mjs
 node scripts/approval-browser-check.mjs --webkit
+node scripts/history-browser-check.mjs --webkit
 ```
 
-Browser checks use installed Google Chrome by default; `--webkit` uses Playwright WebKit (`npx playwright install webkit`). The approval check runs native-format fixtures through the real service and encrypted browser channel without granting any PC access. CI covers the automated suite on Windows and Linux with Node 22 and 24, checks reproducible browser bundles, audits dependencies, and scans source and Git history for secrets. GitHub CodeQL and dependency updates are enabled. Security controls are informed by OWASP guidance; the project does not claim certification or an independent security audit.
+Browser checks use installed Google Chrome by default; `--webkit` uses Playwright WebKit (`npx playwright install webkit`). The approval check runs native-format fixtures through the real service and encrypted browser channel without granting any PC access. The history check covers live output arriving during an invisible older page and exhausted history staying closed. CI runs all three WebKit checks at iPhone 13 Pro dimensions, the automated suite on Windows and Linux with Node 22 and 24, reproducible bundle checks, dependency audits, and source/history secret scans. GitHub CodeQL and dependency updates are enabled. Security controls are informed by OWASP guidance; the project does not claim certification or an independent security audit.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), and the [release checklist](docs/RELEASE.md). The repository contains source only: no chats, access tokens, logs, screenshots, runtime configuration, or bundled editor/engine binaries.
 

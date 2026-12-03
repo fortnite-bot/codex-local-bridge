@@ -1,0 +1,53 @@
+import assert from 'node:assert/strict';
+import {chromium,webkit} from 'playwright';
+import {SecureChannel} from '../public/channel-crypto.js';
+import {assets,assetContents,buildId} from '../src/assets.mjs';
+
+// Reproduce a live message arriving while an older page contains only hidden
+// records. History must continue to its next page, independent of live growth.
+const browser=process.argv.includes('--webkit')?await webkit.launch():await chromium.launch({channel:'chrome',headless:true}),origin='http://127.0.0.1:38919';
+try{
+  const context=await browser.newContext({viewport:{width:390,height:844},deviceScaleFactor:3,isMobile:true,hasTouch:true,serviceWorkers:'block'});
+  const page=await context.newPage(),errors=[],requests=[],history=[];let send,sockets=0,revision=0;
+  page.on('pageerror',error=>errors.push(error.message));
+  const thread={id:'fixture',name:'History fixture',cwd:'fixture'},latest={id:'latest',type:'agentMessage',text:'Latest saved message'};
+  const detail=()=>({thread,controlled:true,activeTurn:{id:'running'},goal:null,items:[{item:latest}],approvals:[],turns:[],queue:{data:[]},nextCursor:'first',historyView:'full'});
+  const push=()=>send({event:{method:'bridge/threadSnapshot',streamId:'fixture',revision:++revision,params:{threadId:'fixture',detail:detail()}}});
+  await page.route(origin+'/**',async route=>{
+    const p=new URL(route.request().url()).pathname;if(p.startsWith('/api/'))requests.push(p);
+    if(p==='/api/status')return route.fulfill({json:{backendReady:true,hostname:'fixture',workspaces:['fixture'],serverNow:new Date(),buildId}});
+    if(p==='/api/threads/fixture')return route.fulfill({json:detail()});
+    if(p==='/api/threads')return route.fulfill({json:{data:[thread]}});
+    if(p==='/api/schedules')return route.fulfill({json:{data:[]}});
+    const asset=assets[p];assert.ok(asset,'Unexpected route '+p);return route.fulfill({contentType:asset[1],body:assetContents[asset[0]].toString().replaceAll('__BRIDGE_BUILD__',buildId)});
+  });
+  await page.routeWebSocket('**/api/live',socket=>{
+    sockets++;const channel=new SecureChannel('server');send=async frame=>socket.send(Buffer.from(await channel.seal(frame)));
+    socket.onMessage(async raw=>{
+      if(!channel.ready){socket.send(Buffer.from(await channel.handshake(raw)));return;}
+      const frame=await channel.open(raw);
+      if(frame.subscribe){push();return send({id:frame.id,result:{threadId:'fixture'}});}
+      const url=new URL(frame.path,origin);let result;
+      if(url.pathname==='/api/threads/fixture/history'){
+        const cursor=url.searchParams.get('cursor');history.push(cursor);
+        if(cursor==='first'){
+          await send({event:{method:'item/completed',streamId:'fixture',revision:++revision,params:{threadId:'fixture',turnId:'running',item:{id:'live-new',type:'agentMessage',text:'Concurrent new output'}}}});
+          await page.locator('[data-item="live-new"]').waitFor();
+          result={items:[{item:{id:'hidden-record',type:'contextCompaction'}}],nextCursor:'second',historyView:'full'};
+        }else{assert.equal(cursor,'second');result={items:[{item:{id:'earlier',type:'agentMessage',text:'Actual earlier message'}}],nextCursor:null,historyView:'full'};}
+      }else if(url.pathname==='/api/threads/fixture')result=detail();
+      else result={data:url.pathname==='/api/threads'?[thread]:[]};
+      await send({id:frame.id,result});
+    });
+  });
+  await page.goto(origin+'/?chat=fixture');await page.locator('[data-item="latest"]').waitFor();const reads=requests.length;
+  await page.locator('#older').click();await page.locator('[data-item="earlier"]').waitFor({timeout:5000});
+  assert.deepEqual(history,['first','second']);assert.equal(await page.locator('[data-item="live-new"]').count(),1);
+  assert.equal(await page.locator('#older').isHidden(),true);
+  latest.text='After-history snapshot received';await push();
+  await page.waitForFunction(()=>document.querySelector('[data-item="latest"] .body')?.textContent==='After-history snapshot received');
+  assert.equal(await page.locator('#older').isHidden(),true);
+  assert.equal(await page.locator('[data-item="earlier"]').count(),1);assert.equal(requests.length,reads);assert.equal(sockets,1);assert.deepEqual(errors,[]);
+  console.log('PASS Concurrent live output cannot stop history on an invisible page; the next older page renders and a later snapshot cannot reopen exhausted history.');
+  console.log('PASS iPhone 13 Pro history uses one encrypted socket, zero HTTP checks and no page reopening.');
+}finally{await browser.close();}
