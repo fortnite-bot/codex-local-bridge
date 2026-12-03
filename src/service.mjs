@@ -450,6 +450,21 @@ export class BridgeService extends EventEmitter {
 
   async changeQueued(id,body) {
     checkId(id);
+    if(body.action==='reorder')return this.withQueue(id,async()=>{
+      if(!Number.isSafeInteger(body.position) || body.position<1)throw new HttpError(400,'Enter a positive queue position.');
+      if(!Array.isArray(body.expectedOrder) || !body.expectedOrder.length || body.expectedOrder.length>2000 || new Set(body.expectedOrder).size!==body.expectedOrder.length)throw new HttpError(400,'A current queue order is required.');
+      body.expectedOrder.forEach(checkId);checkId(body.queuedId);
+      const rows=[];let cursor;
+      do{const page=await this.rpc.request('thread/queue/list',{threadId:id,limit:100,...(cursor?{cursor}:{})});rows.push(...page.data);cursor=page.nextCursor;if(rows.length>2000)throw new HttpError(409,'This queue is too large to reorder here.');}while(cursor);
+      const order=rows.map(q=>q.id);
+      if(body.expectedOrder.some((value,index)=>order[index]!==value) || body.position>body.expectedOrder.length || !body.expectedOrder.includes(body.queuedId))throw new HttpError(409,'The queue changed. Check its current order and try again.');
+      const from=order.indexOf(body.queuedId);order.splice(from,1);order.splice(body.position-1,0,body.queuedId);
+      await this.rpc.request('thread/queue/reorder',{threadId:id,queuedSubmissionIds:order});
+      this.cancelQueueDeadline(id);
+      this.emit('event',{method:'bridge/queueChanged',params:{threadId:id}});
+      if(this.waitingQueues.has(id))queueMicrotask(()=>this.advanceQueue(id));
+      return {status:'reordered',queuedId:body.queuedId,position:body.position};
+    });
     const queuedSubmissionId=checkId(body.queuedId), params={threadId:id,queuedSubmissionId};
     return this.withQueue(id,async()=>{
       if (body.action==='delete') {

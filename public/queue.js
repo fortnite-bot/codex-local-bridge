@@ -69,6 +69,14 @@ export class QueuedMessagesView {
       }
       if (!this.onAction || q.starting || q.source==='editor') continue;
       const actions=el('div','queued-actions');
+      const order=rows.filter(row=>row.source!=='editor'&&!row.starting).map(row=>row.id);
+      if(order.length>1){
+        const label=el('label','queue-position','Position '),position=el('input');
+        position.type='number';position.inputMode='numeric';position.min='1';position.max=String(order.length);position.step='1';position.value=String(order.indexOf(q.id)+1);position.setAttribute('aria-label','Send position for queued message '+(index+1));
+        const save=el('button','subtle','Move');save.type='button';
+        save.onclick=async()=>{if(!position.reportValidity())return;save.disabled=true;try{await this.onAction('reorder',q,detail,{position:Number(position.value),expectedOrder:order});}finally{save.disabled=false;}};
+        label.append(position);actions.append(label,save);
+      }
       const button=(label,action,parent)=>{
         const node=el('button','subtle',label);node.type='button';
         node.onclick=()=>this.onAction(action,q,detail);

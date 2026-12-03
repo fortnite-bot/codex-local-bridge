@@ -32,3 +32,4 @@
   .composer-actions #schedule{margin-right:auto}
   .notice{top:88px;bottom:auto}
 }
+.queue-position{display:inline-flex;align-items:center;gap:6px;font-size:13px}.queue-position input{width:64px;min-height:44px;font-size:16px;padding:6px}
