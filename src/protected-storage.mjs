@@ -285,6 +285,10 @@ export function installRecoveredKey(runtime, cipher, { protect = windowsProtect 
       }
     }
   }
+  for (const file of protectedDraftFiles(runtime)) {
+    readProtectedFile(file, cipher);
+    authenticated = true;
+  }
   if (!authenticated)
     throw Error(
       'Recovery key cannot be authenticated against this installation. No storage key was changed.'
@@ -337,6 +341,8 @@ export function loadStorageCipher(runtime, { create = false, protect = windowsPr
   if (!fs.existsSync(file)) {
     if (!create) throw Error('The original protected storage key is missing.');
     const candidates = ['schedules.json', 'receipts.jsonl', 'schedules.json.unsigned-backup'];
+    if (protectedDraftFiles(runtime).length)
+      throw Error('Encrypted data exists but its original storage key is missing.');
     for (const entry of fs.readdirSync(runtime, { withFileTypes: true }))
       if (entry.isFile() && !entry.isSymbolicLink()) candidates.push(entry.name);
     if (fs.existsSync(path.join(runtime, 'storage-policy.json')))
@@ -391,6 +397,37 @@ export function loadStorageCipher(runtime, { create = false, protect = windowsPr
   }
 }
 
+// Drafts are a new protected format, with no plaintext migration path.
+export function protectedDraftFiles(runtime) {
+  const directory = path.join(runtime, 'drafts');
+  let stat;
+  try {
+    stat = fs.lstatSync(directory);
+  } catch (error) {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  }
+  if (!stat.isDirectory() || stat.isSymbolicLink()) throw Error('Invalid draft storage directory.');
+  return fs
+    .readdirSync(directory)
+    .sort()
+    .map((name) => {
+      if (!/^[a-f0-9]{64}\.cbe$/.test(name)) throw Error('Unrecognized draft storage entry.');
+      const file = path.join(directory, name),
+        stat = fs.lstatSync(file);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > maxProtectedBytes + 1024)
+        throw Error('Invalid draft storage entry.');
+      const fd = fs.openSync(file, 'r'),
+        header = Buffer.alloc(8);
+      try {
+        fs.readSync(fd, header, 0, 8, 0);
+      } finally {
+        fs.closeSync(fd);
+      }
+      if (!isProtected(header)) throw Error('Plaintext draft storage downgrade refused.');
+      return file;
+    });
+}
 export function protectedPurpose(file) {
   const name = path.basename(file);
   return /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(name)

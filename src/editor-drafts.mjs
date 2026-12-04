@@ -2,34 +2,65 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {EventEmitter} from 'node:events';
 import {DatabaseSync} from 'node:sqlite';
+import crypto from 'node:crypto';
+import {HttpError} from './journal.mjs';
+import {checkId} from './validation.mjs';
+import {readProtectedFile,writeProtectedFile,protectedDraftFiles} from './protected-storage.mjs';
+
+const record=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
+const contextArrays=['attachmentOrder','imageAttachments','imageCommentDrafts','appshotContexts','fileAttachments','pastedTextAttachments','uploadedFileAttachments','addedFiles','mcpAppModelContextAttachments','responseTextAnnotations','selectedTextAttachments'];
+const attachmentArrays=contextArrays.filter(key=>!['attachmentOrder','responseTextAnnotations'].includes(key));
+const supportedKeys=(value,keys)=>record(value)&&Object.keys(value).every(key=>keys.includes(key));
+
+// The native reader unwraps {draft: ...}. The supported compatibility subset
+// is deliberately narrower: {draft:{prompt,pullRequestChecks?,context arrays?},
+// viewState?:{context arrays?}}. Unknown wrapper/draft semantics are rejected.
+function decodeDraft(value,retained){
+  let draft=value,viewState={};
+  if(record(value)&&Object.hasOwn(value,'draft')){
+    if(!supportedKeys(value,['draft','viewState'])||!record(value.draft))return null;
+    draft=value.draft;viewState=Object.hasOwn(value,'viewState')?value.viewState:{};
+    if(!supportedKeys(viewState,contextArrays))return null;
+  }
+  if(typeof draft!=='string'&&!supportedKeys(draft,['prompt','pullRequestChecks',...contextArrays]))return null;
+  if(record(draft)&&!Object.hasOwn(draft,'prompt'))return null;
+  if(record(draft)&&Object.hasOwn(draft,'pullRequestChecks')&&!Array.isArray(draft.pullRequestChecks))return null;
+  const prompt=typeof draft==='string'?draft:draft.prompt;
+  let rich=retained!=null||Boolean(draft?.pullRequestChecks?.length),hasAttachments=false,count=0;
+  for(const scope of [draft,viewState])if(record(scope))for(const key of contextArrays){
+    if(Object.hasOwn(scope,key)&&!Array.isArray(scope[key]))return null;
+    if(scope[key]?.length){rich=true;if(attachmentArrays.includes(key))hasAttachments=true;}
+  }
+  function text(node,depth=0){
+    if(++count>10000||depth>32||!record(node))throw Error('Unsupported draft structure');
+    if(node.marks!=null&&(!Array.isArray(node.marks)||node.marks.length))rich=true;
+    if(node.attrs!=null&&(!record(node.attrs)||Object.values(node.attrs).some(value=>value!=null)))rich=true;
+    if(node.type==='text'){if(typeof node.text!=='string')throw Error('Unsupported text');return node.text;}
+    if(node.type==='hardBreak')return '\n';
+    if(!['doc','paragraph','heading','codeBlock','blockquote','bulletList','orderedList','listItem'].includes(node.type))rich=true;
+    if(node.content!=null&&!Array.isArray(node.content))throw Error('Unsupported draft content');
+    return (node.content||[]).map(child=>text(child,depth+1)).join(['doc','bulletList','orderedList'].includes(node.type)?'\n':'');
+  }
+  let content;try{
+    if(typeof prompt==='string')content=prompt;
+    else if(supportedKeys(prompt,['document','plainTextMode'])&&record(prompt.document)&&(prompt.plainTextMode==null||typeof prompt.plainTextMode==='boolean'))content=text(prompt.document);
+    else return null;
+  }catch{return null;}
+  if(content.length>50000)return null;
+  return {text:content,hasRichContext:rich,hasAttachments};
+}
 
 export function extractDrafts(state){
-  const atoms=state?.['persisted-atom-state'];if(!atoms || typeof atoms!=='object')return new Map();
-  const result=new Map();
-  const keys=Object.keys(atoms).filter(k=>/^composer-prompt-drafts-v\d+$/.test(k)).sort((a,b)=>Number(a.match(/\d+$/)[0])-Number(b.match(/\d+$/)[0]));
+  const atoms=state?.['persisted-atom-state'];if(!record(atoms))return new Map();
+  const result=new Map(),keys=Object.keys(atoms).filter(key=>/^composer-prompt-drafts-v\d+$/.test(key)).sort((a,b)=>Number(a.match(/\d+$/)[0])-Number(b.match(/\d+$/)[0]));
   for(const key of keys.slice(-1)){
-    const records=atoms[key];if(!records || typeof records!=='object'||Array.isArray(records))continue;
-    for(const [name,value] of Object.entries(records)){
+    if(!record(atoms[key]))continue;
+    for(const [name,value]of Object.entries(atoms[key])){
       const match=/^local:([\w-]{1,120})$/.exec(name);if(!match)continue;
-      const prompt=typeof value==='string'?value:value?.prompt;
-      let rich=false,count=0;
-      function text(node,depth=0){
-        if(++count>10000||depth>32)throw Error('Unsupported draft structure');
-        if(!node || typeof node!=='object')return '';
-        if(node.type==='text')return typeof node.text==='string'?node.text:'';
-        if(node.type==='hardBreak')return '\n';
-        if(!['doc','paragraph','heading','codeBlock','blockquote','bulletList','orderedList','listItem'].includes(node.type))rich=true;
-        if(node.content!=null&&!Array.isArray(node.content))throw Error('Unsupported draft content');
-        const content=(node.content||[]).map(child=>text(child,depth+1));
-        return content.join(['doc','bulletList','orderedList'].includes(node.type)?'\n':'');
-      }
-      let content;
-      try{content=typeof prompt==='string'?prompt:prompt?.document?text(prompt.document):null;}catch{continue;}
-      if(typeof content!=='string'||content.length>50000)continue;
-      if(content.trim())result.set(match[1],{text:content,hasRichContext:rich,source:'vscode',readOnly:true});else result.delete(match[1]);
+      const retained=atoms['composer-retained-documents-v1']?.[name],draft=decodeDraft(value,retained);if(!draft)continue;
+      if(draft.text.trim()||draft.hasRichContext)result.set(match[1],{...draft,source:'vscode',readOnly:true,revision:crypto.createHash('sha256').update(JSON.stringify([value,retained??null])).digest('hex')});
     }
-  }
-  return result;
+  }return result;
 }
 
 // Read-only compatibility adapter. It never writes VS Code's database or
@@ -72,6 +103,53 @@ export class EditorDrafts extends EventEmitter{
     }catch{ /* Keep the last readable snapshot during an atomic native save. */ }
     finally{db?.close();}
   }
-  read(id){return [...this.files.values()].sort((a,b)=>b.modified-a.modified).map(f=>f.drafts.get(id)).find(Boolean)||null;}
+  read(id){
+    const sources=[...this.files].filter(([,state])=>state.drafts.has(id)).sort((a,b)=>b[1].modified-a[1].modified);
+    if(!sources.length)return null;
+    const [file,state]=sources[0],draft=state.drafts.get(id);
+    return {...draft,revision:crypto.createHash('sha256').update(JSON.stringify([process.platform==='win32'?path.resolve(file).toLowerCase():path.resolve(file),id,draft.revision])).digest('hex'),...(sources.length>1?{hasRichContext:true,ambiguousSource:true}: {})};
+  }
   close(){this.closed=true;for(const watcher of this.watchers.values())watcher.close();for(const timer of this.timers.values())clearTimeout(timer);this.watchers.clear();this.timers.clear();}
+}
+
+// Bridge owns only this encrypted copy. Native persistence requires an adapter
+// with an atomic revision check; the SQLite observer above is never a writer.
+export class BridgeDrafts {
+  constructor({runtime,cipher,native,pendingWrites=new Set(),isMaintenance=()=>false}){this.runtime=runtime;this.directory=path.join(runtime,'drafts');this.cipher=cipher;this.native=native;this.operations=new Map();this.pendingWrites=pendingWrites;this.isMaintenance=isMaintenance;}
+  file(id){checkId(id);return path.join(this.directory,crypto.createHash('sha256').update(id).digest('hex')+'.cbe');}
+  read(id){
+    const file=this.file(id);protectedDraftFiles(this.runtime);let draft=null;
+    if(fs.existsSync(file))draft=JSON.parse(readProtectedFile(file,this.cipher));
+    return {draft,nativeDraft:this.native?.read(id)||null,nativeWritable:typeof this.native?.compareAndSet==='function',nativeWriteReason:typeof this.native?.compareAndSet==='function'?null:'live_composer_revision_unavailable'};
+  }
+  save(id,body){
+    checkId(id);
+    if(this.isMaintenance())throw new HttpError(503,'Bridge state maintenance is running. Your draft is kept in this browser.');
+    if(!this.cipher)throw new HttpError(503,'Protected draft storage is unavailable.');
+    const operation=(this.operations.get(id)||Promise.resolve()).catch(()=>{}).then(async()=>{
+      if(typeof body.text!=='string'||body.text.length>50000||!Array.isArray(body.attachments)||body.attachments.length>4||body.attachments.some(value=>typeof value!=='string'||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value)))throw new HttpError(400,'Invalid draft.');
+      const current=this.read(id);
+      if((body.expectedRevision??null)!==(current.draft?.revision??null))throw new HttpError(409,'This draft changed on another browser. Your input is kept.','draft_conflict');
+      const draft={text:body.text,attachments:[...body.attachments],revision:crypto.randomUUID(),nativeSync:'unavailable'};
+      fs.mkdirSync(this.directory,{recursive:true});
+      const persist=()=>writeProtectedFile(this.file(id),Buffer.from(JSON.stringify(draft)),this.cipher);
+      // Save locally before attempting a native operation, including intentional
+      // empty drafts. A missing/initializing browser never calls this method.
+      persist();
+      if(current.nativeWritable){
+        if(current.draft?.nativeSync==='uncertain')draft.nativeSync='uncertain';
+        else if(current.nativeDraft?.hasRichContext||body.attachments.length)draft.nativeSync='unsupported_context';
+        else if((body.nativeRevision??null)!==(current.nativeDraft?.revision??null))draft.nativeSync='conflict';
+        else{
+          draft.nativeSync='uncertain';persist();
+          try{const reply=await this.native.compareAndSet(id,{expectedRevision:body.nativeRevision??null,text:body.text});draft.nativeSync=reply?.applied===true?'synced':reply?.conflict===true?'conflict':'uncertain';}
+          catch{draft.nativeSync='uncertain';}
+        }
+        persist();
+      }
+      return this.read(id);
+    });
+    this.operations.set(id,operation);this.pendingWrites.add(operation);
+    operation.then(()=>this.pendingWrites.delete(operation),()=>this.pendingWrites.delete(operation));operation.finally(()=>{if(this.operations.get(id)===operation)this.operations.delete(id);}).catch(()=>{});return operation;
+  }
 }

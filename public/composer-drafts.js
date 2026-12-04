@@ -1,0 +1,88 @@
+// Private content stays in memory until the authenticated server encrypts it.
+export class ComposerDrafts {
+  constructor({ api, capture, restore, notice }) {
+    Object.assign(this, { api, capture, restore, notice });
+    this.current = null;
+    this.kept = new Map();
+  }
+  prepare(threadId) {
+    const session = {
+      threadId,
+      edits: 0,
+      loaded: false,
+      expectedRevision: null,
+      nativeRevision: null
+    };
+    this.current = session;
+    const kept = this.kept.get(threadId);
+    this.restore(kept || { text: '', attachments: [] });
+    return session;
+  }
+  async open(threadId) {
+    const session = this.current?.threadId === threadId ? this.current : this.prepare(threadId),
+      kept = this.kept.get(threadId);
+    try {
+      const value = await this.api('/api/threads/' + threadId + '/draft');
+      if (this.current !== session) return;
+      session.loaded = true;
+      session.expectedRevision = value.draft?.revision ?? null;
+      session.nativeRevision = value.nativeDraft?.revision ?? null;
+      session.nativeWritable = value.nativeWritable === true;
+      if (!session.edits && !kept?.pending)
+        this.restore(
+          value.draft ||
+            (!value.nativeDraft?.hasRichContext
+              ? { text: value.nativeDraft?.text || '', attachments: [] }
+              : { text: '', attachments: [] })
+        );
+    } catch {
+      if (this.current === session)
+        this.notice(
+          'Draft storage could not be loaded. Your edits stay in this browser session.',
+          true
+        );
+    }
+  }
+  touch() {
+    if (this.current) this.current.edits++;
+  }
+  async leave(requestId) {
+    const session = this.current;
+    if (!session) return;
+    if (session.saving) return session.saving;
+    const content = this.capture();
+    this.kept.set(session.threadId, {
+      ...content,
+      pending: Boolean(session.edits) || !session.loaded
+    });
+    if (!session.loaded || !session.edits) return;
+    session.edits = 0;
+    const save = async () => {
+      try {
+        const value = await this.api('/api/threads/' + session.threadId + '/draft', {
+          requestId,
+          text: content.text,
+          attachments: content.attachments,
+          expectedRevision: session.expectedRevision,
+          nativeRevision: session.nativeRevision
+        });
+        session.expectedRevision = value.draft?.revision ?? session.expectedRevision;
+        session.nativeRevision = value.nativeDraft?.revision ?? null;
+        this.kept.set(session.threadId, { ...content, pending: false });
+        if (value.draft?.nativeSync !== 'synced')
+          this.notice(
+            value.draft?.nativeSync === 'conflict'
+              ? 'Draft saved in Bridge. VS Code has a newer edit; it was kept.'
+              : 'Draft saved in Bridge. VS Code write-back is unavailable; its draft was kept.'
+          );
+      } catch (error) {
+        session.edits++;
+        this.notice(error.message, true);
+      }
+    };
+    session.saving = save().finally(() => {
+      session.saving = null;
+    });
+    return session.saving;
+  }
+}

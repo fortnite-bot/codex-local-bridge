@@ -1,4 +1,4 @@
-const visibleTypes = new Set(['userMessage','agentMessage','plan','commandExecution','mcpToolCall','fileChange','dynamicToolCall','imageView','savedToolCall']);
+const visibleTypes = new Set(['userMessage','agentMessage','plan','commandExecution','mcpToolCall','fileChange','dynamicToolCall','imageView','savedToolCall','collabAgentToolCall']);
 const nativeTools=new Set(['commandExecution','mcpToolCall','fileChange','dynamicToolCall','imageView']);
 const bounded = text => text.length > 18000 ? text.slice(0,9000) + '\n[…display shortened…]\n' + text.slice(-9000) : text;
 
@@ -11,7 +11,7 @@ export function historyAddedVisibleItems(entries,before,rendered){
 // current history instead of replaying actions.
 export class LiveState {
   constructor(items = new Map()) { this.items = items; this.reset(); }
-  reset() { this.revisions = new Map(); this.recoveredTurns=new Set(); this.streamId = null; this.revision = 0; this.turnRevision = 0; }
+  reset() { this.revisions = new Map(); this.recoveredTurns=new Set(); this.aliases = new Map([...this.items.values()].filter(item=>item.bridgeLegacyId).map(item=>[item.bridgeLegacyId,item.id])); this.streamId = null; this.revision = 0; this.turnRevision = 0; }
   envelope(value) {
     if (value.streamId && value.streamId !== this.streamId) {
       this.reset(); this.streamId = value.streamId;
@@ -32,7 +32,9 @@ export class LiveState {
     for(const turn of nativeTurns)if(!recoveredNewer.has(turn))this.recoveredTurns.delete(turn);
     for(const [id,item]of this.items)if(item.bridgeRecoveredTurn&&nativeTurns.has(item.bridgeRecoveredTurn)&&(this.revisions.get(id)||0)<=revision){this.items.delete(id);this.revisions.delete(id);}
     for (const entry of entries) {
-      const item = entry.item || entry;
+      let item = entry.item || entry;
+      if(this.aliases.has(item.id))item={...item,id:this.aliases.get(item.id)};
+      if(item.bridgeLegacyId&&(this.revisions.get(item.bridgeLegacyId)||0)<=revision)this.aliases.set(item.bridgeLegacyId,item.id);
       if(item.bridgeRecoveredTurn&&newer.has(item.bridgeRecoveredTurn))continue;
       if(nativeTools.has(item.type)&&recoveredNewer.has(item.bridgeTurnId))continue;
       if(item.bridgeLegacyId&&item.bridgeLegacyId!==item.id&&(this.revisions.get(item.bridgeLegacyId)||0)<=revision)this.items.delete(item.bridgeLegacyId);
@@ -53,6 +55,12 @@ export class LiveState {
       this.items.clear();for(const [id,value]of current)this.items.set(id,value);
     }
   }
+  prepend(entries,revision){
+    const previous=[...this.items.keys()];this.snapshot(entries,revision);
+    const keys=[...entries.map(entry=>(entry.item||entry).id),...previous,...this.items.keys()];
+    const rows=new Map();for(let key of keys){key=this.aliases.get(key)||key;if(this.items.has(key))rows.set(key,this.items.get(key));}
+    this.items.clear();for(const [key,item]of rows)this.items.set(key,item);
+  }
   orderSaved(){
     const identities=new Map([...this.items.values()].filter(item=>item.type==='userMessage'&&item.clientId&&item.bridgeIdentity).map(item=>[item.clientId,item.id]));
     for(const item of this.items.values())if(item.type==='userMessage'&&item.clientId&&item.id.startsWith('saved-row-')&&identities.has(item.clientId))identities.set(item.clientId,item.id);
@@ -65,9 +73,11 @@ export class LiveState {
   }
   event(message) {
     this.envelope(message);
-    const p = message.params || {}, revision = message.revision || this.revision;
+    const p = {...message.params}, revision = message.revision || this.revision;
+    if(p.itemId&&this.aliases.has(p.itemId))p.itemId=this.aliases.get(p.itemId);
+    if(p.item&&this.aliases.has(p.item.id))p.item={...p.item,id:this.aliases.get(p.item.id)};
     if(this.recoveredTurns.has(p.turnId)&&(nativeTools.has(p.item?.type)||message.method==='item/commandExecution/outputDelta'))return false;
-    if ((this.revisions.get(p.itemId || p.item?.id) || 0) > revision) return false;
+    if (this.revisions.has(p.itemId || p.item?.id) && this.revisions.get(p.itemId || p.item?.id) >= revision) return false;
     let item;
     if (['item/started','item/completed'].includes(message.method) && visibleTypes.has(p.item?.type)) item = p.item;
     if (message.method === 'item/agentMessage/delta' || message.method === 'item/plan/delta') {
@@ -83,4 +93,29 @@ export class LiveState {
     if(p.turnId&&nativeTools.has(item.type))item={...item,bridgeTurnId:p.turnId};
     this.items.set(item.id,item); this.revisions.set(item.id,revision); return true;
   }
+}
+
+// Retain the numeric slots of running rows while refreshing their contents.
+export function stableThreadOrder(previous,incoming){
+  const rows=new Map(incoming.map(row=>[row.id,row])),result=new Array(rows.size),fixed=new Set();
+  previous.forEach((old,index)=>{const row=rows.get(old.id);if(row&&old.status?.type==='active'&&row.status?.type==='active'&&index<result.length){result[index]=row;fixed.add(row.id);}});
+  const rest=[...rows.values()].filter(row=>!fixed.has(row.id));let n=0;
+  for(let i=0;i<result.length;i++)if(!result[i])result[i]=rest[n++];
+  return result;
+}
+
+// Pages are newest first. Retain the unused portion for the next click. User
+// items include native steer/queued instructions at their actual history slot.
+export function promptSegment(entries){
+  let end=entries.length;
+  for(let n=0;n<entries.length;n++){const item=entries[n].item||entries[n];if(item.type==='userMessage'){end=n+1;break;}}
+  return {items:entries.slice(0,end),remaining:entries.slice(end),boundary:end>0&&(entries[end-1].item||entries[end-1]).type==='userMessage'};
+}
+
+// A saved start or an expired owner read is never a confirmed running process.
+export function threadStatusLabel(thread){
+  const active=thread.status?.type==='active';
+  if(thread.statusObserved&&active)return 'Observed working';
+  if(thread.statusKnown===false||thread.statusStale)return active?'Last seen running':'Status unavailable';
+  return active?'Running':'';
 }

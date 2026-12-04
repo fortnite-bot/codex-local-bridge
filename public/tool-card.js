@@ -3,6 +3,7 @@ import {describeCall,describeOutput,shellCommand} from './tool-format.js';
 const element=(tag,cls,text)=>{const node=document.createElement(tag);node.className=cls;if(text!==undefined)node.textContent=text;return node;};
 const pretty=value=>typeof value==='string'?value:JSON.stringify(value,null,2);
 function toolData(item) {
+  if(item.type==='collabAgentToolCall')return {title:'Native Codex agents',command:item.tool||'',output:''};
   if (item.type==='commandExecution') return {title:'Shell',command:shellCommand(item.command),output:item.aggregatedOutput};
   if (item.type==='savedToolCall') return {title:item.toolTitle || item.tool,command:item.commandPreview,output:item.outputPreview};
   if (item.type==='fileChange') return {title:'File changes',command:(item.changes || []).map(c=>c.path).join('\n'),output:(item.changes || []).map(c=>c.diff).filter(Boolean).join('\n')};

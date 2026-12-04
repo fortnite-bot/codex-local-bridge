@@ -11,6 +11,7 @@ export class StateMaintenance {
     version,
     restoreBlocked = false,
     pendingBackground = () => [],
+    pendingPromptWrites = () => [],
     onIdle = () => {}
   }) {
     Object.assign(this, {
@@ -22,6 +23,7 @@ export class StateMaintenance {
       version,
       restoreBlocked,
       pendingBackground,
+      pendingPromptWrites,
       onIdle
     });
     this.busy = false;
@@ -58,7 +60,7 @@ export class StateMaintenance {
                   ...(service?.queueOperations.values() || []),
                   ...(this.service()?.queueOperations.values() || [])
                 ],
-                background = this.pendingBackground();
+                background = [...this.pendingBackground(), ...this.pendingPromptWrites()];
               if (!requests.length && !queues.length && !background.length) break;
               await Promise.allSettled([...requests, ...queues, ...background]);
             }

@@ -64,7 +64,9 @@ Unsupported rich context, explicit permission overrides, or incompatible capture
 
 ## Drafts, questions, and approvals
 
-**Draft in VS Code** shows persisted native draft text. **Use text on phone** copies it into an empty phone composer. It does not overwrite a phone edit, write back to VS Code, or flatten unsupported rich context. Changes appear when VS Code saves its draft state, rather than after every keystroke.
+Opening a chat imports a supported VS Code text draft once into an empty composer. Later native updates do not overwrite phone edits. An existing Bridge draft takes precedence, including an intentionally cleared draft. Unsupported native context or attachments stay in VS Code. **Use text on phone** remains available for an explicit copy into an empty composer.
+
+Leaving a chat saves its unsent text and uploaded-photo identities in Bridge's encrypted draft storage. Draft revisions reject stale browser saves. Intentional edits, including clearing an imported draft or sending it, are saved on departure; an empty field that is still loading never clears a native draft. Native write-back requires an atomic compare-and-set adapter with the original native revision. The current native adapter only observes saved SQLite state, so native updates and deletion stay disabled. The inspected extension has an internal persisted-record `expectedValue` guard, but buffered composer publishes, retained documents and attachment state have no revision-checked snapshot/flush acknowledgement on the current companion channel. A persisted-record match therefore cannot authorize a live composer write. Bridge reports that limitation while retaining its own draft. Ambiguous profile drafts and retained documents block automatic text import. The supported wrapper subset has a nested `draft` record and optional `viewState` containing known context arrays. Empty known context arrays do not make a plain wrapper rich. Attachments remain in the native record and disable text-only import; unknown wrapper, draft or view-state fields are rejected. Closing a browser before a save finishes can lose unsaved changes; navigation within Bridge waits for the save attempt.
 
 Questions and approval cards preserve the native request's choices. The browser cannot grant broader custom permissions. Review unknown permission formats in Codex.
 
@@ -75,6 +77,16 @@ A disconnected question card retains a typed phone answer and disables sending u
 Healthy conversation updates use native events. Filesystem notifications cover persisted drafts, queues, and saved progress; connection heartbeats and recovery timers still run.
 
 Older backends can omit tool records or lack the item-history endpoint. Bridge can use saved completed-turn records and full-turn pagination, preserving identities rather than merging messages by similar text. Unmatched or incomplete saved records do not replace native history.
+
+Chat lists check existing owners passively through a bounded, request-driven cache rather than relying solely on the state database. Fresh native events can establish activity even when list and metadata replies report `notLoaded`. Owner changes and disconnects invalidate that confirmation; expired or unavailable observations show **Last seen running** or **Status unavailable**. Saved rollout activity is always labelled **Observed working**, since a saved start marker cannot prove that a disconnected process is still running. Large lists can contain unchecked, explicitly stale rows while bounded reads catch up on later refreshes. There is no status polling interval. Progress refreshes keep running rows in their existing slots.
+
+**Load earlier messages** continues to a user-prompt boundary, including Steer and delivered Queue prompts, and scrolls to the newly loaded segment. Unused rows from a native page remain available to the next click. Native child transcripts use the same boundary behavior.
+
+### Native agents and Bridge supervisor
+
+Native `collabAgentToolCall` records embed their receiver chats as tool-style output cards. Viewing a child uses passive metadata and history reads and never resumes it. Known native child output streams through the existing encrypted live socket when the native relay supplies notifications; reconnects reload available public history. Saved-only children without those notifications refresh when their available history is read again. Hidden reasoning and private server callbacks are excluded. Child deltas require a previously accepted public item identity for that child and matching item type/turn. Rejected identities cannot be revived by unlabelled deltas or completion events; unknown identities wait for a passive public snapshot. The same guard covers native embeds and Bridge supervisor projection. Unsupported agent record formats cannot establish a relationship and do not produce an embed.
+
+The separate **Bridge supervisor** panel uses the existing supervisor API. Type `bridge-supervisor` in its configuration dialog and supply tasks to start real worker chats under the selected main chat. It defaults to two workers; the server enforces one open main team, at most three workers and the available-memory check. Ordinary composer text asking for agents never activates it. The panel collects visible worker output and exposes explicit queued follow-ups, exact-turn Stop and closing a finished team. Uncertain actions require reconciliation; they are not retried automatically.
 
 ## Reporting an integration problem
 

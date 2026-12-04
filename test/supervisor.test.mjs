@@ -55,7 +55,7 @@ test('only explicit supervisor activation starts real chats and storage is encry
   assert.equal(f.calls.length, 0);
   const g = await f.manager.create(f.body);
   assert.equal(JSON.stringify(g).includes('Research first task'), false);
-  assert.equal(JSON.stringify(f.manager.list()).includes('Research first task'), false);
+  assert.equal(JSON.stringify(await f.manager.list()).includes('Research first task'), false);
   assert.equal(JSON.stringify(f.events).includes('Research first task'), false);
   assert.equal(g.workers.length, 2);
   assert.equal(f.calls.filter((c) => c.method === 'create').length, 2);
@@ -240,12 +240,342 @@ test('supervisor approval waits reach the parent without leaking request bodies 
   let requests = [{ id: 'approval', params: { reason: 'PRIVATE_REVIEW_SENTINEL' } }];
   f.service.approvalViews = () => requests;
   f.manager.observe({ method: 'bridge/approval', params: { threadId: w.threadId } });
-  assert.equal(f.manager.list(g.parentThreadId).data[0].workers[0].waitingForInput, true);
+  assert.equal((await f.manager.list(g.parentThreadId)).data[0].workers[0].waitingForInput, true);
   assert.equal(JSON.stringify(f.events).includes('PRIVATE_REVIEW_SENTINEL'), false);
   for (const worker of f.manager.group(g.parentThreadId).workers) worker.state = 'idle';
   await assert.rejects(f.manager.close(g.parentThreadId), /Finish or explicitly stop/);
   requests = [];
   f.manager.observe({ method: 'bridge/requestResolved', params: { threadId: w.threadId } });
-  assert.equal(f.manager.list(g.parentThreadId).data[0].workers[0].waitingForInput, false);
+  assert.equal((await f.manager.list(g.parentThreadId)).data[0].workers[0].waitingForInput, false);
   assert.equal((await f.manager.close(g.parentThreadId)).closed, true);
+});
+
+test('supervisor streams actual visible child output without reasoning or private callbacks', async (t) => {
+  const f = fixture(t),
+    g = await f.manager.create(f.body),
+    child = g.workers[0].threadId;
+  const before = f.events.length;
+  f.manager.observe({
+    method: 'item/started',
+    params: {
+      threadId: child,
+      turnId: 'turn',
+      privateRequest: 'PRIVATE',
+      item: {
+        id: 'public_reply',
+        type: 'agentMessage',
+        text: 'Synthetic visible result',
+        reasoning: 'HIDDEN'
+      }
+    }
+  });
+  f.manager.observe({
+    method: 'item/started',
+    params: { threadId: child, item: { id: 'private', type: 'reasoning', text: 'HIDDEN' } }
+  });
+  f.manager.observe({
+    method: 'item/commandExecution/requestApproval',
+    params: { threadId: child, private: 'PRIVATE' }
+  });
+  const output = f.events.slice(before);
+  assert.equal(output.length, 1);
+  assert.equal(output[0].params.output.params.item.text, 'Synthetic visible result');
+  assert.equal(output[0].params.childThreadId, child);
+  assert.doesNotMatch(JSON.stringify(output), /HIDDEN|PRIVATE/);
+});
+
+test('supervisor rejects unlabelled deltas and completions for rejected or unknown child identities', async (t) => {
+  const f = fixture(t),
+    g = await f.manager.create(f.body),
+    child = g.workers[0].threadId,
+    other = g.workers[1].threadId;
+  const before = f.events.length;
+  f.manager.observe({
+    method: 'item/started',
+    params: {
+      threadId: child,
+      turnId: 'turn',
+      item: { id: 'private', type: 'agentMessage', phase: 'analysis', text: 'PRIVATE_REASONING' }
+    }
+  });
+  for (const threadId of [child, other])
+    f.manager.observe({
+      method: 'item/agentMessage/delta',
+      params: { threadId, turnId: 'turn', itemId: 'private', delta: 'PRIVATE_REASONING' }
+    });
+  f.manager.observe({
+    method: 'item/agentMessage/delta',
+    params: { threadId: child, turnId: 'turn', itemId: 'unknown', delta: 'PRIVATE_UNKNOWN' }
+  });
+  f.manager.observe({
+    method: 'item/completed',
+    params: {
+      threadId: child,
+      turnId: 'turn',
+      item: { id: 'private', type: 'agentMessage', text: 'PRIVATE_REASONING' }
+    }
+  });
+  f.manager.observe({
+    method: 'item/tool/requestUserInput',
+    params: { threadId: child, private: 'PRIVATE_CALLBACK' }
+  });
+  assert.deepEqual(f.events.slice(before), []);
+  f.manager.childVisibility.snapshot(child, [
+    { turnId: 'turn', item: { id: 'public', type: 'agentMessage', text: 'Visible prefix' } }
+  ]);
+  f.manager.observe({
+    method: 'item/agentMessage/delta',
+    params: { threadId: child, turnId: 'turn', itemId: 'public', delta: ' visible suffix' }
+  });
+  assert.equal(f.events.slice(before).length, 1);
+  assert.equal(f.events.at(-1).params.output.params.delta, ' visible suffix');
+  assert.doesNotMatch(JSON.stringify(f.events.slice(before)), /PRIVATE/);
+});
+
+test('native embeds and supervisor share passive visibility recovery without appending one delta twice', async (t) => {
+  const { EventEmitter } = await import('node:events'),
+    { BridgeService } = await import('../src/service.mjs');
+  const f = fixture(t),
+    g = await f.manager.create(f.body),
+    child = g.workers[0].threadId,
+    rpc = new EventEmitter();
+  rpc.epoch = 1;
+  rpc.request = async (method, params) =>
+    method === 'thread/read'
+      ? { thread: { id: params.threadId } }
+      : {
+          data: [
+            { turnId: 'turn', item: { id: 'reply', type: 'agentMessage', text: 'Recovered' } }
+          ],
+          nextCursor: null
+        };
+  const service = new BridgeService(rpc, { workspaces: [] });
+  t.after(() => service.dispose());
+  f.manager.service = () => service;
+  service.publicItem('native_parent', {
+    id: 'native_tool',
+    type: 'collabAgentToolCall',
+    receiverThreadIds: [child]
+  });
+  const native = [];
+  service.on('event', (event) => {
+    f.manager.observe(event);
+    if (event.method === 'bridge/agentOutput') native.push(event);
+  });
+  rpc.emit('notification', {
+    method: 'item/started',
+    params: {
+      threadId: child,
+      turnId: 'turn',
+      item: { id: 'reply', type: 'agentMessage', text: 'Prefix' }
+    }
+  });
+  rpc.emit('notification', {
+    method: 'item/agentMessage/delta',
+    params: { threadId: child, turnId: 'turn', itemId: 'reply', delta: ' once' }
+  });
+  assert.equal(service.childVisibility.current(child)[0].item.text, 'Prefix once');
+  assert.equal(native.at(-1).params.output.params.delta, ' once');
+  assert.equal(f.events.at(-1).params.output.params.delta, ' once');
+  rpc.emit('routeChanged', child);
+  const count = f.events.length;
+  rpc.emit('notification', {
+    method: 'item/agentMessage/delta',
+    params: { threadId: child, turnId: 'turn', itemId: 'reply', delta: 'PRIVATE_BEFORE_SNAPSHOT' }
+  });
+  assert.equal(f.events.length, count);
+  await service.transcript(child);
+  rpc.emit('notification', {
+    method: 'item/agentMessage/delta',
+    params: { threadId: child, turnId: 'turn', itemId: 'reply', delta: ' safely' }
+  });
+  assert.equal(service.childVisibility.current(child)[0].item.text, 'Recovered safely');
+  assert.doesNotMatch(JSON.stringify([...native, ...f.events]), /PRIVATE/);
+});
+
+test('restart passively reconciles a missed child completion even when metadata is notLoaded', async (t) => {
+  const f = fixture(t),
+    created = await f.manager.create(f.body),
+    restarted = new BridgeSupervisor(f.options);
+  f.calls.length = 0;
+  assert.equal(restarted.groups[0].workers[0].statusKnown, false);
+  f.service.rpc.request = async (method, body) => {
+    f.calls.push({ method, body });
+    return method === 'thread/read'
+      ? { thread: { id: body.threadId, status: { type: 'notLoaded' } } }
+      : {
+          data: [
+            {
+              id: created.workers.find((w) => w.threadId === body.threadId).turnId,
+              status: 'completed'
+            }
+          ]
+        };
+  };
+  const result = await restarted.list(f.body.parentThreadId);
+  assert.deepEqual(
+    result.data[0].workers.map((w) => [w.state, w.statusKnown]),
+    [
+      ['idle', true],
+      ['idle', true]
+    ]
+  );
+  assert.deepEqual(
+    new Set(f.calls.map((c) => c.method)),
+    new Set(['thread/read', 'thread/turns/list'])
+  );
+  assert.ok(
+    f.calls.filter((c) => c.method === 'thread/read').every((c) => c.body.includeTurns === false)
+  );
+  assert.equal(result.data[0].workers[0].threadId, created.workers[0].threadId);
+});
+
+test('unavailable status is labelled unknown and passive evidence distinguishes active, observed and failed', async (t) => {
+  const f = fixture(t),
+    created = await f.manager.create(f.body),
+    worker = f.manager.groups[0].workers[0];
+  f.service.rpc.request = async () => {
+    throw Error('Synthetic owner unavailable');
+  };
+  await f.manager.list(f.body.parentThreadId);
+  assert.equal(worker.state, 'running');
+  assert.equal(worker.statusKnown, false);
+  let metadata = 'active',
+    status = 'inProgress';
+  f.service.rpc.request = async (method, body) =>
+    method === 'thread/read'
+      ? { thread: { id: body.threadId, status: { type: metadata } } }
+      : {
+          data: [{ id: created.workers.find((w) => w.threadId === body.threadId).turnId, status }]
+        };
+  await f.manager.list();
+  assert.equal(worker.statusKnown, true);
+  assert.equal(worker.statusObserved, false);
+  metadata = 'notLoaded';
+  await f.manager.list();
+  assert.equal(worker.state, 'running');
+  assert.equal(worker.statusObserved, true);
+  assert.equal(worker.statusKnown, false);
+  status = 'failed';
+  await f.manager.list();
+  assert.equal(worker.state, 'failed');
+  assert.equal(worker.statusKnown, true);
+  metadata = 'idle';
+  await f.manager.list();
+  assert.equal(worker.state, 'failed');
+});
+
+test('passive reconciliation preserves uncertain deliveries and queued intent without replay or dismissal', async (t) => {
+  const f = fixture(t);
+  await f.manager.create(f.body);
+  const workers = f.manager.groups[0].workers;
+  workers[0].state = 'uncertain';
+  workers[1].state = 'queued';
+  f.manager.save();
+  const restarted = new BridgeSupervisor(f.options);
+  f.calls.length = 0;
+  f.service.rpc.request = async (method, body) => {
+    f.calls.push({ method, body });
+    return method === 'thread/read'
+      ? { thread: { id: body.threadId, status: { type: 'idle' } } }
+      : { data: [{ id: 'synthetic_completed_turn', status: 'completed' }] };
+  };
+  await restarted.list();
+  assert.deepEqual(
+    restarted.groups[0].workers.map((w) => [w.state, w.statusKnown]),
+    [
+      ['uncertain', false],
+      ['queued', false]
+    ]
+  );
+  assert.ok(f.calls.every((c) => ['thread/read', 'thread/turns/list'].includes(c.method)));
+});
+
+test('a delayed passive snapshot cannot overwrite a newer child turn notification', async (t) => {
+  const f = fixture(t);
+  await f.manager.create(f.body);
+  const worker = f.manager.groups[0].workers[0];
+  let release, entered;
+  const waiting = new Promise((resolve) => (entered = resolve));
+  f.service.rpc.request = async (method, body) => {
+    if (method === 'thread/read')
+      return { thread: { id: body.threadId, status: { type: 'notLoaded' } } };
+    if (body.threadId === worker.threadId) {
+      entered();
+      return new Promise((resolve) => (release = resolve));
+    }
+    return { data: [] };
+  };
+  const loading = f.manager.list();
+  await waiting;
+  f.manager.observe({
+    method: 'turn/started',
+    params: { threadId: worker.threadId, turn: { id: 'synthetic_new_turn' } }
+  });
+  release({ data: [{ id: 'synthetic_old_turn', status: 'completed' }] });
+  await loading;
+  assert.equal(worker.state, 'running');
+  assert.equal(worker.turnId, 'synthetic_new_turn');
+  assert.equal(worker.statusKnown, true);
+});
+
+test('child owner loss invalidates running confirmation and public item identities without replaying work', async (t) => {
+  const f = fixture(t);
+  await f.manager.create(f.body);
+  const workers = f.manager.groups[0].workers,
+    worker = workers[0];
+  f.manager.observe({
+    method: 'turn/started',
+    params: { threadId: worker.threadId, turn: { id: worker.turnId } }
+  });
+  f.manager.observe({
+    method: 'item/started',
+    params: {
+      threadId: worker.threadId,
+      turnId: worker.turnId,
+      item: {
+        id: 'synthetic_reply',
+        type: 'agentMessage',
+        phase: 'final_answer',
+        text: 'Synthetic visible output'
+      }
+    }
+  });
+  const priorCalls = f.calls.length,
+    turnId = worker.turnId;
+  f.manager.observe({
+    method: 'bridge/ownerChanged',
+    params: { threadId: worker.threadId, connected: false }
+  });
+  assert.equal(worker.state, 'running');
+  assert.equal(worker.turnId, turnId);
+  assert.equal(worker.statusKnown, false);
+  const outputs = f.events.filter((event) => event.method === 'bridge/supervisorActivity').length;
+  f.manager.observe({
+    method: 'item/agentMessage/delta',
+    params: {
+      threadId: worker.threadId,
+      turnId,
+      itemId: 'synthetic_reply',
+      delta: 'Unknown after owner change'
+    }
+  });
+  assert.equal(
+    f.events.filter((event) => event.method === 'bridge/supervisorActivity').length,
+    outputs
+  );
+  assert.equal(f.calls.length, priorCalls);
+  for (const child of workers)
+    f.manager.observe({
+      method: 'turn/started',
+      params: { threadId: child.threadId, turn: { id: child.turnId } }
+    });
+  f.manager.observe({ method: 'bridge/disconnected', params: {} });
+  assert.ok(workers.every((child) => child.statusKnown === false));
+  assert.ok(workers.every((child) => child.state === 'running'));
+  f.service.rpc.request = async () => {
+    throw Error('Synthetic owner unavailable');
+  };
+  await f.manager.list();
+  assert.ok(workers.every((child) => child.statusKnown === false));
 });

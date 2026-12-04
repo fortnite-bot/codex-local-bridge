@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import { watch as watchFile } from 'node:fs';
-import { checkId } from './service.mjs';
+import { checkId } from './validation.mjs';
 
 const MAX_TAIL = 512 * 1024;
 
@@ -11,7 +11,10 @@ export class RolloutActivity {
   constructor() { this.offset = 0; this.partial = ''; this.initialized = false; this.value = {}; }
   async read(file, stat) {
     if (!file?.endsWith('.jsonl') || !stat.isFile()) return this.value;
-    if (stat.size < this.offset) { this.offset = 0; this.partial = ''; this.initialized = false; this.value = {}; }
+    const identity=[file,stat.dev,stat.ino,stat.birthtimeMs].join(':');
+    const replaced=this.identity!==identity||(stat.size===this.offset&&(this.mtimeMs!==stat.mtimeMs||this.ctimeMs!==stat.ctimeMs));
+    this.identity=identity;this.mtimeMs=stat.mtimeMs;this.ctimeMs=stat.ctimeMs;
+    if (replaced || stat.size < this.offset) { this.offset = 0; this.partial = ''; this.initialized = false; this.value = {}; }
     if (stat.size === this.offset && this.initialized) return this.value;
     const start = Math.max(this.offset, stat.size - MAX_TAIL), skipped = start > this.offset;
     const handle = await fs.open(file, 'r');

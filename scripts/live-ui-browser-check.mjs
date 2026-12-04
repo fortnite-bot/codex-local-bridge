@@ -1,0 +1,412 @@
+import assert from 'node:assert/strict';
+import { chromium, webkit } from 'playwright';
+import { SecureChannel } from '../public/channel-crypto.js';
+import { ChildOutputVisibility, visibleChildEvent } from '../src/child-output.mjs';
+import { assets, assetContents, buildId } from '../src/assets.mjs';
+
+// Entirely intercepted synthetic traffic: no backend, native prompt or account.
+const browser = process.argv.includes('--webkit')
+    ? await webkit.launch()
+    : await chromium.launch({ channel: 'chrome', headless: true }),
+  origin = 'http://127.0.0.1:38919';
+try {
+  const context = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      deviceScaleFactor: 3,
+      isMobile: true,
+      hasTouch: true,
+      serviceWorkers: 'block'
+    }),
+    page = await context.newPage(),
+    errors = [],
+    writes = [],
+    historyReads = [];
+  let send,
+    revision = 0,
+    sockets = 0,
+    nativeText = 'Synthetic native draft',
+    draft = null,
+    team = null;
+  let threads = ['a', 'b', 'c', 'd'].map((id) => ({
+    id,
+    name: 'Synthetic chat ' + id,
+    cwd: 'fixture',
+    status: { type: 'active' }
+  }));
+  const message = (id, type, text) => ({
+    item: {
+      id,
+      type,
+      ...(type === 'userMessage' ? { content: [{ type: 'text', text }] } : { text })
+    }
+  });
+  const collab = {
+    item: {
+      id: 'native_agents',
+      type: 'collabAgentToolCall',
+      tool: 'spawnAgent',
+      status: 'completed',
+      receiverThreadIds: ['native_one', 'native_two']
+    }
+  };
+  let head = [message('latest', 'agentMessage', 'Latest synthetic output'), collab];
+  const detail = () => ({
+    thread: threads.find((row) => row.id === 'a'),
+    items: head,
+    controlled: true,
+    activeTurn: { id: 'running' },
+    turns: [],
+    queue: { data: [] },
+    approvals: [],
+    nativeDraft: { text: nativeText, revision: nativeText },
+    historyView: 'full',
+    nextCursor: 'page_one'
+  });
+  const push = () =>
+    send({
+      event: {
+        method: 'bridge/threadSnapshot',
+        streamId: 'fixture',
+        revision: ++revision,
+        params: { threadId: 'a', detail: detail() }
+      }
+    });
+  const visibleEvents = [],
+    childGuard = new ChildOutputVisibility();
+  const emit = (method, params) => {
+    if (['bridge/agentOutput', 'bridge/supervisorActivity'].includes(method))
+      visibleEvents.push({ method, params });
+    return send({ event: { method, params, streamId: 'fixture', revision: ++revision } });
+  };
+  const childEvent = (kind, child, itemId, method, params) => {
+    const output = visibleChildEvent(
+      { method, params: { threadId: child, ...params } },
+      undefined,
+      childGuard
+    );
+    return output
+      ? emit(kind, { threadId: 'a', childThreadId: child, itemId, output })
+      : Promise.resolve();
+  };
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.route(origin + '/**', async (route) => {
+    const p = new URL(route.request().url()).pathname;
+    if (p === '/api/status')
+      return route.fulfill({
+        json: {
+          backendReady: true,
+          hostname: 'fixture',
+          workspaces: ['fixture'],
+          serverNow: new Date(),
+          buildId
+        }
+      });
+    const asset = assets[p];
+    assert.ok(asset, 'Unexpected HTTP route ' + p);
+    return route.fulfill({
+      contentType: asset[1],
+      body: assetContents[asset[0]].toString().replaceAll('__BRIDGE_BUILD__', buildId)
+    });
+  });
+  await page.routeWebSocket('**/api/live', (socket) => {
+    sockets++;
+    const channel = new SecureChannel('server');
+    send = async (frame) => socket.send(Buffer.from(await channel.seal(frame)));
+    socket.onMessage(async (raw) => {
+      if (!channel.ready) {
+        socket.send(Buffer.from(await channel.handshake(raw)));
+        return;
+      }
+      const frame = await channel.open(raw);
+      if (frame.subscribe !== undefined) {
+        if (frame.subscribe === 'a') await push();
+        return send({ id: frame.id, result: { threadId: frame.subscribe } });
+      }
+      const url = new URL(frame.path, origin),
+        p = url.pathname;
+      let result = { data: [] };
+      if (frame.body) writes.push({ path: p, body: frame.body });
+      if (p === '/api/threads') result = { data: threads, nextCursor: null };
+      else if (p === '/api/threads/a') result = detail();
+      else if (p === '/api/threads/a/draft') {
+        if (frame.body) {
+          draft = {
+            text: frame.body.text,
+            attachments: frame.body.attachments,
+            revision: 'saved_' + revision,
+            nativeSync: 'unavailable'
+          };
+        }
+        result = {
+          draft,
+          nativeDraft: { text: nativeText, revision: nativeText },
+          nativeWritable: false
+        };
+      } else if (p === '/api/threads/a/history') {
+        const cursor = url.searchParams.get('cursor');
+        historyReads.push(cursor);
+        if (cursor === 'page_one') {
+          await emit('item/agentMessage/delta', {
+            threadId: 'a',
+            itemId: 'latest',
+            delta: ' during history'
+          });
+          await push();
+          result = {
+            items: Array.from({ length: 3 }, (_, n) =>
+              message('long_' + n, 'agentMessage', ('Long output ' + n + '\n').repeat(60))
+            ),
+            nextCursor: 'page_two'
+          };
+        } else if (cursor === 'page_two')
+          result = {
+            items: [
+              message('steer_prompt', 'userMessage', 'Synthetic steer prompt'),
+              message('older_reply', 'agentMessage', 'Older reply'),
+              message('queue_prompt', 'userMessage', 'Synthetic queue prompt')
+            ],
+            nextCursor: 'page_three'
+          };
+        else
+          result = {
+            items: [
+              message('oldest_reply', 'agentMessage', 'Oldest reply'),
+              message('ordinary_prompt', 'userMessage', 'Synthetic ordinary prompt')
+            ],
+            nextCursor: null
+          };
+        result = { ...result, revision: ++revision, streamId: 'fixture', historyView: 'full' };
+      } else if (p.endsWith('/transcript')) {
+        const child = p.split('/')[3];
+        result = {
+          thread: { id: child, name: 'Title ' + child },
+          items: [message('shared_id', 'agentMessage', 'Visible ' + child)],
+          nextCursor: null,
+          revision: ++revision,
+          streamId: 'fixture'
+        };
+        childGuard.snapshot(child, result.items);
+      } else if (p === '/api/supervisors') {
+        if (frame.body) {
+          team = {
+            parentThreadId: 'a',
+            closed: false,
+            workers: frame.body.workers.map((worker, n) => ({
+              ...worker,
+              slot: n + 1,
+              threadId: 'bridge_' + n,
+              turnId: 'turn_' + n,
+              state: 'running'
+            }))
+          };
+        }
+        result = frame.body ? team : { data: team ? [team] : [], memory: { sufficient: true } };
+      }
+      await send({ id: frame.id, result });
+    });
+  });
+  await page.goto(origin + '/');
+  await page.locator('#threads button').nth(3).waitFor();
+  assert.equal(
+    await page
+      .locator('#threads small')
+      .filter({ hasText: /^● Running ·/ })
+      .count(),
+    4
+  );
+  const original = await page
+    .locator('#threads button')
+    .evaluateAll((nodes) => nodes.map((node) => node.dataset.id));
+  await emit('bridge/disconnected', {});
+  await page.locator('#threads small').filter({ hasText: 'Last seen running' }).nth(3).waitFor();
+  assert.equal(
+    await page
+      .locator('#threads small')
+      .filter({ hasText: /^● Running ·/ })
+      .count(),
+    0
+  );
+  threads = threads.map((row) =>
+    row.id === 'b' ? { ...row, statusKnown: false, statusObserved: true, statusStale: true } : row
+  );
+  await emit('bridge/threadsChanged', { statusUnavailableFor: 'b' });
+  await page.locator('#threads small').filter({ hasText: 'Observed working' }).waitFor();
+  assert.equal(
+    await page
+      .locator('#threads small')
+      .filter({ hasText: /^● Running ·/ })
+      .count(),
+    3
+  );
+  threads = threads.map((row) => ({
+    ...row,
+    statusKnown: true,
+    statusObserved: false,
+    statusStale: false
+  }));
+  await emit('bridge/threadsChanged', {});
+  await page
+    .locator('#threads small')
+    .filter({ hasText: /^● Running ·/ })
+    .nth(3)
+    .waitFor();
+  threads = threads.slice().reverse();
+  await emit('bridge/threadsChanged', {});
+  await page.waitForTimeout(300);
+  assert.deepEqual(
+    await page
+      .locator('#threads button')
+      .evaluateAll((nodes) => nodes.map((node) => node.dataset.id)),
+    original
+  );
+  await page.locator('#threads button[data-id="a"]').click();
+  await page.waitForFunction(
+    () => document.getElementById('message').value === 'Synthetic native draft'
+  );
+  await page.locator('[data-child-item="shared_id"]').first().waitFor();
+  assert.equal(await page.getByText('Visible native_one', { exact: true }).count(), 1);
+  assert.equal(await page.getByText('Visible native_two', { exact: true }).count(), 1);
+  const beforePrivate = visibleEvents.length;
+  await childEvent('bridge/agentOutput', 'native_one', 'native_agents', 'item/started', {
+    turnId: 'running',
+    item: { id: 'hidden', type: 'agentMessage', phase: 'analysis', text: 'PRIVATE_REASONING' }
+  });
+  await childEvent('bridge/agentOutput', 'native_one', 'native_agents', 'item/agentMessage/delta', {
+    turnId: 'running',
+    itemId: 'hidden',
+    delta: 'PRIVATE_REASONING'
+  });
+  await childEvent('bridge/agentOutput', 'native_one', 'native_agents', 'item/agentMessage/delta', {
+    turnId: 'running',
+    itemId: 'unknown',
+    delta: 'PRIVATE_UNKNOWN'
+  });
+  await childEvent('bridge/agentOutput', 'native_one', 'native_agents', 'item/completed', {
+    turnId: 'running',
+    item: { id: 'hidden', type: 'agentMessage', text: 'PRIVATE_REASONING' }
+  });
+  await childEvent(
+    'bridge/agentOutput',
+    'native_one',
+    'native_agents',
+    'item/tool/requestUserInput',
+    { private: 'PRIVATE_CALLBACK' }
+  );
+  assert.equal(visibleEvents.length, beforePrivate);
+  await childEvent('bridge/agentOutput', 'native_one', 'native_agents', 'item/agentMessage/delta', {
+    itemId: 'shared_id',
+    delta: ' streamed'
+  });
+  await page.getByText('Visible native_one streamed', { exact: true }).waitFor();
+  assert.equal(await page.getByText('Visible native_two', { exact: true }).count(), 1);
+  await page.locator('#message').fill('Keep synthetic phone edit');
+  nativeText = 'Newer synthetic native draft';
+  await push();
+  await page.waitForTimeout(100);
+  assert.equal(await page.locator('#message').inputValue(), 'Keep synthetic phone edit');
+  await page.locator('#older').click();
+  await page.locator('[data-item="steer_prompt"]').waitFor();
+  assert.deepEqual(historyReads, ['page_one', 'page_two']);
+  assert.equal(await page.locator('[data-item="queue_prompt"]').count(), 0);
+  const top = await page.locator('[data-item="steer_prompt"]').boundingBox(),
+    panel = await page.locator('#messages').boundingBox();
+  assert.ok(Math.abs(top.y - panel.y) < 30, 'Scroll reaches the newly loaded prompt');
+  await page.locator('#older').click();
+  await page.locator('[data-item="queue_prompt"]').waitFor();
+  assert.deepEqual(historyReads, ['page_one', 'page_two']);
+  await page.locator('#older').click();
+  await page.locator('[data-item="ordinary_prompt"]').waitFor();
+  assert.equal(await page.locator('#older').isHidden(), true);
+  assert.equal(await page.locator('[data-item="latest"]').count(), 1);
+  await page.locator('#back').click();
+  await page.waitForFunction(() => !document.getElementById('app').classList.contains('chat-open'));
+  assert.equal(draft.text, 'Keep synthetic phone edit');
+  await page.locator('#threads button[data-id="a"]').click();
+  await page.waitForFunction(
+    () => document.getElementById('message').value === 'Keep synthetic phone edit'
+  );
+  await page.locator('#message').fill('with 3 agents');
+  await push();
+  assert.equal(writes.filter((row) => row.path === '/api/supervisors').length, 0);
+  await page.locator('#supervisor-panel').evaluate((node) => (node.open = true));
+  await page.getByRole('button', { name: 'Configure Bridge supervisor' }).click();
+  assert.equal(await page.locator('#supervisor-count').inputValue(), '2');
+  await page.locator('#supervisor-activation').fill('bridge-supervisor');
+  for (const n of [1, 2]) {
+    await page.locator('#supervisor-title-' + n).fill('Synthetic worker ' + n);
+    await page.locator('#supervisor-task-' + n).fill('Synthetic delegated task ' + n);
+  }
+  await page.getByRole('button', { name: 'Start Bridge supervisor', exact: true }).click();
+  await page.locator('#supervisor-dialog').waitFor({ state: 'hidden' });
+  assert.equal(writes.filter((row) => row.path === '/api/supervisors').length, 1);
+  const creation = writes.find((row) => row.path === '/api/supervisors').body;
+  assert.equal(creation.activation, 'bridge-supervisor');
+  assert.equal(creation.workers.length, 2);
+  assert.equal(creation.parentThreadId, 'a');
+  await page.getByText('Visible bridge_0', { exact: true }).waitFor();
+  await childEvent('bridge/supervisorActivity', 'bridge_0', '', 'item/agentMessage/delta', {
+    itemId: 'shared_id',
+    delta: ' collected'
+  });
+  await page.getByText('Visible bridge_0 collected', { exact: true }).waitFor();
+  await page
+    .getByRole('textbox', { name: 'Follow-up for Synthetic worker 1', exact: true })
+    .fill('Keep synthetic follow-up');
+  team.workers[0].statusKnown = false;
+  await push();
+  await page
+    .getByText('Synthetic worker 1 · Status unavailable (last known running)', { exact: true })
+    .waitFor();
+  assert.equal(
+    await page.getByRole('button', { name: 'Stop subchat', exact: true }).first().isDisabled(),
+    true
+  );
+  team.workers[0].statusObserved = true;
+  await push();
+  await page.getByText('Synthetic worker 1 · Observed working', { exact: true }).waitFor();
+  assert.equal(
+    await page.getByRole('button', { name: 'Stop subchat', exact: true }).first().isDisabled(),
+    true
+  );
+  team.workers[0].statusObserved = false;
+  team.workers[0].state = 'idle';
+  team.workers[0].statusKnown = true;
+  await push();
+  await page.getByText('Synthetic worker 1 · idle', { exact: true }).waitFor();
+  assert.equal(
+    await page
+      .getByRole('textbox', { name: 'Follow-up for Synthetic worker 1', exact: true })
+      .inputValue(),
+    'Keep synthetic follow-up'
+  );
+  assert.equal(writes.filter((row) => row.path === '/api/supervisors').length, 1);
+  head = [...head, { item: { ...collab.item, id: 'native_wait', tool: 'wait' } }];
+  await push();
+  await page.locator('.native-agent-reference').first().waitFor();
+  assert.equal(await page.locator('#message-items .child-chat').count(), 2);
+  await childEvent('bridge/agentOutput', 'native_one', 'native_wait', 'item/agentMessage/delta', {
+    itemId: 'shared_id',
+    delta: ' once'
+  });
+  await page.getByText('Visible native_one once', { exact: true }).waitFor();
+  assert.equal(await page.getByText('Visible native_two', { exact: true }).count(), 1);
+  // Check both desktop and the synthetic phone viewport without a device claim.
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.getByText('Visible native_one once', { exact: true }).waitFor();
+  assert.doesNotMatch(JSON.stringify(visibleEvents), /PRIVATE/);
+  assert.doesNotMatch(await page.locator('#chat').textContent(), /PRIVATE/);
+  assert.deepEqual(errors, []);
+  assert.equal(sockets, 1);
+  assert.equal(
+    writes.some((row) => /send|turn|resume/.test(row.path)),
+    false
+  );
+  console.log(
+    'PASS Four running indicators and stable list slots, complete steer/queue/ordinary history with automatic scroll, one-time native draft import and departure persistence.'
+  );
+  console.log(
+    'PASS Distinct native agent titles/output and explicit Bridge supervisor activation with default two real worker fixtures; both stream through one encrypted socket at phone and desktop viewports.'
+  );
+} finally {
+  await browser.close();
+}
