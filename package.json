@@ -28,7 +28,7 @@
     "build:crypto": "esbuild src/channel-crypto.mjs --bundle --platform=browser --format=esm --minify --outfile=public/channel-crypto.js",
     "check:release": "node scripts/check-release.mjs",
     "check:types": "tsc --project tsconfig.json",
-    "check:format": "prettier --check src/service.mjs src/queue-lifecycle.mjs src/request-lifecycle.mjs src/lifecycle-contracts.d.ts src/queue-controls.mjs src/journal.mjs src/receipt-store.mjs src/state-backup.mjs src/state-maintenance.mjs src/automatic-maintenance.mjs scripts/check-upstream.mjs scripts/build-release.mjs",
+    "check:format": "prettier --check src/service.mjs src/queue-lifecycle.mjs src/request-lifecycle.mjs src/lifecycle-contracts.d.ts src/queue-controls.mjs src/journal.mjs src/receipt-store.mjs src/state-backup.mjs src/state-maintenance.mjs src/automatic-maintenance.mjs scripts/check-upstream.mjs scripts/build-release.mjs src/version.mjs scripts/check-distribution.mjs",
     "check:upstream": "node scripts/check-upstream.mjs",
     "build:release": "node scripts/build-release.mjs",
     "check:distribution": "node scripts/check-distribution.mjs"

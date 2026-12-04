@@ -69,3 +69,12 @@ test('automatic maintenance wakes on startup and due durable changes, coalesces,
  assert.equal((await automaticBackups(f.runtime,f.storage.publicKey)).length,2);
  const count=f.journal.listenerCount('settled');for(const opts of [{enabled:false},{restore:true}]){const other=new AutomaticMaintenance({...maintenance,restoreBlocked:opts.restore===true},opts);other.start();assert.equal(other.pending,undefined);other.stop();}assert.equal(f.journal.listenerCount('settled'),count);
 });
+
+test('automatic backup failures wait for later activity after backoff and retain state',async t=>{
+ const f=await fixture(t);let now=Date.now(),attempts=0;
+ const automatic=new AutomaticMaintenance({runtime:f.runtime,journal:f.journal,busy:false,restoreBlocked:false,run:async()=>{attempts++;throw Error('Synthetic disk failure');}},{now:()=>now});t.after(()=>automatic.stop());
+ automatic.start();await automatic.pending;assert.equal(attempts,1);assert.match(automatic.error,/could not complete/);
+ f.journal.emit('settled',{operation:'send:fixture'});assert.equal(automatic.pending,null);assert.equal(attempts,1);
+ now+=300001;f.journal.emit('settled',{operation:'send:fixture'});await automatic.pending;assert.equal(attempts,2);
+ assert.equal(f.journal.entries.get('known_request_1234').state,'complete');
+});

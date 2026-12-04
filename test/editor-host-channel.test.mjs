@@ -27,10 +27,12 @@ test('new phone input reaches only its native owner through encrypted capability
 });
 
 test('a lost admission acknowledgement is uncertain and never replayed on the native channel',async t=>{
- const {hub,url}=await fixture(t);hub.requestTimeout=30;let calls=0;
- const native={snapshot:async()=>({queueEditingVersion:2,serverQueueVersion:1,nativeAdmissionVersion:2,revision,ids:[],count:0}),serverQueueInfo:async()=>({serverQueueVersion:1,ownsThread:true,observed:false}),observeServerQueue:async()=>{},admit:async()=>{calls++;return new Promise(()=>{});}};
+ const {hub,url}=await fixture(t);let calls=0,admitted;const entered=new Promise(resolve=>admitted=resolve);
+ const native={snapshot:async()=>({queueEditingVersion:2,serverQueueVersion:1,nativeAdmissionVersion:2,revision,ids:[],count:0}),serverQueueInfo:async()=>({serverQueueVersion:1,ownsThread:true,observed:false}),observeServerQueue:async()=>{},admit:async()=>{calls++;admitted();return new Promise(()=>{});}};
  const c=client(t,url,native),online=once(c,'online');c.start();await online;
- await assert.rejects(hub.admitQueue({threadId:'owned',id:'original_phone',text:'Uncertain input',attachments:[]}),error=>error.code==='delivery_unknown');assert.equal(calls,1);assert.equal(hub.hosts.values().next().value.pending.size,0);
+ t.mock.timers.enable({apis:['setTimeout']});
+ const rejected=assert.rejects(hub.admitQueue({threadId:'owned',id:'original_phone',text:'Uncertain input',attachments:[]}),error=>error.code==='delivery_unknown');
+ await entered;t.mock.timers.tick(hub.requestTimeout+1);await rejected;t.mock.timers.reset();assert.equal(calls,1);assert.equal(hub.hosts.values().next().value.pending.size,0);
 });
 
 test('older admission capabilities fall back before selecting or mutating the native queue',async t=>{
@@ -51,12 +53,14 @@ test('named native dispatch is capability gated, encrypted and validates its exa
 });
 
 test('legacy native helpers refuse dispatch and a lost dispatch acknowledgement is never replayed',async t=>{
- const {hub,url}=await fixture(t);hub.requestTimeout=20;let calls=0;
+ const {hub,url}=await fixture(t);let calls=0,dispatched;const entered=new Promise(resolve=>dispatched=resolve);
  const legacy=client(t,url,{snapshot:async()=>({queueEditingVersion:2,revision,ids:[],count:0})}),ready=once(legacy,'online');legacy.start();await ready;
  const params={threadId:'thread',expectedRevision:revision,id:'native_one',action:'start'};
  await assert.rejects(hub.request(queuePath,'dispatch',params),error=>error.code==='native_queue_unsupported');legacy.stop();await once(hub,'changed');
- const c=client(t,url,{snapshot:async()=>({queueEditingVersion:2,nativeDispatchVersion:1,revision,ids:['native_one'],count:1}),dispatch:async()=>{calls++;return new Promise(()=>{});}}),online=once(c,'online');c.start();await online;
- await assert.rejects(hub.request(queuePath,'dispatch',params),error=>error.code==='delivery_unknown');assert.equal(calls,1);assert.equal(hub.hosts.values().next().value.pending.size,0);
+ const c=client(t,url,{snapshot:async()=>({queueEditingVersion:2,nativeDispatchVersion:1,revision,ids:['native_one'],count:1}),dispatch:async()=>{calls++;dispatched();return new Promise(()=>{});}}),online=once(c,'online');c.start();await online;
+ t.mock.timers.enable({apis:['setTimeout']});
+ const rejected=assert.rejects(hub.request(queuePath,'dispatch',params),error=>error.code==='delivery_unknown');
+ await entered;t.mock.timers.tick(hub.requestTimeout+1);await rejected;t.mock.timers.reset();assert.equal(calls,1);assert.equal(hub.hosts.values().next().value.pending.size,0);
 });
 
 test('named server queue observation uses the encrypted channel and requires one current native owner',async t=>{
