@@ -15,10 +15,15 @@ export class AttentionIndex extends EventEmitter{
   async refresh(){
     const service=this.service();if(!service||service.disposed){this.dirty=true;throw Error('Codex is reconnecting.');}
     const ids=new Set([...service.approvals.values()].map(request=>request.params?.threadId).filter(Boolean));
-    for(const id of service.rpc.hub?.routes.keys()||[])ids.add(id);
-    for(const id of service.savedQuestions.files.keys())ids.add(id);
+    let incomplete=false;const hub=service.rpc.hub;
+    if(hub?.owners)await Promise.all([...hub.owners.values()].map(async owner=>{
+      try{const page=await hub.request(owner,'thread/loaded/list',{limit:100},10000);for(const id of page.data||[])ids.add(id);if(page.nextCursor)incomplete=true;}
+      catch{incomplete=true;}
+    }));
+    else for(const id of hub?.routes.keys()||[])ids.add(id);
+    for(const [id,file]of service.savedQuestions.files)if(file.calls?.size)ids.add(id);
     const loaded=await service.rpc.request('thread/loaded/list',{limit:100});for(const id of loaded.data||[])ids.add(id);
-    const groups=[];let incomplete=Boolean(loaded.nextCursor);
+    const groups=[];incomplete ||= Boolean(loaded.nextCursor);
     const candidates=[...ids].slice(0,100);if(ids.size>100)incomplete=true;
     for(let start=0;start<candidates.length;start+=4)await Promise.all(candidates.slice(start,start+4).map(async id=>{
       try{

@@ -43,3 +43,8 @@ test('a cold home snapshot returns immediately while saved question discovery is
   f.service.rpc.request=async(method,params)=>{if(method==='thread/loaded/list'){began();await new Promise(resolve=>release=resolve);}return base(method,params);};
   const reading=f.index.read();await entered;const snapshot=f.index.snapshot();assert.deepEqual(snapshot.data,[]);assert.equal(snapshot.loading,true);assert.equal(snapshot.incomplete,true);release();await reading;assert.equal(f.index.snapshot().loading,false);
 });
+
+test('historical owner claims do not rescan archived chats; the owner loaded list is authoritative',async t=>{
+  const f=fixture(t),owner={};f.service.rpc.hub={owners:new Map([['owner',owner]]),routes:new Map([['stale-archived',owner]]),async request(target,method){assert.equal(target,owner);assert.equal(method,'thread/loaded/list');return{data:['native']};}};
+  await f.index.read();assert.equal(f.calls.some(call=>call.params?.threadId==='stale-archived'),false);assert.equal(f.calls.some(call=>call.params?.threadId==='native'),true);
+});
