@@ -43,7 +43,7 @@ export class EditorHostHub extends EventEmitter {
           if(frame.type!=='hello'||typeof frame.hostId!=='string'||!/^[a-f0-9-]{36}$/.test(frame.hostId)||!Number.isSafeInteger(frame.pid)||frame.pid<1||typeof frame.queuePath!=='string'||!path.isAbsolute(frame.queuePath)||typeof frame.writable!=='boolean'||typeof frame.version!=='string'||frame.version.length>100)throw Error('Invalid editor hello');
           const file=normalize(frame.queuePath),allowed=new Set((this.allowedQueueFiles?.()||[]).map(normalize));if(!allowed.has(file))throw Error('Wrong native queue profile');
           this.hosts.get(frame.hostId)?.ws.terminate();
-          host={id:frame.hostId,pid:frame.pid,file,writable:frame.writable&&frame.queueEditingVersion===2,queueEditingVersion:frame.queueEditingVersion===2?2:0,serverQueueVersion:frame.serverQueueVersion===1&&frame.queueEditingVersion===2?1:0,nativeDispatchVersion:frame.nativeDispatchVersion===1&&frame.queueEditingVersion===2?1:0,nativeAdmissionVersion:frame.nativeAdmissionVersion===1&&frame.queueEditingVersion===2?1:0,version:frame.version,ws,send,pending:new Map()};this.hosts.set(host.id,host);clearTimeout(ready);
+          host={id:frame.hostId,pid:frame.pid,file,writable:frame.writable&&frame.queueEditingVersion===2,queueEditingVersion:frame.queueEditingVersion===2?2:0,serverQueueVersion:frame.serverQueueVersion===1&&frame.queueEditingVersion===2?1:0,nativeDispatchVersion:frame.nativeDispatchVersion===1&&frame.queueEditingVersion===2?1:0,nativeAdmissionVersion:frame.nativeAdmissionVersion===2&&frame.queueEditingVersion===2?2:0,version:frame.version,ws,send,pending:new Map()};this.hosts.set(host.id,host);clearTimeout(ready);
           await send({type:'helloAck',serverQueueEnabled:this.serverQueues===true});this.emit('changed',file);return;
         }
         if(frame.type==='capabilities'){if(typeof frame.writable!=='boolean')throw Error('Invalid editor capabilities');host.writable=frame.writable&&host.queueEditingVersion===2;if(!host.writable)host.serverQueueVersion=0;this.emit('changed',host.file);return;}
@@ -72,7 +72,7 @@ export class EditorHostHub extends EventEmitter {
     try{validateInput(params);if(!validId(params.threadId))throw new HttpError(400,'Invalid chat ID.');if(method==='mutate')operations.validateQueueRequest(params);else if(method==='dispatch')operations.validateDispatchRequest(params);else if(method==='admit')admission.validateAdmission(params);else if(Object.keys(params).length!==1)throw new HttpError(400,'Invalid native queue snapshot.');}catch(error){return Promise.reject(error);}
     const status=this.status(file);if(!status.writable)return Promise.reject(new HttpError(status.reason==='native_queue_unavailable'?503:409,status.reason==='native_queue_ambiguous'?'More than one editor host uses this native queue profile.':'Native queue controls are unavailable.',status.reason));
     const host=[...this.hosts.values()].find(host=>host.file===normalize(file)&&host.ws.readyState===WebSocket.OPEN),mutating=['mutate','dispatch','admit'].includes(method);
-    if(method==='admit'&&host.nativeAdmissionVersion!==1)return Promise.reject(new HttpError(409,'This companion cannot admit native queued messages.','native_queue_unsupported'));
+    if(method==='admit'&&host.nativeAdmissionVersion!==2)return Promise.reject(new HttpError(409,'This companion cannot admit native queued messages.','native_queue_unsupported'));
     if(method==='dispatch'&&host.nativeDispatchVersion!==1)return Promise.reject(new HttpError(409,'This companion cannot send native queued messages.','native_queue_unsupported'));
     const serverMethod=['serverQueueInfo','observeServerQueue'].includes(method);
     if(serverMethod&&host.serverQueueVersion!==1)return Promise.reject(new HttpError(409,'This companion cannot observe the server queue.','native_queue_unsupported'));
@@ -87,7 +87,7 @@ export class EditorHostHub extends EventEmitter {
   async admitQueue(params){
     admission.validateAdmission(params);
     if(this.closed)throw unavailable(false);
-    const files=[...new Set([...this.hosts.values()].filter(host=>host.nativeAdmissionVersion===1&&host.serverQueueVersion===1&&host.writable&&host.ws.readyState===WebSocket.OPEN).map(host=>host.file))];
+    const files=[...new Set([...this.hosts.values()].filter(host=>host.nativeAdmissionVersion===2&&host.serverQueueVersion===1&&host.writable&&host.ws.readyState===WebSocket.OPEN).map(host=>host.file))];
     if(!files.length)throw new HttpError(409,'No companion supports native queue admission.','native_queue_unsupported');
     const replies=await Promise.allSettled(files.map(async file=>({file,result:await this.request(file,'serverQueueInfo',{threadId:params.threadId})})));
     // Any unreadable competing host leaves ownership ambiguous. Do not select
