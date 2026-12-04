@@ -1,6 +1,6 @@
 # Source revision and release checklist
 
-The project currently maintains the default branch and distributes source. The root package is private; its version is not a promise of a published npm package or a stable public API. Companion packages have their own integration versions. There are no implied historical releases or support guarantees.
+The project distributes the current default branch as source. The root package is private and is not published to npm. Companion packages have separate integration versions.
 
 Use this checklist from a source Git checkout for a candidate source revision or a deliberate future tagged release. The managed installation is not a development checkout; it does not include the Git history, test tree, or full development dependencies. Record the exact commit and evidence in the pull request/release notes; avoid adding static test-count claims to the README.
 
@@ -17,7 +17,7 @@ Use this checklist from a source Git checkout for a candidate source revision or
 - [ ] Review configuration examples, native capability gates, limitations, and operations instructions against the shipped behavior.
 - [ ] For installer or companion changes, separately record whether a safe Windows installation/native compatibility check was performed. Fixture success does not establish a live installation result.
 - [ ] Update the [Unreleased change history](CHANGELOG.md#unreleased) with user-facing changes and any upgrade implications.
-- [ ] Update affected [maturity checklist](PROJECT-MATURITY.md) evidence and leave unverified items explicit.
+- [ ] Update setup, configuration, compatibility and operations docs for any changed behavior.
 
 ## Inspect the distributed tree
 
@@ -26,8 +26,6 @@ Use this checklist from a source Git checkout for a candidate source revision or
 - [ ] If producing local companion packages, verify manifest identity/version and intended installation path. These packages contain machine-specific installation configuration and are not generic public artifacts.
 - [ ] Confirm license and bundled-code notices still match included material.
 - [ ] Verify a separate clone of the candidate revision and its documented account-free checks. Inspect the remote tree, not just the working directory.
-
-The repository is already public. The initial publication procedure of staging a new repository privately applies only to a separate future publication/visibility change; ordinary maintenance does not require changing this repository's visibility.
 
 ## Repository controls
 
@@ -43,6 +41,6 @@ The repository is already public. The initial publication procedure of staging a
 - [ ] Identify the exact source commit and verified artifact origin. Add checksums or stronger provenance/signatures if distributing binaries that need them.
 - [ ] Document any breaking configuration, protocol, or native-storage assumptions and the practical upgrade path.
 - [ ] Leave an existing published version immutable; distribute corrections under a new identifier.
-- [ ] Check the actual published links/artifacts and installation instructions. Do not create a release solely to fill a maturity checkbox.
+- [ ] Check the published links, artifacts and installation instructions.
 
 Do not upload local verification artifacts containing account, device, conversation, or credential data. Public evidence can summarize sanitized results and link to synthetic tests and CI. A release must not claim certification, exhaustive upstream compatibility, tested rollback, or long-duration reliability without the corresponding evidence.

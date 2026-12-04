@@ -1,6 +1,6 @@
 # Working on Codex Local Bridge
 
-Read `README.md` for scope, `docs/ARCHITECTURE.md` for the component map, and `docs/COMPATIBILITY.md` for native contracts. `docs/PROJECT-MATURITY.md` retains the full project audit and its closeout; update affected evidence when changing behavior. The temporary execution checklist was retired after the audit. Document ongoing limits without turning them into unsupported integration guarantees.
+Read `README.md` for scope, `docs/ARCHITECTURE.md` for the component map, and `docs/COMPATIBILITY.md` for native contracts. Update the relevant user or contributor guide when behavior changes.
 
 ## Development
 
@@ -24,6 +24,6 @@ Read `README.md` for scope, `docs/ARCHITECTURE.md` for the component map, and `d
 
 ## Documentation and claims
 
-Keep configuration, architecture, examples, and compatibility notes aligned with implementation. Mark historical live reports as historical; do not turn fixture coverage into a live compatibility, security-audit, performance, or long-duration guarantee. Releases and remote settings need observed evidence. Use the existing current-main maintenance policy instead of inventing support commitments or release history.
+Keep configuration, architecture, examples, and compatibility notes aligned with implementation. Public documentation should explain current use, behavior and limits. Keep agent run reports, completion checklists and one-off test results in PRs or CI, not permanent guides. Do not turn fixture coverage into a physical-device, security-audit or future-compatibility guarantee.
 
-The sole public screenshot is synthetic and documented in `docs/PREVIEW.md`. Replacements require full visual/privacy review and an explicit digest update in the release checker; never allow arbitrary image files through the source gate.
+The public screenshot uses synthetic data; regeneration instructions are in `CONTRIBUTING.md`. Replacements require full visual/privacy review and an explicit digest update in the release checker; never allow arbitrary image files through the source gate.

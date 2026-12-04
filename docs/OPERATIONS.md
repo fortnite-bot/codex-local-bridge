@@ -1,6 +1,6 @@
 # Operations and troubleshooting
 
-Bridge is a local Windows application for one trusted user. This guide describes the existing scripts and recovery boundaries; it is not a claim that every upgrade or restoration has been exercised on every Windows/Codex combination.
+Use this guide to diagnose a local installation, update it safely, manage its data, or remove phone access.
 
 ## Identify the running installation
 
@@ -71,9 +71,7 @@ There is no automated whole-installation rollback command or validated universal
 
 The project has no general automatic deletion policy or whole-installation restore command. Some supervisor/web log files rotate, but receipts, schedules and uploads are retained rather than automatically deleting delivery knowledge or referenced photos. Choosing a shorter retention period requires operator reconciliation first.
 
-The [storage restore regression](../test/storage-restore.test.mjs) copies a settled, consistent synthetic snapshot and opens it through the real journal/scheduler. It verifies exact photo bytes, recovered completed status, unknown status for uncertain dispatch, and zero replay. Malformed receipt snapshots are rejected without modifying the file or printing its contents. This verifies application-state recovery, not restoration of native Codex/VS Code storage, Windows startup tasks or a running installation. A backup older than actual native work still needs reconciliation before automatic delivery is enabled.
-
-Take any consistency-sensitive backup during controlled downtime and protect it as sensitive data. Test restoration in isolation before trusting it. Restore/reconcile schedules and receipts together against actual native history; stale snapshots can omit knowledge of completed work. Do not start automatic delivery from an old backup without that review. The [maturity checklist](PROJECT-MATURITY.md) tracks remaining restoration and retention work.
+Take any consistency-sensitive backup during controlled downtime and protect it as sensitive data. Test restoration in isolation before trusting it. Restore/reconcile schedules and receipts together against actual native history; stale snapshots can omit knowledge of completed work. Do not start automatic delivery from an old backup without that review.
 
 ## Removing phone access or uninstalling
 

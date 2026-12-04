@@ -10,4 +10,4 @@ Note relevant native Codex/VS Code contracts, configuration changes, migration n
 
 List the checks actually run and their outcomes, including relevant regression or browser checks. Explain omitted checks. Never run live smoke tests, installers, or real prompts merely to fill this section.
 
-Confirm that the diff contains no runtime data, personal chat fixtures, credentials, or bundled upstream binaries. Update affected documentation and the maturity checklist when the change alters its evidence.
+Confirm that the diff contains no runtime data, personal chat fixtures, credentials, or bundled upstream binaries. Update the relevant setup, behavior or contributor documentation when those instructions change.

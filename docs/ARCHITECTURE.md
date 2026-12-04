@@ -54,7 +54,7 @@ The internal HTTP and WebSocket interfaces support this application and are not 
 
 The service restores acknowledged Stop/resume intent before advancing queues. An interrupted or uncertain send stays unresolved until the relevant history/receipt establishes its outcome. Scheduled messages use the journal to distinguish confirmed delivery from an ambiguous interrupted dispatch.
 
-Web recovery and native engine lifetime are deliberately separate. Restarting the web service is designed to leave a detached engine alive; it still interrupts browser channels and must not be used as evidence that every active workflow is unaffected. Existing relays retain their loaded code until their next native connection.
+Web recovery and native engine lifetime are separate. A web-service restart disconnects browsers while leaving the detached engine running. Existing relays retain their loaded code until their next native connection.
 
 ## Design decisions to preserve
 
@@ -64,5 +64,3 @@ Web recovery and native engine lifetime are deliberately separate. Restarting th
 - **Capability-based native integration:** upstream private interfaces can change; unsupported or ambiguous state disables affected controls.
 - **Explicit experimental paths:** server-queue display, queued dispatch, and new-input admission have independent opt-ins and capability checks.
 - **Versioned static assets:** content-derived build IDs keep a browser's assets consistent; chat/API responses remain uncached.
-
-These record the current design, not retrospective claims about when a decision was made. Add or update a focused decision explanation when a future change alters one of these contracts.
