@@ -15,9 +15,11 @@ rpc.respond=async(id,result)=>{
 };
 const service=new BridgeService(rpc,{workspaces:[]});
 const thread={id:'fixture',name:'Permission fixture',cwd:'fixture'};
-const detail=()=>({thread,controlled:ownerAvailable,activeTurn:{id:'fixture-turn'},goal:null,items:[],turns:[],queue:{data:[]},approvals:service.approvalViews('fixture')});
-let send,revision=0;
-const push=()=>send?.({event:{method:'bridge/threadSnapshot',streamId:'fixture',revision:++revision,params:{threadId:'fixture',detail:detail()}}});
+const threads=[thread,{id:'other',name:'Other fixture',cwd:'fixture'}];
+const detail=(id='fixture')=>({thread:threads.find(thread=>thread.id===id),controlled:ownerAvailable,activeTurn:{id:'fixture-turn'},goal:null,items:[],turns:[],queue:{data:[]},approvals:service.approvalViews(id)});
+const attention=()=>({data:threads.map(thread=>({threadId:thread.id,title:thread.name,requests:service.approvalViews(thread.id).map(request=>({id:request.id,label:request.params.questions?.[0]?.question||request.params.reason,status:request.status}))})).filter(group=>group.requests.length)});
+let send,revision=0,selected=null;
+const push=async()=>{if(!send)return;await send({event:{method:'bridge/attention',params:attention()}});if(selected)await send({event:{method:'bridge/threadSnapshot',streamId:'fixture',revision:++revision,params:{threadId:selected,detail:detail(selected)}}});};
 service.on('event',push);
 const ask=(id,method,params)=>rpc.emit('request',{id,method,params:{threadId:'fixture',turnId:'fixture-turn',itemId:id,...params}});
 const permissions={network:{enabled:true},fileSystem:{read:['/fixture/<svg onload="window.permissionXss=true">'],write:['/fixture/output'],entries:[{path:{type:'glob_pattern',pattern:'/fixture/*.txt'},access:'write'}]}};
@@ -42,11 +44,13 @@ try{
       if(!channel.ready){socket.send(Buffer.from(await channel.handshake(raw)));return;}
       const frame=await channel.open(raw);
       try{
-        if(frame.subscribe){push();return send({id:frame.id,result:{threadId:'fixture'}});}
+        if(frame.subscribe!==undefined){selected=frame.subscribe;await push();return send({id:frame.id,result:{threadId:selected}});}
         let result;
         if(frame.path.startsWith('/api/approvals/'))result=await service.answer(frame.path.split('/').at(-1),frame.body);
+        else if(frame.path==='/api/attention')result=attention();
         else if(frame.path.startsWith('/api/threads/fixture'))result=detail();
-        else result={data:frame.path.startsWith('/api/threads?')?[thread]:[]};
+        else if(frame.path.startsWith('/api/threads/other'))result=detail('other');
+        else result={data:frame.path.startsWith('/api/threads?')?threads:[]};
         await send({id:frame.id,result});
       }catch(error){await send({id:frame.id,error:{message:error.message,code:error.code}});}
     });
@@ -85,6 +89,28 @@ try{
   await question.getByRole('button',{name:'Send answers'}).click();await question.waitFor({state:'detached'});
   assert.deepEqual(JSON.parse(JSON.stringify(rpc.sent[4])),{id:'draft-question',result:{answers:{answer:{answers:['Keep this phone answer']}}}});
   assert.equal(requests.length,reads);assert.equal(sockets,1);assert.deepEqual(errors,[]);
+  ask('home-a','item/tool/requestUserInput',{questions:[{id:'home-a',question:'Home question A'}]});
+  ask('home-b','item/tool/requestUserInput',{threadId:'other',questions:[{id:'home-b',question:'Home question B'}]});
+  await page.locator('#back').click();await page.getByRole('heading',{name:'2 chats need your answer',exact:true}).waitFor();
+  if(process.argv.includes('--screenshot'))await page.screenshot({path:'runtime/home-attention-fixture.png'});
+  assert.equal(new URL(page.url()).search,'');
+  const homeA=page.locator('.attention-card').filter({hasText:'Home question A'}),homeB=page.locator('.attention-card').filter({hasText:'Home question B'});
+  await homeA.getByRole('button',{name:'Dismiss question for Permission fixture',exact:true}).click();
+  await homeB.getByRole('button',{name:'Dismiss question for Other fixture',exact:true}).click();
+  await page.getByRole('heading',{name:'Saved for later',exact:true}).waitFor();assert.equal(rpc.sent.length,5);
+  await page.locator('.attention-card').filter({hasText:'Permission fixture'}).getByRole('button',{name:'Answer',exact:true}).click();
+  const savedQuestion=page.locator('form.approval').filter({hasText:'Home question A'});await savedQuestion.waitFor();await savedQuestion.locator('textarea').fill('Keep while dismissed');
+  await savedQuestion.getByRole('button',{name:'Dismiss this request',exact:true}).click();await push();
+  assert.equal(await savedQuestion.locator('.request-body').isHidden(),true);assert.equal(await savedQuestion.locator('textarea').inputValue(),'Keep while dismissed');
+  if(process.argv.includes('--screenshot'))await page.screenshot({path:'runtime/collapsed-question-fixture.png'});
+  await savedQuestion.getByRole('button',{name:'Open dismissed request',exact:true}).click();assert.equal(await savedQuestion.locator('textarea').inputValue(),'Keep while dismissed');
+  await savedQuestion.getByRole('button',{name:'Dismiss this request',exact:true}).click();await page.locator('#back').click();
+  await page.goto(origin+'/');await page.getByRole('heading',{name:'Saved for later',exact:true}).waitFor();assert.equal(new URL(page.url()).search,'');
+  ask('new-home','item/tool/requestUserInput',{questions:[{id:'new-home',question:'Only one chat needs an answer'}]});
+  await page.waitForURL('**/?chat=fixture');await page.locator('form.approval').filter({hasText:'Only one chat needs an answer'}).waitFor();
+  await page.locator('#back').click();await push();await page.locator('#home-attention').waitFor({state:'visible'});assert.equal(new URL(page.url()).search,'');
+  assert.deepEqual(requests.slice(reads),['/api/status']);assert.deepEqual(errors,[]);
+  console.log('PASS Home lists chats needing answers; X dismisses without responding, persists after reload, keeps typed input and remains reversible in both views. One new actionable chat opens automatically; Back stays home.');
   console.log('PASS Permission grants preserve exact native access with turn scope; unknown formats can be declined; command reason and command remain visible.');
   console.log('PASS iPhone 13 Pro UI replies through one encrypted socket, zero HTTP checks, no script injection, and exact backend request IDs.');
   console.log('PASS A native owner disconnect preserves the question card and typed phone answer, disables sending while offline, and re-enables it after replay.');

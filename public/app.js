@@ -1,4 +1,5 @@
 import {imageDrafts} from './attachments.js';
+import {RequestDismissals,HomeAttention} from './attention.js';
 import {localScheduleValue,scheduleMaximum,creditsResetTime} from './schedule-time.js';
 import {sessionControls} from './session-controls.js';
 import {mobileLayout,fitPhoneViewport} from './viewport.js';
@@ -29,9 +30,16 @@ let schedulesAgain = false;
 let scheduleJobs = [], allScheduleJobs = [];
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
 const id = () => crypto.randomUUID ? crypto.randomUUID() : 'web_' + Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+let dismissals=new RequestDismissals();
+const homeAttention=new HomeAttention($('home-attention'),{dismissals,open:openThread,changed:()=>{homeAttention.render(!state.threadId);renderApprovals();renderHeader();}});
 const pendingRequests = new PendingRequestsView($('approvals'), {
-  send:(request, body) => api(`/api/approvals/${request}`, body), refresh:() => refreshDetail(), notice, requestId:id
+  send:(request, body) => api(`/api/approvals/${request}`, body), refresh:() => refreshDetail(), notice, requestId:id,dismissals,changed:()=>{homeAttention.render(!state.threadId);renderHeader();}
 });
+async function refreshAttention(){
+  try{const value=await api('/api/attention');$('attention-unavailable').hidden=Boolean(state.threadId)||!value.incomplete;homeAttention.receive(value,{home:!state.threadId});}
+  catch{$('attention-unavailable').hidden=Boolean(state.threadId);}
+}
+window.addEventListener('storage',event=>{if(event.key!=='bridge-dismissed-requests')return;dismissals=new RequestDismissals();homeAttention.dismissals=pendingRequests.dismissals=dismissals;homeAttention.render(!state.threadId);renderApprovals();renderHeader();});
 const queuedMessages = new QueuedMessagesView({
   onAction:queueAction,
   panel:$('queued-panel'), list:$('queued-messages'), count:$('queued-count'), help:$('queued-help'), more:$('more-queued'),
@@ -226,8 +234,9 @@ function renderHeader() {
   $('workspace-label').textContent = d.thread.cwd;
   const active = Boolean(d.activeTurn), goalActive = d.goal?.status === 'active';
   const observedActive = !d.controlled && Boolean(d.observed?.activeTurn);
-  const questions = (d.approvals || []).filter(a => a.method === 'item/tool/requestUserInput' && !pendingRequests.resolved.has(a.id));
-  $('run-state').textContent = questions.length ? questions.every(q=>q.status==='queued') ? 'Answer queued' : 'Answer needed' : goalActive && d.controlled ? 'Goal running' : active ? 'Running' : observedActive ? (d.observed.activity || 'Working') : d.controlled ? 'Ready' : 'Queue available';
+  const questions = (d.approvals || []).filter(a => a.method === 'item/tool/requestUserInput' && !pendingRequests.resolved.has(a.id)&&!pendingRequests.isDismissed(a));
+  const approvals=(d.approvals||[]).some(a=>a.method!=='item/tool/requestUserInput'&&!pendingRequests.resolved.has(a.id)&&!pendingRequests.isDismissed(a));
+  $('run-state').textContent = questions.length ? questions.every(q=>q.status==='queued') ? 'Answer queued' : 'Answer needed' : approvals?'Approval needed':goalActive && d.controlled ? 'Goal running' : active ? 'Running' : observedActive ? (d.observed.activity || 'Working') : d.controlled ? 'Ready' : 'Queue available';
   $('run-state').classList.toggle('running', active || observedActive);
   $('stream-state').textContent = streamConnected ? d.controlled ? 'Live' : 'Live · saved progress' : 'Reconnecting…';
   $('stream-state').classList.toggle('connected', streamConnected);
@@ -332,6 +341,7 @@ async function openThread(threadId) {
   attachments.clear(attachments.ids());
   closeComposerOptions();
   state.threadId = threadId; state.detail = null; state.historyCursor = null; items.clear(); live.reset(); renderedItems.clear(); dirtyItems.clear(); pendingRequests.clear(); queuedMessages.clear();
+  homeAttention.render(false);$('attention-unavailable').hidden=true;
   pushedQueue = null;
   viewGeneration++; historyPaged = false; loadingHistory = false;
   $('older').hidden = true; $('older').disabled = false; $('older').textContent = 'Load earlier messages';
@@ -344,7 +354,11 @@ async function openThread(threadId) {
   for (const row of $('threads').children) row.classList.toggle('selected',row.dataset.id === threadId);
   if (socket?.ready || fallback) refreshSchedules().catch(() => {});
 }
-$('back').onclick = () => { $('app').classList.remove('chat-open'); refreshThreads().catch(() => {}); };
+$('back').onclick = () => {
+  homeAttention.stayHome();state.threadId=null;state.detail=null;viewGeneration++;pendingRequests.clear();
+  $('app').classList.remove('chat-open');$('chat').hidden=true;$('empty').hidden=false;history.replaceState(null,'','/');
+  homeAttention.render(true);if(socket?.ready)subscribe();else if(fallback)startFallback();refreshThreads().catch(()=>{});
+};
 $('older').onclick = () => loadHistory().catch(e => notice(e.message, true));
 $('more-chats').onclick = () => refreshThreads(true).catch(e => notice(e.message, true));
 $('search').oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => refreshThreads().catch(e => notice(e.message, true)), 350); };
@@ -567,10 +581,12 @@ function listChanged() {
 }
 function receiveEvent(m) {
   const p = m.params || {};
+  if(m.method==='bridge/attention'){ $('attention-unavailable').hidden=Boolean(state.threadId)||!p.incomplete;homeAttention.receive(p,{home:!state.threadId});return;}
+  if(m.method==='bridge/attentionUnavailable'){if(!state.threadId)$('attention-unavailable').hidden=false;return;}
   if (m.method === 'bridge/threadsChanged') { listChanged(); return; }
   if (m.method === 'bridge/schedulesChanged') { refreshSchedules().catch(() => {}); return; }
   if (m.method === 'bridge/connected') {
-    refreshStatus().then(() => Promise.all([refreshVisibleThreads(),refreshSchedules()])).catch(() => {}); return;
+    refreshStatus().then(() => Promise.all([refreshVisibleThreads(),refreshSchedules(),refreshAttention()])).catch(() => {}); return;
   }
   if (m.method === 'bridge/disconnected' || m.method === 'bridge/streamError') {
     streamConnected = false; renderHeader(); return;
@@ -611,7 +627,7 @@ function startFallback() {
   fallback?.close();
   const source = fallback = new EventSource('/api/events'+(state.threadId ? '?threadId='+encodeURIComponent(state.threadId) : ''));
   source.onmessage = ({data}) => { if (source === fallback) receiveEvent(JSON.parse(data)); };
-  source.onopen = () => { if (source === fallback) { streamConnected = true; renderHeader(); refreshVisibleThreads().catch(() => {}); refreshSchedules().catch(() => {}); } };
+  source.onopen = () => { if (source === fallback) { streamConnected = true; renderHeader(); refreshVisibleThreads().catch(() => {}); refreshSchedules().catch(() => {});refreshAttention(); } };
   source.onerror = () => { if (source === fallback) { closeTransport(); connectionLost(); } };
 }
 function connectEvents() {
@@ -621,7 +637,7 @@ function connectEvents() {
   let opened = false;
   const transport = socket = new LiveSocket(receiveEvent,() => {
     opened = true; streamConnected = true; renderHeader(); subscribe();
-    refreshVisibleThreads().catch(() => {}); refreshSchedules().catch(() => {});
+    refreshVisibleThreads().catch(() => {}); refreshSchedules().catch(() => {});refreshAttention();
   },() => {
     if (socket !== transport) return;
     socket = null;

@@ -8,6 +8,10 @@ The project is experimental. Codex's app-server protocol, the editor's launcher 
 
 ## Using the phone alongside VS Code
 
+When no chat is selected, the home screen shows pending questions and approvals from connected/loaded chats and previously observed saved questions. If exactly one chat has a new, undismissed request, it opens automatically. An incomplete check is shown rather than treated as an empty result. Returning to the chat list does not repeatedly reopen the same question.
+
+Use × to collapse a request without answering or declining it. The small saved-for-later entry remains available on the home screen and in the chat. Reopen it with **Answer** or **Open question**. This preference is stored in that browser, with request identities only; another device can have a different dismissal state. Typed answers remain in the current card while it is collapsed or receives live updates; they are not saved to browser storage. Clearing browser data also clears dismissal preferences.
+
 VS Code remains the primary editor. Opening a conversation on the phone reads its available state without acquiring an unloaded chat's writer lock.
 
 When the native connection is available, the phone receives live events and can use the controls supported by that owner. When it is unavailable, saved progress can still be readable, but live controls may be disabled. Explicit phone input can use the separate fallback backend; viewing alone does not start it.
