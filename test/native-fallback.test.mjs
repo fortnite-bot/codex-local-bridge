@@ -71,3 +71,11 @@ test('fallback preserves FIFO when an earlier external message is ahead of the f
   service.advanceQueue('thread');await service.queueOperations.get('thread');
   assert.equal(rpc.calls.find(c=>c.method==='thread/queue/start').params.queuedSubmissionId,'earlier-message');
 });
+
+test('paused native failures create no delivery attempt and can be reconsidered after an explicit resume',async()=>{
+ const entries=new Map();let sends=0;const service={queueRecovery:null,pausedQueues:new Set(['thread']),nativeFallbackIds:new Set(),nativeFallbackThreads:new Set(),advanceQueue(){},async fallbackNative(){sends++;return{threadId:'thread',queuedId:'queued',status:'queued'};}},journal={entries,async run(id,_operation,_input,action){const result=await action();entries.set(id,{state:'complete',result});return result;}},fallback=new NativeQueueFallback({editorQueue:{failed:async()=>[{id:'native',text:'Keep me',pausedReason:'failed'}]},journal,service:()=>service});await fallback.changed('thread');assert.equal(sends,0);assert.equal(entries.size,0);service.pausedQueues.delete('thread');await fallback.changed('thread');assert.equal(sends,1);assert.equal(entries.size,1);
+});
+
+test('native failure recovery waits for the restored pause state before adding any message',async()=>{
+ let release;const recovering=new Promise(resolve=>release=resolve),entries=new Map();let sends=0;const service={queueRecovery:recovering,pausedQueues:new Set(),nativeFallbackIds:new Set(),nativeFallbackThreads:new Set(),advanceQueue(){},async fallbackNative(){sends++;return{status:'queued'};}},fallback=new NativeQueueFallback({editorQueue:{failed:async()=>[{id:'native',text:'Keep me',pausedReason:'failed'}]},journal:{entries,async run(){throw Error('Must not create a receipt');}},service:()=>service});const work=fallback.changed('thread');await new Promise(setImmediate);assert.equal(sends,0);service.pausedQueues.add('thread');release();await work;assert.equal(sends,0);assert.equal(entries.size,0);
+});

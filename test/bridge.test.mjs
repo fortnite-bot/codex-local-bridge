@@ -195,3 +195,7 @@ test('goal mutations respect native ownership before changing stored goal state'
   await assert.rejects(service.goal('thread1',{action:'edit',objective:'A new objective'}),error=>error.code==='other_owner');
   assert.deepEqual(rpc.calls.map(call=>call.method),['thread/resume']);
 });
+
+test('receipt recovery retains request order when a slow Queue completes after a later Stop',async t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'codex-bridge-receipt-order-'));t.after(()=>removeTestDirectory(dir));const file=path.join(dir,'receipts.jsonl'),journal=new Journal(file);let release,began;const waiting=new Promise(resolve=>began=resolve),queue=journal.run('queue_request_123456','send:thread',{mode:'queue'},async()=>{began();await new Promise(resolve=>release=resolve);return{threadId:'thread',queuedId:'queued',status:'queued'};});await waiting;await new Promise(resolve=>setTimeout(resolve,2));await journal.run('stop_request_1234567','stop:thread',{},async()=>({threadId:'thread',turnId:'last',status:'stop_requested'}));release();await queue;const rows=new Journal(file).entries,queued=rows.get('queue_request_123456'),stopped=rows.get('stop_request_1234567');assert.ok(queued.requestedAt<stopped.requestedAt);assert.ok(queued.at>=stopped.at);assert.equal(fs.readFileSync(file,'utf8').includes('mode'),false);
+});
