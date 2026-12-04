@@ -30,6 +30,8 @@ A running native relay keeps its loaded code until its next normal connection. I
 | Stop | Interrupts the response, pauses a running goal, and pauses automatic queue advancement. |
 | Edit, delete, or move | Requires a compatible native companion for native entries. Stale queue revisions are rejected. |
 
+All waiting messages use the same Waiting status and the same Send now/Steer, Edit, Delete and position controls, regardless of where they were added. Controls remain visible but disabled while their required connection is unavailable. Caption edits retain existing photos.
+
 The backend queue and VS Code's composer queue are distinct sources. Priority follows the native coordinator's source groups; arbitrary movement between legacy groups is not supported. Compatible phone input can join the native queue when the experimental admission option is enabled.
 
 ### Experimental native options

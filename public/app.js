@@ -52,17 +52,17 @@ async function queueAction(action,item,detail,editedText) {
   const thread=detail.thread.id, key=thread+'/'+item.id;
   if (pendingQueueActions.has(key)) return;
   if (action==='edit' && editedText===undefined) {
-    queueEdit={item,detail}; $('queue-edit-text').value=item.input[0].text;
+    queueEdit={item,detail}; $('queue-edit-text').value=item.controls.editText;
     $('queue-edit-error').textContent=''; $('queue-edit').showModal(); return;
   }
   const requestId=id();
   pendingQueueActions.set(key,requestId);
   try {
     await api('/api/threads/'+thread+'/queue',{requestId,queuedId:item.id,action,
-      ...(item.source==='editor'?{nativeRevision:item.nativeRevision}:{}),
+      queueRevision:item.controls.revision,
       ...(action==='steer'?{expectedTurnId:detail.activeTurn.id}:{}),
       ...(action==='reorder'?editedText:{}),
-      ...(action==='edit'?{text:editedText,expectedText:item.input[0].text}:{})});
+      ...(action==='edit'?{text:editedText,expectedText:item.controls.editText}:{})});
     if (thread===state.threadId) queuedMessages.accepted.delete(item.id);
     if (action==='edit') $('queue-edit').close();
     notice(({reorder:'Queue order updated in Codex.',edit:'Queued message updated.',delete:'Queued message deleted.',steer:'Steer delivered.',start:'Response started.'})[action]);

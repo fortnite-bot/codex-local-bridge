@@ -10,6 +10,7 @@ export {checkId,checkText} from './validation.mjs';
 import {messageInput} from './uploads.mjs';
 import {ItemHistory} from './item-history.mjs';
 import {mergeHistory} from './merge-history.mjs';
+import {queueControls,inputRevision,editableQueueText} from './queue-controls.mjs';
 
 const textInput = text => [{ type: 'text', text, text_elements: [] }];
 export function limitOutput(value) {
@@ -318,13 +319,14 @@ export class BridgeService extends EventEmitter {
     if(!cursor&&!result.data.length&&!result.nextCursor)this.nativeFallbackThreads.delete(id);
     const native=!cursor && this.editorQueue?await this.editorQueue.read(id):[];
     const scope=this.config.nativeQueueControls!==false&&native.length&&this.editorHosts?await this.editorQueue.scope(id):null;
-    const nativeControls=this.config.nativeQueueControls!==false&&!!scope&&this.editorHosts.status(scope.file).writable&&!(await this.editorQueue.failed(id)).length&&!this.nativeFallbackThreads.has(id);
+    const nativeControls=this.config.nativeQueueControls!==false&&!!scope&&this.editorHosts.status(scope.file).writable&&!(await this.editorQueue.failed(id)).length&&!scope.ids.some(value=>this.nativeFallbackIds.has(value));
     const nativeView=this.config.nativeServerQueue===true?this.editorHosts?.serverQueueStatus?.(id):null,local=native.filter(q=>!this.nativeFallbackIds.has(q.clientUserMessageId)),external=result.data||[];
     // The verified native coordinator displays server entries before its local
     // composer entries. Keep that same group order once attachment is observed.
     const rows=nativeView?.observed?[...external,...local]:[...local,...external];
     const nativeDispatch=this.config.nativeQueuedDispatch===true&&nativeControls&&this.editorHosts.status(scope.file).nativeDispatchVersion===1;
-    return { data:rows.map(q=>({ id:q.id,input:this.publicItem(id,{id:q.id,type:'userMessage',content:q.input}).content,clientUserMessageId:q.clientUserMessageId,...(q.source?{source:q.source}:{}),...(q.source==='editor'?{nativeControls,nativeDispatch,...(scope?{nativeRevision:scope.revision}:{})}:{}) })), nextCursor:result.nextCursor || null,...(nativeView?{nativeView}:{}),...(this.editorQueue?.errors.size?{error:'The native VS Code queue could not be refreshed. Its messages remain in VS Code.'}:{}) };
+    const controlledRows=queueControls(rows,{nativeControls,nativeDispatch,nativeRevision:scope?.revision});
+    return { data:controlledRows.map(q=>({ id:q.id,clientUserMessageId:q.clientUserMessageId,controls:q.controls,...(q.source?{source:q.source}:{}),input:this.publicItem(id,{id:q.id,type:'userMessage',content:q.input}).content,...(q.source==='editor'?{nativeControls,nativeDispatch,...(scope?{nativeRevision:scope.revision}:{})}:{}) })), nextCursor:result.nextCursor || null,...(nativeView?{nativeView}:{}),...(this.editorQueue?.errors.size?{error:'The queue could not be refreshed. Your messages are kept.'}:{}) };
   }
 
   async create({ workspace, title, text, model }) {
@@ -495,6 +497,7 @@ export class BridgeService extends EventEmitter {
 
   async changeQueued(id,body) {
     checkId(id);
+    if(body.queueRevision!==undefined)body={...body,nativeRevision:body.queueRevision};
     if(typeof body.queuedId==='string'&&body.queuedId.startsWith('editor-'))return this.changeNativeQueued(id,body);
     if(body.action==='reorder')return this.withQueue(id,async()=>{
       if(!Number.isSafeInteger(body.position) || body.position<1)throw new HttpError(400,'Enter a positive queue position.');
@@ -519,10 +522,11 @@ export class BridgeService extends EventEmitter {
       } else if (body.action==='edit') {
         checkText(body.text);
         const {input}=await this.findQueued(id,queuedSubmissionId);
-        if (input.length!==1 || input[0].type!=='text' || input[0].text_elements?.length || input[0].text!==body.expectedText) {
+        const text=editableQueueText(input);
+        if (text===null || text!==body.expectedText || (body.queueRevision!==undefined && inputRevision(input)!==body.queueRevision)) {
           throw new HttpError(409,'The queued message changed. Reopen it before editing.');
         }
-        await this.rpc.request('thread/queue/update',{...params,input:textInput(body.text)});
+        await this.rpc.request('thread/queue/update',{...params,input:input.map(part=>part.type==='text'?{...part,text:body.text}:part)});
       } else if (body.action==='start') {
         await this.attach(id);
         await this.rpc.request('thread/queue/start',params);
@@ -553,7 +557,7 @@ export class BridgeService extends EventEmitter {
       const scope=await this.editorQueue?.scope(id);
       if(!scope||!this.editorHosts?.status(scope.file).writable)throw new HttpError(409,'Native queue controls are unavailable.','native_queue_unavailable');
       if(scope.revision!==body.nativeRevision||!scope.ids.includes(rawId))throw new HttpError(409,'The queue changed in VS Code. Refresh before editing.','native_queue_conflict');
-      if(this.nativeFallbackThreads.has(id)||scope.ids.some(value=>this.nativeFallbackIds.has(value))||(await this.editorQueue.failed(id)).length)throw new HttpError(409,'A native failure is being reconciled. Refresh before editing.','native_queue_busy');
+      if(scope.ids.some(value=>this.nativeFallbackIds.has(value))||(await this.editorQueue.failed(id)).length)throw new HttpError(409,'A native failure is being reconciled. Refresh before editing.','native_queue_busy');
       // Passive lookup verifies this local backend knows the thread. Never
       // resume it or request the primary editor's writer to change its queue.
       const {thread}=await this.rpc.request('thread/read',{threadId:id,includeTurns:false});
