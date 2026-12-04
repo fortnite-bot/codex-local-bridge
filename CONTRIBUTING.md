@@ -1,10 +1,10 @@
 # Contributing
 
-Use the repository's `.editorconfig` for new edits and preserve existing local style. It matches Git's LF defaults and CRLF Windows scripts; this is not a request to reformat unrelated files. Review shared validation/queue rules before adding a second implementation. The maintained maturity register records audit results and support limits; the temporary execution checklist has been retired.
+Use the repository's `.editorconfig` for new edits and preserve existing local style. It matches Git's LF defaults and CRLF Windows scripts; this is not a request to reformat unrelated files. Review shared validation/queue rules before adding a second implementation.
 
 The repository owner maintains the current default branch. Use issues for reproducible bugs and focused proposals, and pull requests for reviewable changes. There is no guaranteed response time or separately supported release line. Report security issues through [SECURITY.md](SECURITY.md).
 
-Start with the [architecture map](docs/ARCHITECTURE.md), [configuration reference](docs/CONFIGURATION.md), and [compatibility boundaries](docs/COMPATIBILITY.md). The [maturity checklist](docs/PROJECT-MATURITY.md) records evidence and outstanding work; use its stable item IDs when a change resolves a finding.
+Start with the [architecture map](docs/ARCHITECTURE.md), [configuration reference](docs/CONFIGURATION.md), and [compatibility boundaries](docs/COMPATIBILITY.md).
 
 ## Account-free development setup
 
@@ -54,6 +54,19 @@ npm run check:package
 
 It builds both real VSIX packages in an isolated temporary source copy, checks their contents and metadata, and does not install extensions or access an account. Python is not required for `npm run check`, which remains the Node-only source verification command. A package check does not establish that the companions activate correctly in a real VS Code installation.
 
+## Updating the preview
+
+Generate a screenshot of the real UI with synthetic data:
+
+```sh
+npx playwright install webkit
+node scripts/queue-browser-check.mjs --webkit --screenshot
+```
+
+The check saves `runtime/queue-fixture.png` at a 1040 × 740 CSS-pixel viewport, then runs the phone-sized queue checks. It intercepts network traffic and does not access your Codex account or native storage. Linux may need `npx playwright install --with-deps webkit`.
+
+Inspect the entire screenshot for private content before copying it to `docs/images/queue-fixture.png`. Update the image's exact digest in `scripts/check-release.mjs`; the release gate rejects other images and unreviewed changes. Browser/font changes can alter pixels. Use only synthetic content, never a personal conversation. The generated preview is covered by the project's MIT license.
+
 ## Generated browser bundles
 
 Edit the source in `src/wire.mjs` and `src/channel-crypto.mjs`, then regenerate the checked-in browser bundles:
@@ -70,15 +83,15 @@ Include expected generated changes in the same contribution. From the committed 
 
 Keep changes focused. Explain the problem, resulting behavior, relevant tradeoffs, and what was checked. Identify tests that were not run and meaningful remaining uncertainty. Preserve the existing style in touched code; a large unrelated formatting rewrite makes behavior changes harder to review.
 
-A native integration change should state its capability and upstream assumptions. Record exact versions and a synthetic scenario for any live compatibility claim. Historical reports in [Compatibility](docs/COMPATIBILITY.md) are not evidence that a new upstream version or modified implementation was exercised.
+A native integration change should state its capability and upstream assumptions. Record exact versions and a synthetic scenario for any live compatibility claim. Test the relevant native workflow after upstream integration changes; account-free fixtures alone do not establish native-version compatibility.
 
 Use synthetic chat IDs, reserved example domains, and temporary directories. Do not commit runtime files, account exports, local configuration, logs, personal device names, pairing links, or conversation screenshots. Public bug reports should contain the smallest sanitized reproduction and an account-free test when possible. Scan source and history with redacted Gitleaks output as described in the [release checklist](docs/RELEASE.md).
 
 AI-assisted work follows the same requirements: verify APIs and dependencies, read the resulting changes, test intended behavior, and provide evidence for completion claims. Use [AGENTS.md](AGENTS.md) as the repository entry point for agents; avoid pasting private chat logs or unverified generated reports into documentation.
 
-## Live operations are a separate task
+## Live integration checks
 
-`npm run smoke` is an optional live integration check. It starts real Codex work and may consume usage. Run it only when the task calls for live integration and the selected local installation can safely be used. It is excluded from normal checks and CI.
+`npm run smoke` is an optional live integration check. It starts real Codex work and may consume usage. Run it deliberately against an installation that can safely perform test work. It is excluded from normal checks and CI.
 
 Do not reload editors, stop backends, change permissions, or submit prompts as a side effect of inspecting the repository. Native VS Code remains the primary interface. Capability detection should report unsupported features without changing native files or treating unknown delivery as safe to repeat.
 

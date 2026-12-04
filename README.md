@@ -10,7 +10,7 @@ Runs on **Windows 10/11**. Open it in your phone's browser through a private Tai
 
 ![Codex Local Bridge showing a queued message](docs/images/queue-fixture.png)
 
-*Actual interface with synthetic example content. [About this preview](docs/PREVIEW.md).*
+*Actual interface with synthetic example content. [Recreate the preview](CONTRIBUTING.md#updating-the-preview).*
 
 ## What you can do
 
@@ -50,6 +50,6 @@ Your paired phone can instruct Codex and answer its approvals. Keep your pairing
 - [Setup](docs/GETTING-STARTED.md) · [Troubleshooting and upgrades](docs/OPERATIONS.md) · [Report a bug](https://github.com/fortnite-bot/codex-local-bridge/issues)
 - [Configuration](docs/CONFIGURATION.md) · [Compatibility](docs/COMPATIBILITY.md) · [Change history](docs/CHANGELOG.md)
 - [Contributing and tests](CONTRIBUTING.md) · [Architecture](docs/ARCHITECTURE.md) · [Security](SECURITY.md)
-- [Project checklist](docs/PROJECT-MATURITY.md) · [Release process](docs/RELEASE.md)
+- [Release process](docs/RELEASE.md)
 
 Independent project, unaffiliated with OpenAI, Microsoft, or Tailscale. [MIT licensed](LICENSE); [third-party notices](docs/THIRD-PARTY-NOTICES.md).

@@ -6,7 +6,7 @@ The application reads `runtime/config.json` relative to the project or managed i
 
 Inspect the options with `node scripts/setup.mjs --help` (or `-h`) from the source checkout. Help is available on all development platforms and does not create configuration, change permissions, or start a backend.
 
-Run the [README quickstart](../README.md#quickstart) first. Setup requires a real Codex executable and an existing workspace. The following illustrates the generated structure; it is not a ready-to-run account configuration:
+Follow [Getting started](GETTING-STARTED.md) first. Setup requires a real Codex executable and an existing workspace. The following illustrates the generated structure; it is not a ready-to-run account configuration:
 
 ```json
 {
@@ -54,7 +54,7 @@ Use JSON Booleans (`true`/`false`), not quoted strings. Enabling an option is in
 | `nativeQueuedDispatch` | Disabled | Experimental Send now/Steer for stored native composer entries. The original editor prepares the stored message; unknown delivery is never retried automatically. |
 | `nativeQueueAdmission` | Disabled | Experimental admission of new phone Queue input through the native coordinator. Requires readiness-checked admission capability; a known refusal can fall back, an unknown acknowledgement cannot. |
 
-The detailed guarantees, companion reports, and unverified rich-context combinations are in [Compatibility](COMPATIBILITY.md). Do not enable all options merely to make every button appear.
+See [Compatibility](COMPATIBILITY.md) for native queue behavior and unsupported rich-context combinations. Do not enable all options merely to make every button appear.
 
 ## Applying a change
 
@@ -62,7 +62,7 @@ Edit the configuration for the installation that actually runs. A source checkou
 
 The running web service refreshes `publicOrigin` and `allowedHosts` when the configuration file changes. Other application options are loaded at startup; schedule a safe web-service restart after reviewing active work. Changes to ports also require coordinating the launcher, private Serve route, and supervisor. Running native relays keep their loaded code until their next native connection.
 
-Keep the original private configuration available for recovery, validate JSON before replacement, and never publish a backup. A malformed configuration now produces an actionable configuration error without printing its JSON contents. See [Operations](OPERATIONS.md) for controlled update and diagnosis steps.
+Keep the original private configuration available for recovery, validate JSON before replacement, and never publish a backup. A malformed configuration produces an actionable configuration error without printing its JSON contents. See [Operations](OPERATIONS.md) for controlled update and diagnosis steps.
 
 ## Credentials and environment
 
