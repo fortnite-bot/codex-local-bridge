@@ -23,6 +23,12 @@ test('native adapter reads original server identities and image paths without lo
  f.owned=false;assert.equal(f.queue.isEnabled('thread'),false);await assert.rejects(f.queue.observe('thread'),error=>error.code==='native_queue_unavailable');
 });
 
+test('ordinary image detail null from the actual backend does not hide a mixed photo queue',async t=>{
+ const f=fixture(t),url='data:image/png;base64,fixture';f.rows=[{id:'photo',clientUserMessageId:'original_photo',input:[{type:'text',text:'Photo',text_elements:[]},{type:'image',url,detail:null},{type:'localImage',path:'/private/upload/one',detail:null}],responsesapiClientMetadata:null},f.rows[1]];
+ assert.equal(await f.queue.observe('thread'),true);assert.deepEqual(f.queue.read('thread').map(row=>row.id),['photo','server_two']);assert.equal(f.queue.read('thread')[0].context.imageAttachments[0].src,url);assert.equal(f.queue.read('thread')[0].context.imageAttachments[1].localPath,'/private/upload/one');
+ f.rows=[{...f.rows[0],input:[{type:'image',url,detail:'high'}]}];await f.queue.load('thread');assert.equal(f.queue.isEnabled('thread'),false,'Never discard a non-default image detail setting');
+});
+
 test('server notifications arriving during a load are drained without intervals; disposal rejects late results',async t=>{
  const f=fixture(t);await f.queue.observe('thread');let release,started;const began=new Promise(resolve=>started=resolve);let once=true;
  f.beforeReply=async method=>{if(method==='thread/queue/list'&&once){once=false;started();await new Promise(resolve=>release=resolve);}};

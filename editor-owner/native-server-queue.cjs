@@ -43,8 +43,8 @@ class NativeServerQueue {
     for(let i=0;i<row.input.length;i++){
       const input=row.input[i];
       if(input?.type==='text'&&typeof input.text==='string'&&(!input.text_elements||Array.isArray(input.text_elements)&&input.text_elements.length===0)&&Object.keys(input).every(key=>['type','text','text_elements'].includes(key)))text+=input.text;
-      else if(input?.type==='image'&&typeof input.url==='string'&&Object.keys(input).every(key=>['type','url'].includes(key)))images.push({id:row.id+':'+i,src:input.url});
-      else if(input?.type==='localImage'&&typeof input.path==='string'&&Object.keys(input).every(key=>['type','path'].includes(key)))images.push({id:row.id+':'+i,src:input.path,localPath:input.path});
+      else if(input?.type==='image'&&typeof input.url==='string'&&input.detail==null&&Object.keys(input).every(key=>['type','url','detail'].includes(key)))images.push({id:row.id+':'+i,src:input.url});
+      else if(input?.type==='localImage'&&typeof input.path==='string'&&input.detail==null&&Object.keys(input).every(key=>['type','path','detail'].includes(key)))images.push({id:row.id+':'+i,src:input.path,localPath:input.path});
       else return null;
     }
     if(!text.trim()&&!images.length)return null;
