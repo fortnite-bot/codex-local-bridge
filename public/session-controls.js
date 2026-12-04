@@ -1,6 +1,6 @@
 const byId=id=>document.getElementById(id);
 export function sessionControls({api,getDetail,refresh,notice,requestId,archived}) {
-  let editingThread=null;
+  let editingThread=null,archiving=false;
   async function goalAction(action,fields={}) {
     const threadId=action==='edit'?editingThread:getDetail()?.thread.id;
     if(!threadId)return;
@@ -33,10 +33,10 @@ export function sessionControls({api,getDetail,refresh,notice,requestId,archived
   byId('archive-chat').onclick=async()=>{
     closeChatMenu();
     const threadId=getDetail()?.thread.id;if(!threadId)return;
-    byId('archive-chat').disabled=true;
+    archiving=true;byId('archive-chat').disabled=true;
     try{await api('/api/threads/'+threadId+'/archive',{requestId:requestId()});await archived(threadId);}
     catch(error){notice(error.message,true);}
-    finally{byId('archive-chat').disabled=false;}
+    finally{archiving=false;byId('archive-chat').disabled=!getDetail()?.thread.id;}
   };
   byId('plan-mode').onclick=async()=>{
     const detail=getDetail();if(!detail?.controlled)return;
@@ -46,6 +46,7 @@ export function sessionControls({api,getDetail,refresh,notice,requestId,archived
     finally{byId('plan-mode').disabled=false;}
   };
   return detail=>{
+    byId('archive-chat').disabled=archiving||!detail?.thread.id;
     const goal=detail?.goal;
     byId('goal-panel').hidden=!goal;
     if(goal){
