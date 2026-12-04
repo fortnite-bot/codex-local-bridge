@@ -397,7 +397,7 @@ export async function doctorSnapshot(){
     watchers:{state:watcher?.state==='ready'?'ready':'stale',code:watcher?.state==='ready'?'watcher_ready':'watcher_stale'},
     phone:{state:phoneAccess?.available()?'pending':'disabled',code:phoneAccess?.available()?'phone_pending':'phone_disabled'}
   };
-  const oneVersion=rows=>{const values=[...new Set([...rows].map(row=>row.version).filter(Boolean))];return values.length===1?values[0]:null;};
+  const oneVersion=rows=>{const values=[...new Set([...rows].map(row=>row.companionVersion).filter(Boolean))];return values.length===1?values[0]:null;};
   return healthDisplay({components,storage,versions:{installed,running:version,node:process.version,ownerRunning:oneVersion(ownerHub.owners.values()),controlsRunning:oneVersion(editorHosts.hosts.values())}});
 }
 export const server = createBridgeServer({config,accessToken,boundary,installationRoot:ROOT,restoreBlocked,refreshPublicConfig,requireBackend,readImage:(...args)=>service.image(...args),dispatch,clients,threadStreams,streamId,nextRevision,

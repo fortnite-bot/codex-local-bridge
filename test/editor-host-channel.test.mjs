@@ -251,3 +251,8 @@ test('older companions refuse protected image admission before receiving a mutat
  await assert.rejects(hub.admitQueue({threadId:'owned',id:'image_input',text:'Photo',attachments:['11111111-2222-4333-8444-555555555555']}),error=>error.code==='native_queue_unsupported');assert.equal(admissions,0);
  await hub.admitQueue({threadId:'owned',id:'text_input',text:'Text',attachments:[]});assert.equal(admissions,1);
 });
+
+
+test('health distinguishes the loaded companion version from the official Codex version',async t=>{
+const {hub,url}=await fixture(t),c=client(t,url,{snapshot:async()=>({queueEditingVersion:2,revision,ids:[],count:0})},{getConnection:async()=>({url,token,queuePath,version:'26.1123.101703',companionVersion:'1.4.0'})}),online=once(c,'online');c.start();await online;const host=[...hub.hosts.values()][0];assert.equal(host.version,'26.1123.101703');assert.equal(host.companionVersion,'1.4.0');
+});

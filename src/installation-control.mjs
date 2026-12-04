@@ -170,25 +170,53 @@ export class InstallationHost {
     if (state.transaction || (await lifecycleState(this.root)).desired !== 'running')
       return { started: false };
     await ensureHost(this.root, this.port);
-    return controlHost(this.root, 'resume');
+    const result = await controlHost(this.root, 'resume');
+    if (
+      (await this.ready({ record: state.active }, { signal: AbortSignal.timeout(30000) })) === true
+    )
+      return { ...result, ready: true };
+    if ((await lifecycleState(this.root)).desired !== 'running') return { started: false };
+    throw Error(
+      'The owned Bridge web process did not confirm readiness. Check health before retrying.'
+    );
   }
   async startDeliberately() {
     if ((await readInstallation(this.root)).transaction)
       throw Error('Recover the interrupted update before starting Bridge.');
     await setLifecycle(this.root, 'running');
-    await ensureHost(this.root, this.port);
-    return controlHost(this.root, 'resume');
+    return this.resumeIfDesired();
   }
   async stopDeliberately() {
     await setLifecycle(this.root, 'stopped');
+    let result;
     try {
-      return await controlHost(this.root, 'stop');
+      result = await controlHost(this.root, 'stop');
     } catch (error) {
       const state = await readInstallation(this.root),
         record = await jsonFile(path.join(this.root, 'data/web-owner.json'), null);
-      if (!record || !(await this.port.inspect(record, { root: this.root, id: state.id })).alive)
-        return { ok: true, stopped: true };
-      throw error;
+      if (record && (await this.port.inspect(record, { root: this.root, id: state.id })).alive)
+        throw error;
+      result = { ok: true, stopped: true };
     }
+    const state = await readInstallation(this.root),
+      owner = await jsonFile(path.join(this.root, 'data/guardian-owner.json'), null);
+    if (
+      result.pid !== undefined &&
+      (!owner || result.pid !== owner.pid || result.role !== 'guardian')
+    )
+      throw Error('Guardian identity changed during Stop. No unrelated process was stopped.');
+    if (owner) {
+      const deadline = Date.now() + 15000;
+      while (true) {
+        const proof = await this.port.inspect(owner, { root: this.root, id: state.id });
+        if (!proof.alive) break;
+        if (!proof.owned)
+          throw Error('Guardian ownership is uncertain. No unrelated process was stopped.');
+        if (Date.now() >= deadline)
+          throw Error('The owned guardian has not exited. Stop intent remains saved.');
+        await pause(100);
+      }
+    }
+    return result;
   }
 }

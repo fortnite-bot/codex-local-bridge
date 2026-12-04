@@ -77,7 +77,7 @@ class EditorHostClient extends EventEmitter {
           if(frame.type!=='serverProof'||!auth.equal(frame.proof,auth.channelProof(config.token,'server',nonce,offer,reply)))throw Error('Invalid editor server proof');
           authenticated=true;
           await send({type:'clientProof',proof:auth.channelProof(config.token,'client',nonce,offer,reply)});
-          await send({type:'hello',hostId:this.hostId,pid:process.pid,queuePath:config.queuePath,writable,queueEditingVersion,serverQueueVersion,nativeDispatchVersion,nativeAdmissionVersion,protectedUploadsVersion,version:String(config.version||'')});reply=null;return;
+          await send({type:'hello',hostId:this.hostId,pid:process.pid,queuePath:config.queuePath,writable,queueEditingVersion,serverQueueVersion,nativeDispatchVersion,nativeAdmissionVersion,protectedUploadsVersion,version:String(config.version||''),companionVersion:String(config.companionVersion||'')});reply=null;return;
         }
         if(!online){if(frame.type!=='helloAck')throw Error('Editor hello was not accepted');if(frame.serverQueueEnabled!==true)nativeHost?.detachServerQueue?.();online=true;this.attempt=0;clearTimeout(deadline);this.emit('online',{writable});return;}
         if(frame.type==='uploadReply'){

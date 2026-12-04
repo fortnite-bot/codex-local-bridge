@@ -12,7 +12,7 @@ exports.activate=async function(context){
     getConnection:async()=>{
       const config=JSON.parse(await fs.promises.readFile(path.join(runtime,'config.json'),'utf8'));
       if(!Number.isSafeInteger(config.webPort)||config.webPort<1||config.webPort>65535)throw Error('Invalid Bridge port.');
-      return {url:'ws://127.0.0.1:'+config.webPort+'/api/editor-host',token:(await fs.promises.readFile(path.join(runtime,'backend-token'),'utf8')).trim(),queuePath,version:vscode.extensions.getExtension('openai.chatgpt')?.packageJSON.version||''};
+      return {url:'ws://127.0.0.1:'+config.webPort+'/api/editor-host',token:(await fs.promises.readFile(path.join(runtime,'backend-token'),'utf8')).trim(),queuePath,companionVersion:JSON.parse(await fs.promises.readFile(path.join(context.extensionPath,'package.json'),'utf8')).version,version:vscode.extensions.getExtension('openai.chatgpt')?.packageJSON.version||''};
     },
     getNativeHost:async()=>new NativeQueueHost({queuePath}),
     loadChannel:async()=>{

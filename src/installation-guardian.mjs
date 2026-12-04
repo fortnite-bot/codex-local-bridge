@@ -64,10 +64,16 @@ export class OwnedGuardian {
     const current = await this.inspectWeb();
     if (current.alive) {
       if (!current.owned) throw Error('An existing process cannot be identified safely.');
-      const health = await this.webControl('health');
-      if (health.payloadId !== payloadId)
+      if (current.record.payloadId !== payloadId)
         throw Error('The previous Bridge web process is still active.');
-      this.web = { ...health, ready: true };
+      try {
+        const health = await this.webControl('health');
+        this.web = { ...health, ready: !health.quiescing && !health.restoreReviewRequired };
+      } catch {
+        // Identity is retained while an already-created web child binds its port.
+        // No process or delivery is replaced; the caller must confirm readiness.
+        this.web = { payloadId, ready: false, state: 'starting' };
+      }
       return;
     }
     const payload = path.join(this.root, 'versions', active.id);
@@ -257,7 +263,13 @@ export class OwnedGuardian {
         this.command(request).then(
           (result) =>
             socket.end(
-              JSON.stringify({ ok: true, installationId: this.installation.id, ...result }) + '\n',
+              JSON.stringify({
+                ok: true,
+                installationId: this.installation.id,
+                pid: process.pid,
+                role: 'guardian',
+                ...result
+              }) + '\n',
               () => {
                 if (result.handoff || (request.command === 'stop' && result.stopped))
                   this.close().catch(() => {});
