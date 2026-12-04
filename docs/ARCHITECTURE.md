@@ -65,6 +65,7 @@ Backups temporarily suspend Bridge's automatic activation and new mutations, set
 
 Web recovery and native engine lifetime are separate. A web-service restart disconnects browsers while leaving the detached engine running. Existing relays retain their loaded code until their next native connection.
 
+Browser controls additionally pass through `DeviceAttribution`: a separate encrypted registry and signed evidence log validate approved browser keys and exact action proofs. Per-frame immutable actor context avoids sharing authority across concurrent socket requests. `DeviceIdentity` retains the browser signing key and uses the existing socket for nonce housekeeping when available; the HTTP alternate path signs the same durable action identity with a fresh nonce. Cookie renewal retains the authenticated session identity. Native relay channels remain separate. [Browser attribution](DEVICE-ATTRIBUTION.md) documents enrollment, evidence verification and limits.
 ## Design decisions to preserve
 
 - **Native editor ownership:** observing a chat must not change its execution ownership or permissions.

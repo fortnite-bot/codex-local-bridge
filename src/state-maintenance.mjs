@@ -24,7 +24,7 @@ export class StateMaintenance {
     });
     this.busy = false;
   }
-  async run(requestId, kind, { automatic = false } = {}) {
+  async run(requestId, kind, { automatic = false, client } = {}) {
     if (this.restoreBlocked)
       throw new HttpError(
         503,
@@ -91,7 +91,7 @@ export class StateMaintenance {
             purpose: automatic ? 'automatic' : 'manual'
           });
         },
-        { surface: 'state_maintenance' }
+        client ?? { surface: automatic ? 'automatic_state_maintenance' : 'state_maintenance' }
       );
     } finally {
       this.busy = false;

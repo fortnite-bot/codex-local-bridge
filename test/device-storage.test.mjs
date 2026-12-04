@@ -1,0 +1,289 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import crypto from 'node:crypto';
+import { DeviceAttribution, canonicalDevicePayload } from '../src/device-attribution.mjs';
+import {
+  StorageCipher,
+  isProtected,
+  readProtectedFile,
+  writeProtectedFile
+} from '../src/protected-storage.mjs';
+import { logMagic } from '../src/protected-logging.mjs';
+import { ScheduleStore, canonical } from '../src/schedule-integrity.mjs';
+import { Journal } from '../src/journal.mjs';
+import { createStateBackup, verifyStateBackup, restoreStateBackup } from '../src/state-backup.mjs';
+import { localDeviceRequest, deviceControlMain } from '../scripts/device-control.mjs';
+
+const token = 'synthetic-account-token-which-never-appears-in-output',
+  session = 'fixture-authorized-local-device-session',
+  origin = 'http://127.0.0.1:48999';
+const digest = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
+async function fixture(t) {
+  const runtime = await fs.mkdtemp(path.join(os.tmpdir(), 'bridge-device-storage-')),
+    cipher = new StorageCipher(crypto.randomBytes(32));
+  t.after(async () => {
+    const actual = await fs.realpath(runtime);
+    if (
+      path.dirname(actual) !== (await fs.realpath(os.tmpdir())) ||
+      !path.basename(actual).startsWith('bridge-device-storage-')
+    )
+      throw Error('Unexpected device storage fixture.');
+    await fs.rm(actual, { recursive: true });
+  });
+  await fs.writeFile(
+    path.join(runtime, 'config.json'),
+    JSON.stringify({
+      codexPath: process.execPath,
+      workspaces: [runtime],
+      webHost: '127.0.0.1',
+      webPort: 48999
+    })
+  );
+  await fs.writeFile(path.join(runtime, 'access-token'), token);
+  await fs.writeFile(path.join(runtime, 'backend-token'), 'synthetic-backend-token');
+  const schedules = new ScheduleStore(
+    path.join(runtime, 'schedules.json'),
+    path.join(runtime, 'schedule-signing-key.pem'),
+    { cipher }
+  );
+  schedules.read();
+  schedules.write({ jobs: [] });
+  const journal = new Journal(path.join(runtime, 'receipts.jsonl'), { cipher, autoCompact: false });
+  await journal.run('existing_receipt_fixture_123', 'fixture', {}, async () => ({ ok: true }));
+  const signingKey = crypto.createPrivateKey(
+      readProtectedFile(path.join(runtime, 'schedule-signing-key.pem'), cipher)
+    ),
+    publicKey = crypto.createPublicKey(signingKey).export({ format: 'pem', type: 'spki' }),
+    authority = new DeviceAttribution({ runtime, cipher, signingKey, origin }),
+    calls = [],
+    actions = [];
+  const fetch = async (url, options = {}) => {
+    try {
+      const target = new URL(url);
+      if (
+        target.origin !== origin ||
+        options.headers?.Authorization !== 'Bearer ' + token ||
+        options.headers?.Origin !== origin
+      )
+        return Response.json({ error: 'No account session.' }, { status: 401 });
+      const method = options.method ?? 'GET',
+        body = options.body === undefined ? undefined : JSON.parse(options.body);
+      calls.push({ path: target.pathname, method });
+      let result;
+      if (target.pathname === '/api/devices/challenge')
+        result = authority.issueEnrollment(session, origin);
+      else if (target.pathname === '/api/devices/enroll')
+        result = authority.enroll(session, body, origin);
+      else if (target.pathname === '/api/devices/nonces')
+        result = authority.issueNonces(
+          session,
+          target.searchParams.get('deviceId'),
+          origin,
+          target.searchParams.has('count') ? Number(target.searchParams.get('count')) : 32
+        );
+      else if (target.pathname === '/api/devices/operator/challenge')
+        result = authority.operatorChallenge(session, { ...body, origin });
+      else if (target.pathname === '/api/devices/operator/commit') {
+        const actor = authority.verifyOperatorAction(session, body),
+          p = actor.proof.payload;
+        result =
+          p.action === 'approve'
+            ? authority.approve(actor, p.deviceId, p.label ?? undefined)
+            : authority.revoke(actor, p.deviceId);
+      } else if (target.pathname === '/api/devices') result = { data: authority.list() };
+      else if (/^\/api\/maintenance\/(?:backup|compact)$/.test(target.pathname)) {
+        const actor = authority.verify(session, {
+          proof: JSON.parse(options.headers['X-Bridge-Device-Proof'] ?? 'null'),
+          method,
+          path: target.pathname,
+          body,
+          origin
+        });
+        actions.push({ deviceId: actor.deviceId, keyId: actor.keyId, requestId: body.requestId });
+        result = { ok: true };
+        authority.recordOutcome(actor, {
+          state: 'complete',
+          resultHash: digest(JSON.stringify(result))
+        });
+      } else throw Error('Unexpected fixture request.');
+      return Response.json(result);
+    } catch (error) {
+      return Response.json(
+        { error: error.message, code: error.code },
+        { status: error.status ?? 500 }
+      );
+    }
+  };
+  return {
+    runtime,
+    cipher,
+    signingKey,
+    publicKey,
+    authority,
+    fetch,
+    calls,
+    actions,
+    options: { cipher, fetch }
+  };
+}
+const action = (f, index = 0) =>
+  localDeviceRequest(
+    f.runtime,
+    '/api/maintenance/compact',
+    { requestId: 'local_action_fixture_' + index },
+    undefined,
+    f.options
+  );
+function localOperator(f, kind, id) {
+  const c = f.authority.operatorChallenge(session, { action: kind, deviceId: id }),
+    actor = f.authority.verifyOperatorAction(session, {
+      nonce: c.nonce,
+      signature: crypto
+        .sign(null, Buffer.from(canonicalDevicePayload(c.payload)), f.signingKey)
+        .toString('hex')
+    });
+  return kind === 'approve' ? f.authority.approve(actor, id) : f.authority.revoke(actor, id);
+}
+
+test('local maintenance enrolls one encrypted key, uses operator approval and signs every control without nonce leakage', async (t) => {
+  const f = await fixture(t);
+  for (let i = 0; i < 5; i++) assert.equal((await action(f, i)).ok, true);
+  assert.equal(f.authority.list().length, 1);
+  const device = f.authority.list()[0];
+  assert.equal(device.status, 'approved');
+  assert.equal(device.name, 'Local maintenance tool');
+  assert.equal(f.actions.length, 5);
+  assert.equal(new Set(f.actions.map((a) => a.deviceId)).size, 1);
+  assert.equal(f.authority.actionNonces.size, 0);
+  assert.equal(f.calls.filter((c) => c.path === '/api/devices/operator/commit').length, 1);
+  assert.ok(isProtected(await fs.readFile(path.join(f.runtime, 'local-action-key.pem'))));
+  assert.ok(isProtected(await fs.readFile(path.join(f.runtime, 'local-action-device.json'))));
+  const marker = JSON.parse(
+    readProtectedFile(path.join(f.runtime, 'local-action-device.json'), f.cipher)
+  );
+  assert.equal(marker.deviceId, device.id);
+  assert.equal(marker.keyId, device.keyId);
+});
+
+test('revoked or missing original local maintenance keys are never replaced or silently reapproved', async (t) => {
+  const f = await fixture(t);
+  await action(f);
+  const device = f.authority.list()[0],
+    key = await fs.readFile(path.join(f.runtime, 'local-action-key.pem'));
+  localOperator(f, 'revoke', device.id);
+  await assert.rejects(action(f, 1), /was revoked/);
+  assert.deepEqual(await fs.readFile(path.join(f.runtime, 'local-action-key.pem')), key);
+  assert.equal(f.actions.length, 1);
+  await fs.unlink(path.join(f.runtime, 'local-action-key.pem'));
+  const before = f.calls.length;
+  await assert.rejects(action(f, 2), /original local action key is missing/);
+  assert.equal(f.calls.length, before);
+  await assert.rejects(fs.access(path.join(f.runtime, 'local-action-key.pem')));
+});
+
+test('device snapshots preserve encrypted audit frames and guarded restoration retains key identity and revocation', async (t) => {
+  const f = await fixture(t);
+  await action(f);
+  const device = f.authority.list()[0];
+  localOperator(f, 'revoke', device.id);
+  const audit = await fs.readFile(path.join(f.runtime, 'device-audit.jsonl'));
+  const saved = await createStateBackup(f.runtime, { version: 'fixture', cipher: f.cipher }),
+    backup = path.join(f.runtime, 'backups', saved.backupId),
+    before = await fs.readFile(path.join(backup, 'devices.json'));
+  assert.ok(audit.subarray(0, 8).equals(logMagic));
+  assert.deepEqual(await fs.readFile(path.join(backup, 'device-audit.jsonl')), audit);
+  const manifest = await verifyStateBackup(backup, f.publicKey, { cipher: f.cipher });
+  for (const name of [
+    'devices.json',
+    'device-audit.jsonl',
+    'local-action-key.pem',
+    'local-action-device.json'
+  ])
+    assert.ok(manifest.files.some((entry) => entry.name === name));
+  assert.deepEqual(await fs.readFile(path.join(backup, 'devices.json')), before);
+  const destination = path.join(f.runtime, 'restored');
+  await restoreStateBackup(backup, destination, f.publicKey, { cipher: f.cipher });
+  assert.equal(
+    JSON.parse(await fs.readFile(path.join(destination, 'config.json'), 'utf8'))
+      .restoreReviewRequired,
+    true
+  );
+  await fs.access(path.join(destination, 'restore-review.json'));
+  const restored = new DeviceAttribution({
+    runtime: destination,
+    cipher: f.cipher,
+    signingKey: f.signingKey,
+    origin
+  });
+  assert.equal(restored.list()[0].status, 'revoked');
+  assert.equal(restored.list()[0].keyId, device.keyId);
+  assert.deepEqual(
+    await fs.readFile(path.join(destination, 'local-action-key.pem')),
+    await fs.readFile(path.join(f.runtime, 'local-action-key.pem'))
+  );
+});
+
+test('snapshot verification checks device history independently of valid outer manifest signatures without repairing files', async (t) => {
+  const f = await fixture(t);
+  await action(f);
+  const saved = await createStateBackup(f.runtime, { version: 'fixture', cipher: f.cipher }),
+    backup = path.join(f.runtime, 'backups', saved.backupId),
+    registry = path.join(backup, 'devices.json'),
+    value = JSON.parse(readProtectedFile(registry, f.cipher));
+  value.devices[0].status = 'pending';
+  writeProtectedFile(registry, Buffer.from(JSON.stringify(value)), f.cipher);
+  const file = path.join(backup, 'manifest.json'),
+    manifest = JSON.parse(await fs.readFile(file, 'utf8')),
+    changed = manifest.files.find((e) => e.name === 'devices.json'),
+    bytes = await fs.readFile(registry);
+  changed.sha256 = digest(bytes);
+  changed.bytes = bytes.length;
+  const { signature, ...body } = manifest;
+  manifest.signature = crypto
+    .sign(null, Buffer.from(canonical(body)), f.signingKey)
+    .toString('hex');
+  await fs.writeFile(file, JSON.stringify(manifest));
+  await assert.rejects(
+    verifyStateBackup(backup, f.publicKey, { cipher: f.cipher }),
+    /registry does not match/
+  );
+  assert.deepEqual(await fs.readFile(registry), bytes);
+});
+
+test('local CLI list is read-only and never prints credentials or private keys', async (t) => {
+  const f = await fixture(t);
+  await action(f);
+  const output = [];
+  t.mock.method(globalThis, 'fetch', f.fetch);
+  t.mock.method(console, 'log', (value) => output.push(value));
+  await deviceControlMain(['list', '--runtime', f.runtime]);
+  const text = output.join('\n');
+  assert.equal(text.includes(token), false);
+  assert.equal(text.includes('PRIVATE KEY'), false);
+  assert.ok(text.includes('Local maintenance tool'));
+  await assert.rejects(
+    deviceControlMain(['approve', '--runtime', f.runtime, '--device', 'not-a-uuid']),
+    /Invalid device operation/
+  );
+});
+
+test('a local key marker cannot claim a different registered device in a signed snapshot', async (t) => {
+  const f = await fixture(t);
+  await action(f);
+  const marker = JSON.parse(
+    readProtectedFile(path.join(f.runtime, 'local-action-device.json'), f.cipher)
+  );
+  marker.deviceId = crypto.randomUUID();
+  writeProtectedFile(
+    path.join(f.runtime, 'local-action-device.json'),
+    Buffer.from(JSON.stringify(marker)),
+    f.cipher
+  );
+  await assert.rejects(
+    createStateBackup(f.runtime, { version: 'fixture', cipher: f.cipher }),
+    /Local action key identity is incomplete/
+  );
+});

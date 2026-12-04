@@ -3,6 +3,7 @@ import path from 'node:path';
 import { verifyStateBackup, restoreStateBackup } from '../src/state-backup.mjs';
 import { recoverStorageCipher, installRecoveredKey } from '../src/protected-storage.mjs';
 import { readPassphrase } from './protected-storage.mjs';
+import { localDeviceRequest } from './device-control.mjs';
 
 const [action, ...args] = process.argv.slice(2),
   options = {};
@@ -22,20 +23,11 @@ try {
   if (['backup', 'compact'].includes(action)) {
     if (!options['--runtime'] || Object.keys(options).length !== 1)
       throw Error('Use backup or compact with --runtime <active-runtime-directory>.');
-    const runtime = path.resolve(options['--runtime']),
-      config = JSON.parse(await fs.readFile(path.join(runtime, 'config.json'), 'utf8')),
-      token = (await fs.readFile(path.join(runtime, 'access-token'), 'utf8')).trim();
-    if (!Number.isInteger(config.webPort) || config.webPort < 1024 || config.webPort > 65535)
-      throw Error('Invalid active Bridge port.');
+    const runtime = path.resolve(options['--runtime']);
     const { randomUUID } = await import('node:crypto'),
-      response = await fetch(`http://127.0.0.1:${config.webPort}/api/maintenance/${action}`, {
-        method: 'POST',
-        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ requestId: randomUUID() }),
-        signal: AbortSignal.timeout(120000)
-      }),
-      result = await response.json();
-    if (!response.ok) throw Error(result.error || 'Bridge maintenance failed.');
+      result = await localDeviceRequest(runtime, `/api/maintenance/${action}`, {
+        requestId: randomUUID()
+      });
     console.log(JSON.stringify(result, null, 2));
   } else if (['verify', 'restore'].includes(action)) {
     if (

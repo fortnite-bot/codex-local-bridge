@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.4.0-alpha.1
+
+- Require an approved browser key for Bridge controls, independently of the shared account's read access. New keys need approval from an existing approved browser or the local PC operator.
+- Bind signed requests to single-use server nonces, exact action/body/attachment hashes, origin and authenticated session. Keep Queue's original request identity across WebSocket/HTTP fallback.
+- Preserve client signatures alongside a server-signed encrypted audit with public verification and bounded capacity. Labels and optional fingerprint claims remain untrusted; this is browser-key attribution, not proof of a person or unique physical device.
+- Retain browser identity across ordinary cookie renewal and reconnects. Clearing browser storage requires new pairing. Existing native editor sessions and their ownership remain separate.
+- Include device evidence in guarded backups and use signed local maintenance requests. See [Browser attribution](DEVICE-ATTRIBUTION.md) before upgrading: older unsigned browser clients must refresh and pair before using controls.
+
 ## 0.3.0-alpha.1
 
 - Encrypt Bridge-owned schedules, receipts, uploads, private diagnostics and backup contents with AES-256-GCM in binary protobuf records. Keys are wrapped for the Windows user through DPAPI; decryption stays in the server.
