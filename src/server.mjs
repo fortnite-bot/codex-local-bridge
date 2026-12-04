@@ -48,7 +48,8 @@ const threadStreams = new ThreadStreams({
   revision: nextRevision
 });
 const attempts = new Map();
-const editorQueue=new EditorQueue(defaultEditorQueues());
+const editorQueueFiles=()=>[...new Set([...defaultEditorQueues(),...defaultEditorQueues(path.join(RUNTIME,'vscode-data','User'))])];
+const editorQueue=new EditorQueue(editorQueueFiles());
 const editorDrafts=new EditorDrafts();
 editorDrafts.on('changed',id=>threadStreams.invalidate(id,0));
 editorQueue.on('changed',id=>{threadStreams.queueChanged(id);nativeFallback?.changed(id);});
@@ -350,7 +351,7 @@ export const server = http.createServer(async (req, res) => {
 });
 
 const ownerHub=new OwnerHub(server,backendToken,{statusFile:path.join(RUNTIME,'native-owners.json')});
-const editorHosts=new EditorHostHub(server,backendToken,{allowedQueueFiles:()=>defaultEditorQueues()});
+const editorHosts=new EditorHostHub(server,backendToken,{allowedQueueFiles:editorQueueFiles});
 editorHosts.on('changed',file=>{
   const known=[...editorQueue.files.keys()].find(value=>process.platform==='win32'?value.toLowerCase()===file.toLowerCase():value===file)||file;
   editorQueue.add(known).then(()=>{

@@ -17,7 +17,7 @@ $bridgeSid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 if($LASTEXITCODE -ne 0){throw 'Could not protect the installation data.'}
 if(-not (Test-Path -LiteralPath (Join-Path $bridgeRuntime 'installation.json'))){Write-BridgeJson (Join-Path $bridgeRuntime 'installation.json') @{sourceRoot=$bridgeSource;root=$bridgeTarget;stage='preparing'}}
 Write-BridgeJson (Join-Path $bridgeRuntime 'maintenance.json') @{expiresAt=[DateTimeOffset]::UtcNow.AddMinutes(10).ToUnixTimeMilliseconds()}
-foreach($bridgeFolder in @('src','public','scripts')){Copy-BridgeFolder (Join-Path $bridgeSource $bridgeFolder) (Join-Path $bridgeTarget $bridgeFolder)}
+foreach($bridgeFolder in @('src','public','scripts','editor-owner')){Copy-BridgeFolder (Join-Path $bridgeSource $bridgeFolder) (Join-Path $bridgeTarget $bridgeFolder)}
 foreach($bridgeFile in @('package.json','package-lock.json','README.md','Start-Bridge.ps1','Open-Bridge-VSCode.ps1','Connect-Phone.ps1','Install-Shortcuts.ps1','Open Codex Bridge.cmd','Open VS Code through Bridge.cmd','Connect Phone.cmd')){Copy-Item -LiteralPath (Join-Path $bridgeSource $bridgeFile) -Destination (Join-Path $bridgeTarget $bridgeFile) -Force}
 $bridgePackages=(& (Get-Command node.exe).Source (Join-Path $bridgeSource 'scripts\production-packages.mjs'))|ConvertFrom-Json
 foreach($bridgePackage in $bridgePackages){Copy-BridgeFolder (Join-Path $bridgeSource $bridgePackage) (Join-Path $bridgeTarget $bridgePackage)}
