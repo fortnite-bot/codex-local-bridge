@@ -53,6 +53,9 @@ test('encrypted records are binary protobuf with authenticated file purpose and 
  for(const offset of [8,12,a.length-1]){const changed=Buffer.from(a);changed[offset]^=1;assert.throws(()=>cipher.open(changed,'schedules'),/authentication/);}
  assert.throws(()=>cipher.open(a.subarray(0,a.length-1),'schedules'),/authentication/);
 });
+test('diagnostic-only installations cannot replace a missing original encryption key',async t=>{
+ const f=await fixture(t);writeProtectedFile(path.join(f.root,'old-report.json'),Buffer.from(secret),f.cipher);await fs.unlink(path.join(f.root,'storage-key.dpapi'));assert.throws(()=>loadStorageCipher(f.root,{create:true,protect:f.protect}),/original storage key is missing/);await assert.rejects(fs.access(path.join(f.root,'storage-key.dpapi')));
+});
 test('migration preserves signed schedules, uncertainty, original IDs and photo bytes without plaintext leftovers',async t=>{
  const f=await fixture(t),schedules=path.join(f.root,'schedules.json'),signing=path.join(f.root,'schedule-signing-key.pem'),receipts=path.join(f.root,'receipts.jsonl');
  const store=new ScheduleStore(schedules,signing);store.read();store.write({jobs:[{id:'fixture_job',text:secret,status:'scheduled',mode:'queue'}]});const before=store.export();

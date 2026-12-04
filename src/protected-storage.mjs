@@ -253,6 +253,8 @@ export function loadStorageCipher(runtime, { create = false, protect = windowsPr
   if (!fs.existsSync(file)) {
     if (!create) throw Error('The original protected storage key is missing.');
     const candidates = ['schedules.json', 'receipts.jsonl', 'schedules.json.unsigned-backup'];
+    for (const entry of fs.readdirSync(runtime, { withFileTypes: true }))
+      if (entry.isFile() && !entry.isSymbolicLink()) candidates.push(entry.name);
     if (fs.existsSync(path.join(runtime, 'storage-policy.json')))
       throw Error('The original protected storage key is missing.');
     if (fs.existsSync(path.join(runtime, 'uploads')))
@@ -268,7 +270,11 @@ export function loadStorageCipher(runtime, { create = false, protect = windowsPr
       } finally {
         fs.closeSync(fd);
       }
-      if (isProtected(header) || isProtectedJournal(header))
+      if (
+        isProtected(header) ||
+        isProtectedJournal(header) ||
+        header.equals(Buffer.from('CBLOG001'))
+      )
         throw Error('Encrypted data exists but its original storage key is missing.');
     }
     const key = crypto.randomBytes(32),
