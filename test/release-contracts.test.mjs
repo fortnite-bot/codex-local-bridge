@@ -31,7 +31,10 @@ test('release artifacts are reproducible, versioned and exclude ignored private 
   for(const name of ['package.json','controls-package.json'])await fs.writeFile(path.join(root,'editor-owner',name),JSON.stringify({version:'1.0.0'}));
   const git=(...args)=>execFileSync('git',args,{cwd:root,stdio:'pipe'});git('init','--quiet');git('add','.');git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','--quiet','-m','Fixture');
   await assert.rejects(buildRelease({root,out:path.join(base,'wrong'),tag:'v9.0.0'}),/tag must match/);
-  const a=await buildRelease({root,out:path.join(base,'a'),tag:'v0.2.0-alpha.1'}),b=await buildRelease({root,out:path.join(base,'b'),tag:'v0.2.0-alpha.1'});assert.deepEqual(a,b);
+  let a,b;const timezone=process.env.TZ;
+  try{process.env.TZ='UTC0';a=await buildRelease({root,out:path.join(base,'a'),tag:'v0.2.0-alpha.1'});process.env.TZ='HST10';b=await buildRelease({root,out:path.join(base,'b'),tag:'v0.2.0-alpha.1'});}
+  finally{if(timezone===undefined)delete process.env.TZ;else process.env.TZ=timezone;}
+  assert.deepEqual(a,b);
   const archive=await fs.readFile(path.join(base,'a',a.archive.name));assert.equal(crypto.createHash('sha256').update(archive).digest('hex'),a.archive.sha256);
   assert.equal(archive.includes(Buffer.from('runtime/access-token')),false);assert.equal(archive.includes(Buffer.from('synthetic_private_sentinel')),false);
   assert.equal(await fs.readFile(path.join(base,'a/SHA256SUMS'),'utf8'),await fs.readFile(path.join(base,'b/SHA256SUMS'),'utf8'));
