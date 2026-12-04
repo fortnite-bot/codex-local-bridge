@@ -23,6 +23,7 @@ import { usageWindows } from './usage.mjs';
 import {validateInput} from './input-security.mjs';
 import {NativeQueueFallback} from './native-queue-fallback.mjs';
 import {EditorDrafts} from './editor-drafts.mjs';
+import {ScheduledEditor} from './scheduled-editor.mjs';
 
 const config = loadConfig();
 const { version } = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
@@ -72,10 +73,19 @@ let service, rpc, backendState, backendError = 'Connecting to the local Codex ba
 const nativeFallback=new NativeQueueFallback({editorQueue,journal,service:()=>service,onError:()=>console.error('A native queue fallback needs reconciliation; it was not automatically retried.')});
 let scheduler, schedulerError = null;
 let recovery, shuttingDown=false;
+const scheduledEditor=new ScheduledEditor({
+  file:path.join(RUNTIME,'scheduled-editor-starts.json'),
+  hasOwner:id=>ownerHub.routes.has(id),
+  workspace:async id=>{
+    if(rpc?.ready){const {thread}=await rpc.request('thread/read',{threadId:id,includeTurns:false});if(thread?.cwd)return thread.cwd;}
+    return config.workspaces[0];
+  }
+});
 try {
   scheduler = new MessageScheduler({
     file: path.join(RUNTIME, 'schedules.json'),
     ready: () => Boolean(service && rpc?.ready && !schedulerError),
+    prepare:async job=>{await scheduledEditor.prepare(job);},
     receipt: id => journal.entries.get(id),
     deliver: (job, requestId) => journal.run(requestId, `send:${job.threadId}`, {
       requestId, text: job.text, mode: job.mode
@@ -352,6 +362,7 @@ export const server = http.createServer(async (req, res) => {
 });
 
 const ownerHub=new OwnerHub(server,backendToken,{statusFile:path.join(RUNTIME,'native-owners.json')});
+ownerHub.on('routeChanged',()=>scheduler?.arm());
 const editorHosts=new EditorHostHub(server,backendToken,{allowedQueueFiles:editorQueueFiles,serverQueues:config.nativeServerQueue===true});
 editorHosts.on('serverQueueObserved',id=>threadStreams.queueChanged(id));
 if(config.nativeServerQueue===true)editorHosts.restoreServerQueues(journal.entries.values());

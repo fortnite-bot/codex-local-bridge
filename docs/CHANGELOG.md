@@ -6,6 +6,8 @@ Changes on the current source branch are listed under Unreleased. There are no t
 
 ### Added
 
+- Scheduled Queue work opens VS Code when needed and catches up after Windows sign-in and Bridge startup. Editor-start failures stay pending; late Steer messages retain their safety cutoff.
+
 - Setup help and validation for incomplete or invalid command-line arguments.
 - Setup, configuration, troubleshooting, and contributor guides.
 - A synthetic interface preview that can be regenerated without a Codex account.

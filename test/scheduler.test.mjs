@@ -107,3 +107,60 @@ test('an in-flight message cannot be cancelled while delivery may already occur'
   assert.throws(()=>f.scheduler.cancel(job.id),/already started delivery/);
   finish({status:'queued'});await dispatch;assert.equal(f.scheduler.get(job.id).status,'delivered');
 });
+
+test('overdue Queue starts its editor before delivery and catches up once after restart',async t=>{
+  const f=fixture(t),job=f.scheduler.create(message());let editor=false,starts=0;
+  f.advance(24*60*60*1000);
+  const config={...f.config,ready:()=>editor,prepare:async()=>{starts++;editor=true;}};
+  const recovered=new MessageScheduler(config);await Promise.all([recovered.tick(),recovered.tick()]);
+  assert.equal(starts,1);assert.equal(f.calls.length,1);assert.equal(recovered.get(job.id).status,'delivered');
+  const restarted=new MessageScheduler(config);await restarted.tick();assert.equal(f.calls.length,1);assert.equal(starts,1);
+});
+
+test('cancellation or scheduler shutdown while opening VS Code cannot send the message',async t=>{
+  for(const stop of [false,true]){
+    const f=fixture(t);let finish,began;const entered=new Promise(resolve=>began=resolve);
+    const scheduler=new MessageScheduler({...f.config,ready:()=>false,prepare:async()=>{began();await new Promise(resolve=>finish=resolve);}});
+    const job=scheduler.create(message());f.advance(60001);const ticking=scheduler.tick();await entered;
+    if(stop)scheduler.stop();else scheduler.cancel(job.id);
+    finish();await ticking;assert.equal(f.calls.length,0);
+    assert.equal(scheduler.get(job.id).status,stop?'scheduled':'cancelled');
+  }
+});
+
+test('an editor-start failure stays pending with a bounded retry and never writes a send receipt',async t=>{
+  const f=fixture(t);let starts=0;
+  const scheduler=new MessageScheduler({...f.config,ready:()=>false,prepare:async()=>{starts++;throw Error('Missing editor');}});
+  const job=scheduler.create(message());f.advance(60001);await scheduler.tick();await scheduler.tick();
+  assert.equal(starts,1);assert.equal(f.calls.length,0);assert.equal(f.journal.entries.size,0);
+  assert.equal(scheduler.get(job.id).status,'scheduled');assert.ok(scheduler.list()[0].waitingForEditor);
+  f.advance(30000);await scheduler.tick();assert.equal(starts,2);
+});
+
+test('a missed Steer keeps its safety cutoff and never launches an editor',async t=>{
+  const f=fixture(t);let starts=0;
+  const scheduler=new MessageScheduler({...f.config,ready:()=>false,prepare:async()=>{starts++;}});
+  const job=scheduler.create(message({mode:'steer'}));f.advance(120001);await scheduler.tick();
+  assert.equal(starts,0);assert.equal(f.calls.length,0);assert.equal(scheduler.get(job.id).status,'failed');
+});
+
+test('editing during editor startup defers delivery and prepares the revised schedule again',async t=>{
+  const f=fixture(t);let finish,began,starts=0;const entered=new Promise(resolve=>began=resolve);
+  const scheduler=new MessageScheduler({...f.config,prepare:async()=>{if(++starts===1){began();await new Promise(resolve=>finish=resolve);}}});
+  const job=scheduler.create(message());f.advance(60001);const ticking=scheduler.tick();await entered;
+  scheduler.update(job.id,message({text:'Revised after launch',dueLocal:'2026-12-03T11:03'}));finish();await ticking;
+  assert.equal(f.calls.length,0);f.advance(120000);await scheduler.tick();
+  assert.equal(starts,2);assert.equal(f.calls.length,1);assert.equal(f.calls[0].text,'Revised after launch');
+});
+
+test('backend reconnection rechecks editor preparation and shutdown skips remaining overdue jobs',async t=>{
+  const f=fixture(t);let online=false,starts=0;
+  const scheduler=new MessageScheduler({...f.config,ready:()=>online,prepare:async()=>{starts++;}});
+  scheduler.create(message());f.advance(60001);await scheduler.tick();assert.equal(f.calls.length,0);
+  online=true;await scheduler.tick();assert.equal(starts,2);assert.equal(f.calls.length,1);
+  let finish,began;const entered=new Promise(resolve=>began=resolve);
+  const stopped=new MessageScheduler({...f.config,prepare:async()=>{starts++;began();await new Promise(resolve=>finish=resolve);}});
+  stopped.create(message({dueLocal:'2026-12-03T11:03'}));stopped.create(message({dueLocal:'2026-12-03T11:03'}));
+  f.advance(120000);const ticking=stopped.tick();await entered;const before=starts;stopped.stop();finish();await ticking;
+  assert.equal(starts,before);assert.equal(f.calls.length,1);
+});

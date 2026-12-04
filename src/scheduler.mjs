@@ -24,9 +24,9 @@ export function scheduleTime(local, zone = DEFAULT_TIME_ZONE, now = Date.now()) 
 // Claim on disk before dispatch. The delivery journal settles crash recovery:
 // a completed receipt is recovered, an uncertain receipt is never re-sent.
 export class MessageScheduler extends EventEmitter {
-  constructor({ file, deliver, ready = () => true, receipt, now = Date.now }) {
+  constructor({ file, deliver, ready = () => true, prepare, receipt, now = Date.now }) {
     super(); this.file = file; this.deliver = deliver; this.ready = ready;
-    this.receipt = receipt; this.now = now; this.jobs = new Map(); this.running = false;
+    this.receipt = receipt; this.now = now; this.prepare=prepare;this.prepared=new Set();this.prepareRetry=new Map();this.generation=0; this.jobs = new Map(); this.running = false;
     if (fs.existsSync(file)) {
       const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
       if (saved.version !== 1 || !Array.isArray(saved.jobs)) throw new Error('Unrecognized schedule storage format.');
@@ -67,7 +67,7 @@ export class MessageScheduler extends EventEmitter {
         const ap = a.status === 'scheduled' || a.status === 'dispatching';
         const bp = b.status === 'scheduled' || b.status === 'dispatching';
         return ap !== bp ? (ap ? -1 : 1) : ap ? a.dueAt.localeCompare(b.dueAt) : b.createdAt.localeCompare(a.createdAt);
-      }).map(j => ({ ...copy(j), waitingForPc: j.status === 'scheduled' && Date.parse(j.dueAt) <= this.now() && !this.ready() }));
+      }).map(j => ({ ...copy(j), waitingForPc: j.status === 'scheduled' && Date.parse(j.dueAt) <= this.now() && !this.ready(j), waitingForEditor:Boolean(this.prepare&&j.status==='scheduled'&&Date.parse(j.dueAt)<=this.now()&&!this.prepared.has(j.id)) }));
   }
 
   get(id) {
@@ -101,6 +101,7 @@ export class MessageScheduler extends EventEmitter {
     const job = { ...previous, ...this.fields({ ...input, threadId: previous.threadId, threadTitle: previous.threadTitle }), updatedAt: new Date(this.now()).toISOString() };
     this.jobs.set(id, job);
     try { this.save(); } catch (e) { this.jobs.set(id, previous); throw e; }
+    this.prepared.delete(id);this.prepareRetry.delete(id);
     this.changed(job); return copy(job);
   }
 
@@ -111,22 +112,37 @@ export class MessageScheduler extends EventEmitter {
     const job = { ...previous, status: 'cancelled', cancelledAt: new Date(this.now()).toISOString() };
     this.jobs.set(id, job);
     try { this.save(); } catch (e) { this.jobs.set(id, previous); throw e; }
+    this.prepared.delete(id);this.prepareRetry.delete(id);
     this.changed(job); return copy(job);
   }
 
   async tick() {
     if (this.running) return;
     this.running = true;
+    const generation=this.generation;
     try {
       const due = [...this.jobs.values()].filter(j => j.status === 'scheduled' && Date.parse(j.dueAt) <= this.now())
         .sort((a,b) => a.dueAt.localeCompare(b.dueAt) || a.createdAt.localeCompare(b.createdAt));
       for (const job of due) {
+        if(generation!==this.generation)break;
         // A preceding awaited dispatch may have allowed an edit or cancellation.
         if (this.jobs.get(job.id) !== job || job.status !== 'scheduled' || Date.parse(job.dueAt) > this.now()) continue;
         if (job.mode === 'steer' && this.now() - Date.parse(job.dueAt) > STEER_GRACE_MS) {
           job.status = 'failed'; job.error = 'The PC was over a minute late. Steer was not sent.'; this.save(); this.changed(job); continue;
         }
-        if (!this.ready()) continue;
+        if (this.prepare) {
+          if((this.prepareRetry.get(job.id)||0)>this.now())continue;
+          this.prepareRetry.set(job.id,this.now()+30000);
+          this.emit('changed',{threadId:job.threadId,scheduleId:job.id});
+          let prepared=false;
+          try{await this.prepare(copy(job));delete job.preparationError;if(generation===this.generation&&this.jobs.get(job.id)===job)this.prepared.add(job.id);this.prepareRetry.delete(job.id);prepared=true;}
+          catch{job.preparationError='Could not open the editor yet. Open Microsoft VS Code and the scheduled chat; this message is still pending.';}
+          this.emit('changed',{threadId:job.threadId,scheduleId:job.id});
+          if(generation!==this.generation||this.jobs.get(job.id)!==job||job.status!=='scheduled'||Date.parse(job.dueAt)>this.now())continue;
+          if(!prepared)continue;
+        }
+        if (!this.ready(job)) continue;
+        this.prepareRetry.delete(job.id);
         job.status = 'dispatching'; job.dispatchingAt = new Date(this.now()).toISOString();
         try { this.save(); }
         catch (e) { job.status = 'scheduled'; delete job.dispatchingAt; throw e; }
@@ -138,6 +154,7 @@ export class MessageScheduler extends EventEmitter {
           job.status = /delivery_unknown|timed out|connection closed|not connected/i.test(`${e.code || ''} ${e.message}`) ? 'unknown' : 'failed';
           job.error = String(e.message).slice(0, 1500);
         }
+        this.prepared.delete(job.id);this.prepareRetry.delete(job.id);
         this.save(); this.changed(job);
       }
     } finally { this.running = false; }
@@ -147,12 +164,14 @@ export class MessageScheduler extends EventEmitter {
   arm() {
     clearTimeout(this.timer);
     if (!this.started || this.running) return;
-    const now = this.now(), ready = this.ready();
+    const now = this.now();
     let next = Infinity;
     for (const job of this.jobs.values()) {
       if (job.status !== 'scheduled') continue;
       const due = Date.parse(job.dueAt);
-      if (due > now || ready) next = Math.min(next,due);
+      if (due > now) next = Math.min(next,due);
+      else if(this.prepare&&!this.prepared.has(job.id))next=Math.min(next,Math.max(due,this.prepareRetry.get(job.id)||0));
+      else if(this.ready(job))next=Math.min(next,due);
       else if (job.mode === 'steer') next = Math.min(next,due + STEER_GRACE_MS + 1);
     }
     if (!Number.isFinite(next)) return;
@@ -161,5 +180,5 @@ export class MessageScheduler extends EventEmitter {
     this.timer.unref();
   }
   start() { this.started = true; this.arm(); }
-  stop() { this.started = false; clearTimeout(this.timer); }
+  stop() { this.started = false; this.generation++;this.prepared.clear();this.prepareRetry.clear();clearTimeout(this.timer); }
 }
