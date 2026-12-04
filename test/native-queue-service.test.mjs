@@ -51,8 +51,8 @@ test('unsupported, delivering, failed and changed native queues cannot be edited
   await assert.rejects(f.service.changeQueued('thread',{...body,action:'start'}));assert.equal(f.mutations.length,0);
 });
 
-test('native composer mutations stay disabled until actual coordinator delivery is supported',async t=>{
-  const f=await fixture(t);delete f.service.config.nativeQueueControls;
+test('native composer mutations respect an explicit opt-out even with a corrected helper',async t=>{
+  const f=await fixture(t);f.service.config.nativeQueueControls=false;
   const row=(await f.service.queue('thread')).data[0];assert.equal(row.nativeControls,false);
   for(const action of ['edit','delete','reorder'])await assert.rejects(f.service.changeQueued('thread',{queuedId:row.id,action,text:'Do not mutate',nativeRevision:row.nativeRevision}),error=>error.code==='native_queue_unsupported');
   assert.equal(f.mutations.length,0);assert.equal(f.state().thread[0].text,'Keep context');
@@ -65,4 +65,9 @@ test('native fallback and native queue edits share the same per-thread operation
   const fallback=f.service.fallbackNative('thread',{id:'one'});await began;
   const edit=f.service.changeQueued('thread',{queuedId:row.id,action:'edit',text:'Must not race delivery',nativeRevision:row.nativeRevision});
   const rejected=assert.rejects(edit,error=>error.code==='native_queue_busy');assert.equal(f.mutations.length,0);release();await fallback;await rejected;assert.equal(f.mutations.length,0);
+});
+
+test('a connected corrected native helper exposes controls without a separate opt-in',async t=>{
+ const f=await fixture(t);delete f.service.config.nativeQueueControls;const row=(await f.service.queue('thread')).data[0];assert.equal(row.nativeControls,true);
+ await f.service.changeQueued('thread',{queuedId:row.id,action:'edit',text:'Default enabled caption',nativeRevision:row.nativeRevision});assert.equal(f.state().thread[0].text,'Default enabled caption');assert.equal(f.state().thread[0].context.prompt,'Default enabled caption');assert.equal(f.mutations.length,1);
 });
