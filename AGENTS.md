@@ -7,6 +7,7 @@ Read `README.md` for scope, `docs/ARCHITECTURE.md` for the component map, and `d
 - Work from a source Git checkout; the managed installation is not a development checkout and omits the Git history, tests, and full development dependencies.
 - Use Node.js 22.13 or later and install with `npm ci`.
 - Run `npm run check` for source/privacy checks, JavaScript syntax, local documentation targets, and automated tests.
+- Queue and request lifecycle components use checked JSDoc; `npm run check:types` is included in `check`. Keep their ports explicit. The service's compatibility accessors delegate existing callers; do not add new state owners there.
 - Run relevant browser fixtures from `CONTRIBUTING.md` for UI/transport changes.
 - Run `npm run check:package` with Python 3 for companion/package changes; it builds isolated VSIX artifacts without installing them. `npm run check` stays Node-only.
 - Rebuild `public/wire.js` and `public/channel-crypto.js` through their `build:*` commands when their source changes; do not hand-edit generated bundles.

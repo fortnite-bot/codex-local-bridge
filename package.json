@@ -19,14 +19,15 @@
     "setup": "node scripts/setup.mjs",
     "start": "node src/server.mjs",
     "test": "node --test test/*.test.mjs",
-    "check": "npm run check:release && npm run check:syntax && npm run check:docs && npm test",
+    "check": "npm run check:release && npm run check:syntax && npm run check:docs && npm run check:types && npm test",
     "check:syntax": "node scripts/check-syntax.mjs",
     "check:docs": "node scripts/check-docs.mjs",
     "check:package": "python scripts/check-package.py",
     "smoke": "node scripts/smoke.mjs",
     "build:wire": "esbuild src/wire.mjs --bundle --platform=browser --format=esm --minify --outfile=public/wire.js",
     "build:crypto": "esbuild src/channel-crypto.mjs --bundle --platform=browser --format=esm --minify --outfile=public/channel-crypto.js",
-    "check:release": "node scripts/check-release.mjs"
+    "check:release": "node scripts/check-release.mjs",
+    "check:types": "tsc --project tsconfig.json"
   },
   "dependencies": {
     "@js-temporal/polyfill": "0.5.1",
@@ -36,8 +37,10 @@
   },
   "devDependencies": {
     "@bufbuild/protobuf": "2.17.0",
+    "@types/node": "24.19.4",
     "esbuild": "0.28.2",
-    "playwright": "1.65.2"
+    "playwright": "1.65.2",
+    "typescript": "7.0.2"
   },
   "license": "MIT"
 }

@@ -1,5 +1,7 @@
 # Contributing
 
+Queue lifecycle/recovery and request/approval lifecycle live in `src/queue-lifecycle.mjs` and `src/request-lifecycle.mjs`. Their JSDoc contracts are checked by `npm run check:types` as part of `npm run check`; no TypeScript compilation is required to run the app. Add runtime regressions at the affected boundary, especially for Stop races, uncertain delivery, callback identity and disposal. Native inspector discovery belongs in `editor-owner/native-discovery.cjs`; it must not enter the core web service.
+
 Use the repository's `.editorconfig` for new edits and preserve existing local style. It matches Git's LF defaults and CRLF Windows scripts; this is not a request to reformat unrelated files. Review shared validation/queue rules before adding a second implementation.
 
 The repository owner maintains the current default branch. Use issues for reproducible bugs and focused proposals, and pull requests for reviewable changes. There is no guaranteed response time or separately supported release line. Report security issues through [SECURITY.md](SECURITY.md).

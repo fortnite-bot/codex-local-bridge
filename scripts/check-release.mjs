@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import {createHash} from 'node:crypto';
 import {ROOT, isMain, projectFiles, sourcePath} from './check-files.mjs';
 
-const allowedRoot = new Set(['README.md', '.editorconfig', 'AGENTS.md', 'LICENSE', 'SECURITY.md', 'CONTRIBUTING.md', '.gitignore', '.gitattributes', 'package.json', 'package-lock.json', 'Start-Bridge.ps1', 'Open-Bridge-VSCode.ps1', 'Connect-Phone.ps1', 'Install-Shortcuts.ps1', 'Install-Reliable-Bridge.ps1', 'Connect Phone.cmd', 'Open Codex Bridge.cmd', 'Open VS Code through Bridge.cmd']);
+const allowedRoot = new Set(['README.md', '.editorconfig', 'AGENTS.md', 'LICENSE', 'SECURITY.md', 'CONTRIBUTING.md', '.gitignore', '.gitattributes', 'package.json', 'package-lock.json', 'tsconfig.json', 'Start-Bridge.ps1', 'Open-Bridge-VSCode.ps1', 'Connect-Phone.ps1', 'Install-Shortcuts.ps1', 'Install-Reliable-Bridge.ps1', 'Connect Phone.cmd', 'Open Codex Bridge.cmd', 'Open VS Code through Bridge.cmd']);
 
 // Only this reviewed synthetic screenshot is distributable. A new capture needs
 // visual/privacy review and an explicit digest update; all other images stay blocked.
