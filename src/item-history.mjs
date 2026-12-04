@@ -5,7 +5,7 @@ const unsupported=error=>error?.code===-32601&&/thread\/items\/list.*(?:not supp
 // endpoint unimplemented. Use their full turn pages, never abbreviated summaries.
 // Cursors retain native turn positions and item identities, not mutable offsets.
 export class ItemHistory {
-  constructor(rpc){this.rpc=rpc;this.unsupportedRoutes=new Map();}
+  constructor(rpc,{completeTurn}={}){this.rpc=rpc;this.completeTurn=completeTurn;this.unsupportedRoutes=new Map();}
   async list(params){
     const epoch=this.rpc.epochFor?.(params.threadId)??this.rpc.epoch;
     if(!String(params.cursor||'').startsWith(prefix)&&(!this.unsupportedRoutes.has(params.threadId)||this.unsupportedRoutes.get(params.threadId)!==epoch)){
@@ -36,10 +36,11 @@ export class ItemHistory {
       const signature=JSON.stringify([scanDirection,nativeCursor]);if(seen.has(signature))throw Error('Native history cursor did not advance');seen.add(signature);
       const start=nativeCursor;
       const page=await this.rpc.request('thread/turns/list',{threadId,limit:1,sortDirection:scanDirection,itemsView:'full',...(start?{cursor:start}:{})});
-      const turn=page.data?.[0];if(!turn)break;
+      let turn=page.data?.[0];if(!turn)break;
       if(initialFilter&&turn.id!==filter){if(!page.nextCursor)break;if(pages===9999)throw Error('Requested turn exceeds the history scan limit');nativeCursor=page.nextCursor;continue;}
       if(expectedTurn&&turn.id!==expectedTurn)throw Error('History anchor turn is no longer available');
       if(turn.itemsView!=='full'||!Array.isArray(turn.items))throw Error('Native backend did not return full history');
+      if(this.completeTurn)turn=await this.completeTurn(threadId,turn);
       const positions={[scanDirection]:start};
       if(page.backwardsCursor)positions[scanDirection==='asc'?'desc':'asc']=page.backwardsCursor;
       let items=direction==='desc'?[...turn.items].reverse():turn.items;

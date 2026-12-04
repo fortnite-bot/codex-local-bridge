@@ -35,7 +35,8 @@ export class BridgeService extends EventEmitter {
     this.nativeFallbackIds=new Set();
     this.nativeFallbackThreads=new Set();
     this.legacyHistory = new Set();
-    this.itemHistory=new ItemHistory(rpc);
+    this.historyThreads=new Map();
+    this.itemHistory=new ItemHistory(rpc,{completeTurn:(id,turn)=>this.recoverProjectedTurn(id,turn)});
     this.waitingQueues = new Set();
     this.queueOperations = new Map();
     this.queueTimers=new Map();this.queueIdleMs=queueIdleMs;this.pausedQueues=new Set();this.settings=new Map();
@@ -197,9 +198,27 @@ export class BridgeService extends EventEmitter {
     };
   }
 
+  async recoverProjectedTurn(id,turn){
+    if(turn.status!=='completed'||!turn.items?.length||!turn.items.every(item=>['userMessage','agentMessage'].includes(item.type)&&/^item-\d+$/.test(item.id)))return turn;
+    try{
+      let thread=this.historyThreads.get(id),file=this.savedQuestions.files?.get(id);
+      if(!thread&&file?.path)thread={id,path:file.path};
+      if(!thread){({thread}=await this.rpc.request('thread/read',{threadId:id,includeTurns:false}));this.rememberHistoryThread(thread);}
+      if(!thread?.path?.endsWith('.jsonl'))return turn;
+      await this.savedQuestions.read(thread,{timeline:true});
+      return this.savedQuestions.files.get(id)?.timeline?.projectedTools.recover(turn)||turn;
+    }catch{ return turn; } // Native history remains usable if local saved data is unavailable.
+  }
+  rememberHistoryThread(thread){
+    if(!thread?.id)return;
+    this.historyThreads.set(thread.id,{id:thread.id,path:thread.path});
+    while(this.historyThreads.size>100)this.historyThreads.delete(this.historyThreads.keys().next().value);
+  }
+
   async read(id, cursor, { connect = true } = {}) {
     checkId(id);
     let { thread } = await this.rpc.request('thread/read', { threadId: id, includeTurns: false });
+    this.rememberHistoryThread(thread);
     let controlled = this.subscribed.get(id) === (this.rpc.epochFor?.(id) ?? this.rpc.epoch);
     try {
       // Reading a phone page must never acquire a saved chat's writer. We
@@ -224,7 +243,8 @@ export class BridgeService extends EventEmitter {
     if (!cursor && controlled) {
       const live = this.liveItems.get(id);
       if (live?.size) {
-        entries=mergeHistory(entries,[...live.values()].reverse().map(identify));
+        const recovered=new Set(entries.map(entry=>(entry.item||entry).bridgeRecoveredTurn).filter(Boolean));
+        entries=mergeHistory(entries,[...live.values()].reverse().filter(entry=>!recovered.has(entry.turnId)||['userMessage','agentMessage','plan'].includes(entry.item.type)).map(identify));
       }
       const latestUser=this.savedQuestions.files?.get(id)?.latestUser;
       if(latestUser && !entries.some(r=>(r.item || r).type==='userMessage'))entries.push({item:latestUser});
@@ -277,6 +297,7 @@ export class BridgeService extends EventEmitter {
   }
   publicItem(threadId,item,turnId) {
     item=this.identifyItem(threadId,item,turnId);
+    if(turnId&&!['userMessage','agentMessage'].includes(item.type))item={...item,bridgeTurnId:turnId};
     if(item.type==='imageView' || item.type==='userMessage' && item.content?.some(c=>['localImage','image'].includes(c.type))) {
       this.mediaItems.set(threadId+'/'+item.id,item);
       while(this.mediaItems.size>100)this.mediaItems.delete(this.mediaItems.keys().next().value);

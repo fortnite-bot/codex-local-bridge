@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import {HttpError} from './journal.mjs';
 import {describeCall,describeOutput,toolResults} from '../public/tool-format.js';
 import {ToolInvocations} from './tool-invocations.mjs';
+import {ProjectedToolHistory} from './projected-tool-history.mjs';
 
 const bounded = (value,limit) => typeof value === 'string' ? value.slice(0,limit) : '';
 const internalUser = /^\s*<(?:codex_internal_context|external_goal_objective|external_codex_apps_|environment_context)(?:\s|>|_)/;
@@ -12,6 +13,7 @@ export class SavedTimeline {
   constructor(threadId, redact = text => text) {
     this.redact = redact;
     this.invocations=new ToolInvocations();
+    this.projectedTools=new ProjectedToolHistory();
     this.sessions=new Map();
     this.threadId = threadId;
     this.rows = [];
@@ -26,6 +28,7 @@ export class SavedTimeline {
   add(item,at) {
     const index = this.rows.length;
     this.rows.push({turnId:this.turnId,item:{...item,id:'saved-row-'+index,startedAtMs:at}});
+    this.projectedTools.add(this.rows[index]);
     this.touch(this.rows[index].item);
     return this.rows[index].item;
   }
@@ -41,12 +44,17 @@ export class SavedTimeline {
     const at = Date.parse(record.timestamp) || null;
     if (record.type === 'event_msg') {
       if (p.type === 'task_started') this.turnId = p.turn_id;
-      if (p.type === 'user_message' && p.message && !internalUser.test(p.message)) {
-        this.add({type:'userMessage',clientId:p.client_id,content:[{type:'text',text:bounded(p.message,18000)}]},at);
-        this.messageCount++;
+      if (p.type === 'user_message' && typeof p.message==='string' && !internalUser.test(p.message)) {
+        let row;
+        if(p.message.trim()){
+          this.add({type:'userMessage',clientId:p.client_id,content:[{type:'text',text:bounded(p.message,18000)}]},at);
+          row=this.rows.at(-1);this.messageCount++;
+        }
+        if(p.message.trim()||['images','local_images','audio','local_audio'].some(key=>p[key]?.length))this.projectedTools.message(row,p.message);
       }
       if (p.type === 'agent_message' && [undefined,null,'commentary','final_answer'].includes(p.phase) && p.message) {
         this.add({type:'agentMessage',text:bounded(p.message,18000)},at);
+        this.projectedTools.message(this.rows.at(-1),p.message,p.phase);
         this.messageCount++;
       }
       if (['task_complete','task_interrupted','turn_aborted'].includes(p.type)) {

@@ -1,4 +1,5 @@
 const visibleTypes = new Set(['userMessage','agentMessage','plan','commandExecution','mcpToolCall','fileChange','dynamicToolCall','imageView','savedToolCall']);
+const nativeTools=new Set(['commandExecution','mcpToolCall','fileChange','dynamicToolCall','imageView']);
 const bounded = text => text.length > 18000 ? text.slice(0,9000) + '\n[…display shortened…]\n' + text.slice(-9000) : text;
 
 export function historyAddedVisibleItems(entries,before,rendered){
@@ -10,7 +11,7 @@ export function historyAddedVisibleItems(entries,before,rendered){
 // current history instead of replaying actions.
 export class LiveState {
   constructor(items = new Map()) { this.items = items; this.reset(); }
-  reset() { this.revisions = new Map(); this.streamId = null; this.revision = 0; this.turnRevision = 0; }
+  reset() { this.revisions = new Map(); this.recoveredTurns=new Set(); this.streamId = null; this.revision = 0; this.turnRevision = 0; }
   envelope(value) {
     if (value.streamId && value.streamId !== this.streamId) {
       this.reset(); this.streamId = value.streamId;
@@ -18,12 +19,38 @@ export class LiveState {
     this.revision = Math.max(this.revision, value.revision || 0);
   }
   snapshot(entries, revision = 0) {
+    const recovered=new Set(entries.map(entry=>(entry.item||entry).bridgeRecoveredTurn).filter(Boolean));
+    const newer=new Set([...this.items].filter(([id,item])=>nativeTools.has(item.type)&&(this.revisions.get(id)||0)>revision).map(([,item])=>item.bridgeTurnId));
+    const recoveredNewer=new Set([...this.items].filter(([id,item])=>item.bridgeRecoveredTurn&&(this.revisions.get(id)||0)>revision).map(([,item])=>item.bridgeRecoveredTurn));
+    for(const turn of recovered)if(!newer.has(turn))this.recoveredTurns.add(turn);
+    for(const [id,item]of this.items)if(nativeTools.has(item.type)&&recovered.has(item.bridgeTurnId)&&!newer.has(item.bridgeTurnId)){
+      this.items.delete(id);this.revisions.delete(id);
+    }
+    // A newer backend may provide complete native tools itself. Prefer them to
+    // recovered cards when they appear in an authoritative history snapshot.
+    const nativeTurns=new Set(entries.map(entry=>entry.item||entry).filter(item=>nativeTools.has(item.type)&&!recovered.has(item.bridgeTurnId)).map(item=>item.bridgeTurnId).filter(Boolean));
+    for(const turn of nativeTurns)if(!recoveredNewer.has(turn))this.recoveredTurns.delete(turn);
+    for(const [id,item]of this.items)if(item.bridgeRecoveredTurn&&nativeTurns.has(item.bridgeRecoveredTurn)&&(this.revisions.get(id)||0)<=revision){this.items.delete(id);this.revisions.delete(id);}
     for (const entry of entries) {
       const item = entry.item || entry;
+      if(item.bridgeRecoveredTurn&&newer.has(item.bridgeRecoveredTurn))continue;
+      if(nativeTools.has(item.type)&&recoveredNewer.has(item.bridgeTurnId))continue;
       if(item.bridgeLegacyId&&item.bridgeLegacyId!==item.id&&(this.revisions.get(item.bridgeLegacyId)||0)<=revision)this.items.delete(item.bridgeLegacyId);
       if(item.hidden){this.items.delete(item.id);continue;}
       if (!item.id || !visibleTypes.has(item.type) || (this.revisions.get(item.id) || 0) > revision) continue;
       this.items.set(item.id, item); this.revisions.set(item.id, revision);
+    }
+    // Insert restored cards between their existing message anchors. Appending
+    // them at the end of an already-open conversation would scramble history.
+    const ordered=entries.map(entry=>entry.item||entry);
+    for(let n=0;n<ordered.length;n++){
+      const item=ordered[n];if(!item.bridgeRecoveredTurn||newer.has(item.bridgeRecoveredTurn)||this.items.get(item.id)!==item)continue;
+      const current=[...this.items];const index=current.findIndex(([id])=>id===item.id);current.splice(index,1);
+      let before=-1,after=-1;
+      for(let p=n-1;p>=0;p--){after=current.findIndex(([id])=>id===ordered[p].id);if(after>=0)break;}
+      if(after<0)for(let p=n+1;p<ordered.length;p++){before=current.findIndex(([id])=>id===ordered[p].id);if(before>=0)break;}
+      current.splice(after>=0?after+1:before>=0?before:current.length,0,[item.id,item]);
+      this.items.clear();for(const [id,value]of current)this.items.set(id,value);
     }
   }
   orderSaved(){
@@ -39,6 +66,7 @@ export class LiveState {
   event(message) {
     this.envelope(message);
     const p = message.params || {}, revision = message.revision || this.revision;
+    if(this.recoveredTurns.has(p.turnId)&&(nativeTools.has(p.item?.type)||message.method==='item/commandExecution/outputDelta'))return false;
     if ((this.revisions.get(p.itemId || p.item?.id) || 0) > revision) return false;
     let item;
     if (['item/started','item/completed'].includes(message.method) && visibleTypes.has(p.item?.type)) item = p.item;
@@ -52,6 +80,7 @@ export class LiveState {
       item = { ...current, aggregatedOutput:bounded((current.aggregatedOutput || '') + (p.delta || '')) };
     }
     if (!item?.id) return false;
+    if(p.turnId&&nativeTools.has(item.type))item={...item,bridgeTurnId:p.turnId};
     this.items.set(item.id,item); this.revisions.set(item.id,revision); return true;
   }
 }
