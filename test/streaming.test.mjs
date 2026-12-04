@@ -80,6 +80,12 @@ test('confirmed native identities replace projected duplicates in an already-ope
   assert.deepEqual([...live.items.keys()],['native-message','bridge-user-stable']);
 });
 
+test('a late identity alias cannot remove a newer projected record',()=>{
+  const live=new LiveState();live.snapshot([{id:'item-2',type:'agentMessage',text:'Newer projected reply'}],5);
+  live.snapshot([{id:'old-native',bridgeLegacyId:'item-2',type:'agentMessage',text:'Older reply'}],2);
+  assert.equal(live.items.get('item-2').text,'Newer projected reply');
+});
+
 test('controlled legacy history refreshes identities on file commits without observing a foreign writer',async t=>{
   const file=fixture(t);fs.writeFileSync(file,'{}\n');let revision=0,text='Before';
   const streams=new ThreadStreams({interval:10,revision:()=>++revision,read:async()=>({thread:{id:'thread',path:file},controlled:true,nativeIdentityRefresh:true,items:[{id:'m',type:'agentMessage',text}]})});

@@ -20,7 +20,7 @@ export class LiveState {
   snapshot(entries, revision = 0) {
     for (const entry of entries) {
       const item = entry.item || entry;
-      if(item.bridgeLegacyId&&item.bridgeLegacyId!==item.id)this.items.delete(item.bridgeLegacyId);
+      if(item.bridgeLegacyId&&item.bridgeLegacyId!==item.id&&(this.revisions.get(item.bridgeLegacyId)||0)<=revision)this.items.delete(item.bridgeLegacyId);
       if(item.hidden){this.items.delete(item.id);continue;}
       if (!item.id || !visibleTypes.has(item.type) || (this.revisions.get(item.id) || 0) > revision) continue;
       this.items.set(item.id, item); this.revisions.set(item.id, revision);
