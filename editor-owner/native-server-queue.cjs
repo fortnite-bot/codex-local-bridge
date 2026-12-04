@@ -93,6 +93,14 @@ class NativeServerQueue {
     const current=this.states.get(id)?.items.find(row=>row.id===item.id);
     if(!current||JSON.stringify(current)!==JSON.stringify(item))throw failure('The native queued message changed.','native_queue_conflict');
   }
+  async hasActiveTurn(id){
+    this.check(id);
+    // Native "streaming" describes the history subscription, not generation.
+    // Read authoritative turn state only for an explicit dispatch action.
+    const {data}=await this.manager.sendRequest('thread/turns/list',{threadId:id,limit:1,sortDirection:'desc',itemsView:'notLoaded'});this.check(id);
+    if(!Array.isArray(data)||data.length>1||data.some(turn=>!validId(turn?.id)||!['completed','interrupted','failed','inProgress'].includes(turn.status)))throw failure('The native turn state is unavailable.');
+    return data[0]?.status==='inProgress';
+  }
   forget(id,item){
     const state=this.states.get(id);if(!state)return;
     const index=state.items.findIndex(row=>row===item);
@@ -120,7 +128,7 @@ class NativeServerQueue {
     return removed;
   }
   async resume(id,stillAdmitted){
-    const head=(await this.load(id),this.states.get(id)?.items[0]);if(!head||this.manager.isConversationStreaming(id))return;
+    const head=(await this.load(id),this.states.get(id)?.items[0]);if(!head||await this.hasActiveTurn(id))return;
     if(!stillAdmitted())throw failure('The native editor admission changed.','native_queue_conflict');await this.admit(id);await this.unchanged(id,head);
     if(this.states.get(id)?.items[0]?.id!==head.id)throw failure('The queue head changed.','native_queue_conflict');
     if(!stillAdmitted())throw failure('The native editor admission changed.','native_queue_conflict');
@@ -130,8 +138,8 @@ class NativeServerQueue {
   async sendNow(id,rowId,_options,send,stillAdmitted,assertExplicitAdmission){
     const found=await this.current(id,rowId);if(!found)return null;const {item,message}=found;
     const admit=async()=>{if(!stillAdmitted())throw failure('The native editor admission changed.','native_queue_conflict');await this.admit(id);await assertExplicitAdmission?.();await this.unchanged(id,item);if(!stillAdmitted())throw failure('The native editor admission changed.','native_queue_conflict');};
-    await admit();let result;
-    if(this.manager.isConversationStreaming(id)){
+    await admit();const active=await this.hasActiveTurn(id);await admit();let result;
+    if(active){
       result=await send({...message,serverQueuedMessageId:item.id},item.clientUserMessageId,admit);
       if(result?.status!=='sent')throw failure('The queued steer was not confirmed.','delivery_unknown');
       this.check(id);const deleted=await this.manager.sendRequest('thread/queue/delete',{threadId:id,queuedSubmissionId:rowId});
