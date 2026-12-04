@@ -97,7 +97,8 @@ try{
   const homeA=page.locator('.attention-card').filter({hasText:'Home question A'}),homeB=page.locator('.attention-card').filter({hasText:'Home question B'});
   await homeA.getByRole('button',{name:'Dismiss question for Permission fixture',exact:true}).click();
   await homeB.getByRole('button',{name:'Dismiss question for Other fixture',exact:true}).click();
-  await page.getByRole('heading',{name:'Saved for later',exact:true}).waitFor();assert.equal(rpc.sent.length,5);
+  await page.locator('#home-attention summary').filter({hasText:'Saved for later (2)'}).waitFor();assert.equal(rpc.sent.length,5);
+  await page.locator('#home-attention summary').click();
   await page.locator('.attention-card').filter({hasText:'Permission fixture'}).getByRole('button',{name:'Answer',exact:true}).click();
   const savedQuestion=page.locator('form.approval').filter({hasText:'Home question A'});await savedQuestion.waitFor();await savedQuestion.locator('textarea').fill('Keep while dismissed');
   await savedQuestion.getByRole('button',{name:'Dismiss this request',exact:true}).click();await push();
@@ -105,7 +106,7 @@ try{
   if(process.argv.includes('--screenshot'))await page.screenshot({path:'runtime/collapsed-question-fixture.png'});
   await savedQuestion.getByRole('button',{name:'Open dismissed request',exact:true}).click();assert.equal(await savedQuestion.locator('textarea').inputValue(),'Keep while dismissed');
   await savedQuestion.getByRole('button',{name:'Dismiss this request',exact:true}).click();await page.locator('#back').click();
-  await page.goto(origin+'/');await page.getByRole('heading',{name:'Saved for later',exact:true}).waitFor();assert.equal(new URL(page.url()).search,'');
+  await page.goto(origin+'/');await page.locator('#home-attention summary').filter({hasText:'Saved for later (2)'}).waitFor();assert.equal(new URL(page.url()).search,'');
   ask('new-home','item/tool/requestUserInput',{questions:[{id:'new-home',question:'Only one chat needs an answer'}]});
   await page.waitForURL('**/?chat=fixture');await page.locator('form.approval').filter({hasText:'Only one chat needs an answer'}).waitFor();
   await page.locator('#back').click();await push();await page.locator('#home-attention').waitFor({state:'visible'});assert.equal(new URL(page.url()).search,'');
