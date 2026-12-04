@@ -69,11 +69,18 @@ try{
   assert.equal(await page.locator('#owner-note').count(),0);assert.equal(await page.locator('#composer-usage').count(),0);
   await page.locator('#composer-more').click();await page.locator('#schedule').click();
   const maximum=await page.locator('#schedule-time').getAttribute('max');assert.ok(maximum);
-  await page.locator('#schedule-when').selectOption('reset');await page.waitForFunction(()=>!document.getElementById('save-schedule').disabled);
-  const resetValue=await page.locator('#schedule-time').inputValue();assert.ok(resetValue);
-  const zone=await page.locator('#schedule-zone').textContent();assert.ok(zone.includes('Europe/Amsterdam'));
   const {localScheduleValue}=await import('../public/schedule-time.js');
-  assert.equal(resetValue,localScheduleValue(new Date((reset+60)*1000),'Europe/Amsterdam'));
+  for(const seconds of [0,17]){
+    reset=Math.floor(Date.now()/60000)*60+3600+seconds;
+    await page.locator('#schedule-when').selectOption('custom');
+    await page.locator('#schedule-when').selectOption('reset');await page.waitForFunction(()=>!document.getElementById('save-schedule').disabled);
+    const resetValue=await page.locator('#schedule-time').inputValue();assert.ok(resetValue);
+    // datetime-local serializes a whole minute without :00. Compare its exact
+    // wall-clock value, including nonzero seconds, independently of that spelling.
+    const expected=Date.parse(localScheduleValue(new Date((reset+60)*1000),'Europe/Amsterdam')+'Z');
+    assert.ok(Number.isFinite(expected));assert.equal(Date.parse(resetValue+'Z'),expected);
+  }
+  const zone=await page.locator('#schedule-zone').textContent();assert.ok(zone.includes('Europe/Amsterdam'));
   await page.locator('#schedule-when').selectOption('now');assert.equal(await page.locator('#schedule-time').isDisabled(),true);
   await page.locator('#save-schedule').click();await page.locator('#schedule-dialog').waitFor({state:'hidden'});
   assert.equal(scheduled.length,1);assert.equal(scheduled[0].timing,'now');

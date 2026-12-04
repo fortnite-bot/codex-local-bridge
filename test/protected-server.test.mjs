@@ -5,6 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import net from 'node:net';
 import crypto from 'node:crypto';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -107,6 +108,16 @@ test(
   { skip: process.platform !== 'win32', timeout: 150000 },
   async (t) => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-protected-server-'));
+    const eventLoop = monitorEventLoopDelay({ resolution: 20 }),
+      diagnostics = {
+        node: process.version,
+        helperStages: [],
+        fetchFailures: [],
+        childStderrBytes: 0,
+        childStderrCodes: []
+      };
+    eventLoop.enable();
+    let completed = false;
     let child,
       holdNextQueueAdd = false,
       releaseHeldQueue,
@@ -116,7 +127,18 @@ test(
     const backend = new WebSocketServer({ host: '127.0.0.1', port: 0 });
     await once(backend, 'listening');
     t.after(async () => {
-      if (child && child.exitCode === null) {
+      eventLoop.disable();
+      if (!completed)
+        t.diagnostic(
+          JSON.stringify({
+            ...diagnostics,
+            childExitCode: child?.exitCode ?? null,
+            childSignal: child?.signalCode ?? null,
+            eventLoopMaxMs: Math.round(eventLoop.max / 1e6),
+            backendMethods: backendCalls.slice(-8)
+          })
+        );
+      if (child && child.exitCode === null && child.signalCode === null) {
         const exited = once(child, 'exit');
         child.kill();
         await exited;
@@ -209,8 +231,16 @@ test(
         APPDATA: path.join(root, 'fake-appdata'),
         CODEX_HOME: path.join(root, 'fake-codex')
       },
-      stdio: 'ignore',
+      stdio: ['ignore', 'ignore', 'pipe'],
       windowsHide: true
+    });
+    child.stderr.on('data', (bytes) => {
+      diagnostics.childStderrBytes += bytes.length;
+      for (const code of bytes
+        .toString('utf8')
+        .match(/ERR_[A-Z_]{1,60}|E(?:ADDRINUSE|CONNRESET|PIPE|NOENT|ACCES|TIMEDOUT)/g) || [])
+        if (!diagnostics.childStderrCodes.includes(code) && diagnostics.childStderrCodes.length < 8)
+          diagnostics.childStderrCodes.push(code);
     });
     const base = 'http://127.0.0.1:' + port,
       headers = {
@@ -218,6 +248,48 @@ test(
         Origin: base,
         'Content-Type': 'application/json'
       };
+    const helperFetch = async (input, options) => {
+      const pathname = new URL(input).pathname,
+        started = performance.now();
+      try {
+        return await fetch(input, options);
+      } catch (error) {
+        if (diagnostics.fetchFailures.length < 8)
+          diagnostics.fetchFailures.push({
+            path: pathname,
+            elapsedMs: Math.round(performance.now() - started),
+            name: error.name,
+            code: error.cause?.code ?? error.code ?? null,
+            requestBytes: error.cause?.socket?.bytesWritten ?? null,
+            responseBytes: error.cause?.socket?.bytesRead ?? null
+          });
+        throw error;
+      }
+    };
+    const deviceRequest = async (target, value, binary) => {
+      const started = performance.now();
+      try {
+        const result = await localDeviceRequest(runtime, target, value, binary, {
+          fetch: helperFetch
+        });
+        if (diagnostics.helperStages.length < 16)
+          diagnostics.helperStages.push({
+            path: target,
+            elapsedMs: Math.round(performance.now() - started),
+            ok: true
+          });
+        return result;
+      } catch (error) {
+        if (diagnostics.helperStages.length < 16)
+          diagnostics.helperStages.push({
+            path: target,
+            elapsedMs: Math.round(performance.now() - started),
+            ok: false,
+            code: error.code ?? null
+          });
+        throw error;
+      }
+    };
     let status;
     for (let deadline = Date.now() + 110000; Date.now() < deadline;) {
       try {
@@ -271,8 +343,8 @@ test(
     });
     assert.equal(forged.status, 403);
     assert.equal(backendCalls.filter((m) => m === 'thread/read').length, readsBefore);
-    const first = await localDeviceRequest(runtime, '/api/schedules', body),
-      duplicate = await localDeviceRequest(runtime, '/api/schedules', body);
+    const first = await deviceRequest('/api/schedules', body),
+      duplicate = await deviceRequest('/api/schedules', body);
     assert.deepEqual(duplicate, first);
     const list = await (await fetch(base + '/api/schedules', { headers })).json();
     assert.equal(list.data.length, 1);
@@ -314,17 +386,12 @@ test(
         'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==',
         'base64'
       ),
-      image = await localDeviceRequest(runtime, '/api/uploads', { mime: 'image/png' }, png),
+      image = await deviceRequest('/api/uploads', { mime: 'image/png' }, png),
       file = path.join(runtime, 'uploads', image.id);
     assert.ok(isProtected(fs.readFileSync(file)));
     assert.deepEqual(readProtectedFile(file, cipher), png);
     await assert.rejects(
-      localDeviceRequest(
-        runtime,
-        '/api/uploads',
-        { mime: 'image/png' },
-        Buffer.from('not an image')
-      ),
+      deviceRequest('/api/uploads', { mime: 'image/png' }, Buffer.from('not an image')),
       (error) => error.status === 415
     );
     const privateKey = crypto.createPrivateKey(
@@ -380,7 +447,7 @@ test(
         body: queuedBody,
         proof: await proof(target, queuedBody)
       }),
-      fallback = await localDeviceRequest(runtime, target, queuedBody);
+      fallback = await deviceRequest(target, queuedBody);
     assert.deepEqual(fallback, accepted);
     assert.equal(queued.length, 1);
     assert.equal(backendCalls.filter((method) => method === 'thread/queue/add').length, 1);
@@ -543,7 +610,7 @@ test(
     assert.equal(revoked.status, 200);
     await closed;
     await assert.rejects(
-      localDeviceRequest(runtime, target, { ...queuedBody, requestId: crypto.randomUUID() }),
+      deviceRequest(target, { ...queuedBody, requestId: crypto.randomUUID() }),
       /was revoked/
     );
     assert.equal(queued.length, 2);
@@ -553,5 +620,6 @@ test(
       'Shared account read access remains separate from device control revocation.'
     );
     assert.equal((await fetch(base + '/api/storage-key', { headers })).status, 404);
+    completed = true;
   }
 );
