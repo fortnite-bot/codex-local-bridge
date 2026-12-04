@@ -19,12 +19,21 @@ const operational = new Set([
   'supervisor.json',
   'startup.json',
   'installation.json',
+  'installed-location.json',
+  'maintenance.json',
   'restore-review.json',
   'storage-policy.json'
 ]);
 export function protectDiagnostics(runtime, cipher) {
   let protectedCount = 0;
-  for (const name of ['web.log', 'web.log.1', 'bridge.log', 'bridge.log.1']) {
+  for (const name of [
+    'web.log',
+    'web.log.1',
+    'web.log.previous',
+    'bridge.log',
+    'bridge.log.1',
+    'bridge.log.previous'
+  ]) {
     const file = path.join(runtime, name);
     if (!fs.existsSync(file)) continue;
     const stat = fs.lstatSync(file);
