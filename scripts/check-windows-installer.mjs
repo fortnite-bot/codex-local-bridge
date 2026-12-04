@@ -143,17 +143,45 @@ try {
       return { deferred: false, reason: 'explicit_fixture_cleanup' };
     }
   }
-  const port = new FixturePort(),
-    phonePolicy = {
-      enabled: true,
-      available() {
-        return this.enabled;
-      },
-      disable() {
-        this.enabled = false;
-        return { disabled: true };
-      }
-    };
+  const port = new FixturePort();
+  const sentinelScript = nativeSentinel,
+    sentinelNode = path.join(bundle, 'bin/node.exe');
+  const sentinelCreation = await port.creation(
+    unrelated.pid,
+    sentinelNode,
+    sentinelScript,
+    'synthetic'
+  );
+  const originalProof = await port.inspect(
+    { pid: unrelated.pid, node: sentinelNode, script: sentinelScript, creation: sentinelCreation },
+    { id: 'synthetic' }
+  );
+  const earlierCreation = new Date(Date.parse(sentinelCreation) - 1000)
+    .toISOString()
+    .replace(/(\.\d{3})Z$/, '$10000Z');
+  const reusedProof = await port.inspect(
+    { pid: unrelated.pid, node: sentinelNode, script: sentinelScript, creation: earlierCreation },
+    { id: 'synthetic' }
+  );
+  requireValue(
+    originalProof.alive &&
+      originalProof.owned &&
+      !reusedProof.alive &&
+      reusedProof.pidAlive &&
+      reusedProof.recordEnded,
+    'Recorded-process identity was confused with a reused PID'
+  );
+  requireValue(unrelated.exitCode === null, 'PID identity inspection ended a fixture');
+  const phonePolicy = {
+    enabled: true,
+    available() {
+      return this.enabled;
+    },
+    disable() {
+      this.enabled = false;
+      return { disabled: true };
+    }
+  };
   const discovery = {
     editors: [
       { id: 'synthetic-editor', path: path.join(bundle, 'bin/node.exe'), label: 'Synthetic editor' }
@@ -573,6 +601,7 @@ try {
       artifactVersion: manifest.version,
       checks: [
         'packaged_runtime',
+        'ended_record_identity_does_not_control_reused_pid',
         'owned_start_singleton',
         'compiled_background_entrypoint_respects_stop',
         'durable_stop',

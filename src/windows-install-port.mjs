@@ -34,12 +34,18 @@ export class WindowsInstallPort {
     if (
       !record ||
       !Number.isSafeInteger(record.pid) ||
+      record.pid < 1 ||
       typeof record.node !== 'string' ||
+      !path.isAbsolute(record.node) ||
       typeof record.script !== 'string' ||
-      typeof record.creation !== 'string'
+      !path.isAbsolute(record.script) ||
+      typeof record.creation !== 'string' ||
+      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}Z$/.test(record.creation) ||
+      !Number.isFinite(Date.parse(record.creation)) ||
+      new Date(record.creation).toISOString() !== record.creation.slice(0, 23) + 'Z'
     )
       return { alive: true, owned: false };
-    return JSON.parse(
+    const proof = JSON.parse(
       (
         await this.tool('inspect', [
           String(record.pid),
@@ -51,7 +57,15 @@ export class WindowsInstallPort {
         ])
       ).stdout
     );
+    // alive refers to the recorded identity. An independently queried, different
+    // creation time proves that identity ended, even while the PID is reused.
+    return {
+      ...proof,
+      pidAlive: proof.alive,
+      alive: proof.recordEnded === true ? false : proof.alive
+    };
   }
+
   async processState(pid) {
     if (!Number.isSafeInteger(pid) || pid < 1) throw Error('Invalid maintenance owner.');
     return JSON.parse((await this.tool('process-state', [String(pid)])).stdout);

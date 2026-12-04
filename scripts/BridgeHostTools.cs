@@ -62,7 +62,7 @@ class BridgeHostTools {
   if(a.Length==2&&a[0]=="process-info"){int pid;if(!Int32.TryParse(a[1],out pid)||pid<1)throw new ArgumentException();using(var p=Process.GetProcessById(pid))Print(new{creation=p.StartTime.ToUniversalTime().ToString("o")});return 0;}
   if(a.Length==7&&a[0]=="inspect"){
    int pid;if(!Int32.TryParse(a[1],out pid)||pid<1)throw new ArgumentException();ProcessIdentity state;try{state=Identity(pid);}catch(ArgumentException){state=new ProcessIdentity(){alive=false};}
-   bool matched=state.alive&&SameFile(state.executable,a[2])&&(a[5]=="-"||state.creation==a[5]);Print(new{alive=state.alive,owned=matched,creation=state.creation,commandVerified=false,authenticatedRoleRequired=true});return 0;
+   bool matched=state.alive&&SameFile(state.executable,a[2])&&(a[5]=="-"||state.creation==a[5]);bool recordEnded=!state.alive||(a[5]!="-"&&state.creation!=a[5]);Print(new{alive=state.alive,owned=matched,creation=state.creation,recordEnded=recordEnded,commandVerified=false,authenticatedRoleRequired=true});return 0;
   }
   if(a.Length==4&&a[0]=="configure-vsix"){
    using(var input=ZipFile.OpenRead(a[1]))using(var stream=new FileStream(a[2],FileMode.CreateNew,FileAccess.Write))using(var output=new ZipArchive(stream,ZipArchiveMode.Create)){
