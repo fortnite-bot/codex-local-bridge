@@ -2,23 +2,16 @@ import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { HttpError } from './journal.mjs';
-import { SavedQuestions, validateQuestionAnswers } from './saved-questions.mjs';
+import {SavedQuestions} from './saved-questions.mjs';
+import {QueueLifecycle} from './queue-lifecycle.mjs';
+import {RequestLifecycle} from './request-lifecycle.mjs';
+import {checkId,checkText} from './validation.mjs';
+export {checkId,checkText} from './validation.mjs';
 import {messageInput} from './uploads.mjs';
 import {ItemHistory} from './item-history.mjs';
-import {reviewPermissions,approvalChoices} from '../public/permission-profile.js';
 import {mergeHistory} from './merge-history.mjs';
 
 const textInput = text => [{ type: 'text', text, text_elements: [] }];
-const requestKey = id => JSON.stringify(id);
-export function checkText(text) {
-  if (typeof text !== 'string' || !text.trim() || text.length > 50000) throw new HttpError(400, 'Enter a message of 1–50,000 characters.');
-  return text;
-}
-export function checkId(id) {
-  if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,120}$/.test(id)) throw new HttpError(400, 'Invalid chat or turn ID.');
-  return id;
-}
-
 export function limitOutput(value) {
   if (Array.isArray(value)) return value.map(limitOutput);
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, limitOutput(v)]));
@@ -28,24 +21,32 @@ export function limitOutput(value) {
 
 export class BridgeService extends EventEmitter {
   constructor(rpc, config, { savedQuestions = new SavedQuestions(), requestScope=crypto.randomUUID(), queueIdleMs=60000,editorQueue,editorDrafts,editorHosts,journal } = {}) {
-    super();this.disposed=false;this.rpcListeners=[];const listen=(event,listener)=>{rpc.on(event,listener);this.rpcListeners.push([event,listener]);}; this.rpc = rpc; this.config = config; this.subscribed = new Map();
+    super();
+    this.disposed=false;
+    this.rpcListeners=[];
+    const listen=(event,listener)=>{
+      rpc.on(event,listener);
+      this.rpcListeners.push([event,listener]);
+    };
+    this.rpc=rpc;
+    this.config=config;
+    this.subscribed=new Map();
     this.savedQuestions = savedQuestions;
     this.editorQueue=editorQueue;
     this.editorHosts=editorHosts;
     this.journal=journal;
     this.editorDrafts=editorDrafts;
-    this.nativeFallbackIds=new Set();
-    this.nativeFallbackThreads=new Set();
     this.legacyHistory = new Set();
     this.historyThreads=new Map();
     this.itemHistory=new ItemHistory(rpc,{completeTurn:(id,turn)=>this.recoverProjectedTurn(id,turn)});
-    this.waitingQueues = new Set();this.acceptedQueueThreads=new Set();
-    this.queueOperations = new Map();
-    this.queueTimers=new Map();this.queueIdleMs=queueIdleMs;this.pausedQueues=new Set();this.stoppedQueueTurns=new Map();this.queueIntentVersions=new Map();this.queueRecovery=null;this.recoveringQueues=false;this.settings=new Map();
+    this.queues=new QueueLifecycle({rpc,config,getEditorQueue:()=>this.editorQueue,getEditorHosts:()=>this.editorHosts,queueIdleMs,activeTurn:id=>this.activeTurn(id),attach:id=>this.attach(id),isDisposed:()=>this.disposed});
+    this.queues.on('event',event=>this.emit('event',event));
+    this.settings=new Map();
     this.mediaItems=new Map();
-    this.requestScope=requestScope;
-    this.savedResolved=params=>this.emit('event',{method:'bridge/requestResolved',params});savedQuestions.on('resolved',this.savedResolved);
-    this.active = new Map(); this.liveItems = new Map(); this.approvals = new Map(); this.requestIds = new Map(); this.answering = new Map();
+    this.requests=new RequestLifecycle({rpc,savedQuestions,requestScope,read:id=>this.read(id),send:(id,input)=>this.send(id,input)});
+    this.requests.on('event',event=>this.emit('event',event));
+    this.active = new Map();
+    this.liveItems = new Map();
     listen('routeChanged',id=>{
       this.subscribed.delete(id);this.active.delete(id);this.liveItems.delete(id);this.settings.delete(id);
       this.emit('event',{method:'bridge/ownerChanged',params:{threadId:id,connected:Boolean(rpc.hub?.routes.has(id))}});
@@ -55,20 +56,15 @@ export class BridgeService extends EventEmitter {
       if (m.method.startsWith('codex/event/')) return;
       const p = m.params || {};
       if(m.method==='thread/settings/updated' && p.threadId)this.settings.set(p.threadId,p.threadSettings);
-      if(m.method==='turn/started' && p.threadId){this.cancelQueueDeadline(p.threadId);if(this.pausedQueues.has(p.threadId)&&p.turn?.id&&p.turn.id!==this.stoppedQueueTurns.get(p.threadId)){this.resumeQueue(p.threadId);if(this.acceptedQueueThreads.has(p.threadId))this.waitingQueues.add(p.threadId);}}
-      if(m.method==='thread/queue/changed' && p.threadId && !this.pausedQueues.has(p.threadId)){
-        this.waitingQueues.add(p.threadId);this.advanceQueue(p.threadId);
-      }
+      if(m.method==='turn/started' && p.threadId)this.queues.started(p.threadId,p.turn?.id);
+      if(m.method==='thread/queue/changed' && p.threadId)this.queues.changed(p.threadId);
       if (m.method === 'thread/status/changed' && ['idle','notLoaded'].includes(p.status?.type)) {
         this.active.delete(p.threadId);
-        if(p.status.type==='idle'&&this.waitingQueues.has(p.threadId))this.advanceQueue(p.threadId);
+        if(p.status.type==='idle')this.queues.idle(p.threadId);
       }
       if (m.method === 'turn/started' && p.threadId) this.active.set(p.threadId, p.turn);
       if (m.method === 'turn/completed' && p.threadId && this.active.get(p.threadId)?.id === p.turn?.id) this.active.delete(p.threadId);
-      if (m.method === 'turn/completed' && p.threadId) {
-        if (p.turn?.status === 'completed') {if(this.waitingQueues.has(p.threadId))this.advanceQueue(p.threadId);}
-        else this.pauseQueue(p.threadId,p.turn?.id);
-      }
+      if(m.method==='turn/completed' && p.threadId)this.queues.completed(p.threadId,p.turn?.id,p.turn?.status);
       if (p.threadId && m.method === 'item/started' && p.item?.id) {
         let live = this.liveItems.get(p.threadId);
         if (!live) this.liveItems.set(p.threadId, live = new Map());
@@ -93,50 +89,41 @@ export class BridgeService extends EventEmitter {
       const live = this.liveItems.get(p.threadId);
       while (live?.size > 60) live.delete(live.keys().next().value);
       while (this.liveItems.size > 100) this.liveItems.delete(this.liveItems.keys().next().value);
-      if (m.method === 'serverRequest/resolved') {
-        const key = requestKey(p.requestId), id = this.requestIds.get(key);
-        if (id) {
-          const request = this.approvals.get(id);
-          this.approvals.delete(id); this.requestIds.delete(key);
-          this.answering.get(id)?.resolve({ status: 'answered' });
-          this.emit('event', { method:'bridge/requestResolved', params:{ threadId:request?.params?.threadId, id } });
-        }
-      }
+      if(m.method==='serverRequest/resolved')this.requests.resolve(p.requestId);
       this.emit('event', m);
     });
-    const receiveRequest=m=>{
-      // Replays retain the card and draft. A changed callback or engine scope
-      // receives a different browser ID, even if a native request ID is reused.
-      const key = requestKey(m.id), previous = this.requestIds.get(key);
-      if (previous && this.approvals.get(previous)?.method === m.method && JSON.stringify(this.approvals.get(previous)?.params) === JSON.stringify(m.params)) return;
-      if (previous) { this.approvals.delete(previous); this.answering.get(previous)?.reject(new HttpError(409, 'This question has changed. Refresh the chat.')); }
-      const id = 'request_'+crypto.createHash('sha256').update(JSON.stringify([this.requestScope,m.id,m.method,m.params])).digest('hex').slice(0,40); this.requestIds.set(key, id);
-      this.approvals.set(id, { id, rpcId: m.id, method: m.method, params: m.params, status: 'pending', receivedAt: new Date().toISOString() });
-      this.emit('event', { method: 'bridge/approval', params: { threadId:m.params?.threadId } });
-    };
-    listen('request',receiveRequest);
-    listen('requestsSnapshot',({threadIds,requestIds,complete=true})=>{
-      const threads=new Set(threadIds),pending=new Set(requestIds.map(requestKey));
-      for(const [id,request]of this.approvals){
-        let scope;try{scope=typeof request.rpcId==='string'?JSON.parse(request.rpcId):null;}catch{}
-        if(scope?.[0]!=='owner'||!threads.has(request.params?.threadId)||pending.has(requestKey(request.rpcId)))continue;
-        if(!complete){if(request.status==='pending'){request.status='unverified';this.emit('event',{method:'bridge/approval',params:{threadId:request.params.threadId}});}continue;}
-        this.approvals.delete(id);this.requestIds.delete(requestKey(request.rpcId));this.answering.get(id)?.resolve({status:'answered'});
-        this.emit('event',{method:'bridge/requestResolved',params:{threadId:request.params.threadId,id}});
-      }
-    });
+    listen('request',m=>this.requests.receive(m));
+    listen('requestsSnapshot',snapshot=>this.requests.snapshot(snapshot));
     // An owner can reconnect before backend recovery constructs this service.
     // Restore its still-pending callbacks after installing the live listener.
-    for(const request of rpc.pendingRequests?.()||[])receiveRequest(request);
+    for(const request of rpc.pendingRequests?.()||[])this.requests.receive(request);
     listen('disconnected', () => {
-      for(const id of this.queueTimers.keys())this.cancelQueueDeadline(id);
-      for (const pending of this.answering.values()) pending.reject(new HttpError(503, 'Connection lost while sending the answer. Reconnect and check the question before trying again.', 'delivery_unknown'));
-      this.requestIds.clear();
-      this.requestScope=crypto.randomUUID();
-      this.subscribed.clear(); this.active.clear(); this.liveItems.clear(); this.approvals.clear();
+      this.queues.disconnect();
+      this.requests.disconnect();
+      this.subscribed.clear();
+      this.active.clear();
+      this.liveItems.clear();
       this.emit('event', { method: 'bridge/disconnected', params: {} });
     });
   }
+
+  // Compatibility accessors keep current callers on one state owner. New code
+  // should use the queue/request component rather than adding service maps.
+  get waitingQueues(){return this.queues.waitingQueues;}
+  get acceptedQueueThreads(){return this.queues.acceptedQueueThreads;}
+  get queueOperations(){return this.queues.queueOperations;}
+  get queueTimers(){return this.queues.queueTimers;}
+  get pausedQueues(){return this.queues.pausedQueues;}
+  get stoppedQueueTurns(){return this.queues.stoppedQueueTurns;}
+  get queueIntentVersions(){return this.queues.queueIntentVersions;}
+  get queueRecovery(){return this.queues.queueRecovery;}
+  get recoveringQueues(){return this.queues.recoveringQueues;}
+  get nativeFallbackIds(){return this.queues.nativeFallbackIds;}
+  get nativeFallbackThreads(){return this.queues.nativeFallbackThreads;}
+  get queueIdleMs(){return this.queues.queueIdleMs;}
+  get approvals(){return this.requests.approvals;}
+  get requestIds(){return this.requests.requestIds;}
+  get answering(){return this.requests.answering;}
 
   async list(cursor, search) {
     const result = await this.rpc.request('thread/list', {
@@ -323,9 +310,7 @@ export class BridgeService extends EventEmitter {
     return {...previous,...history,queue,nativeDraft:this.editorDrafts?.read(thread.id)||null,goal:goal || null,approvals:this.approvalViews(thread.id).concat(savedApprovals)};
   }
 
-  approvalViews(threadId){
-    return [...this.approvals.values()].filter(request=>request.params?.threadId===threadId).map(({rpcId,...request})=>({...request,status:request.status==='pending'&&this.rpc.canRespond&&!this.rpc.canRespond(rpcId)?'offline':request.status}));
-  }
+  approvalViews(threadId) { return this.requests.views(threadId); }
 
   async queue(id, cursor) {
     checkId(id);
@@ -475,151 +460,27 @@ export class BridgeService extends EventEmitter {
     return { threadId: id, turnId: result.turn.id, status: result.turn.status };
   }
 
-  withQueue(id, action) {
-    const previous=this.queueOperations.get(id) || Promise.resolve();
-    const next=previous.catch(()=>{}).then(action);
-    this.queueOperations.set(id,next);
-    return next.finally(()=>{if(this.queueOperations.get(id)===next)this.queueOperations.delete(id);});
-  }
+  withQueue(...args) { return this.queues.withQueue(...args); }
 
   dispose() {
     if(this.disposed)return;this.disposed=true;
     for(const [event,listener]of this.rpcListeners)this.rpc.off(event,listener);this.rpcListeners=[];
-    this.savedQuestions.off('resolved',this.savedResolved);this.removeAllListeners();
-    for(const id of this.queueTimers.keys())this.cancelQueueDeadline(id);this.waitingQueues.clear();this.acceptedQueueThreads.clear();
-    for(const pending of this.answering.values())pending.reject(new HttpError(503,'Connection changed while sending the answer. Refresh before retrying.','delivery_unknown'));
+    this.requests.dispose();
+    this.queues.dispose();
+    this.removeAllListeners();
   }
-  queueCanAdvance(id) {return !this.disposed&&!this.recoveringQueues&&this.waitingQueues.has(id)&&!this.pausedQueues.has(id);}
+  queueCanAdvance(...args) { return this.queues.queueCanAdvance(...args); }
 
-  pauseQueue(id,turnId) {
-    this.queueIntentVersions.set(id,(this.queueIntentVersions.get(id)||0)+1);
-    this.waitingQueues.delete(id);this.pausedQueues.add(id);if(turnId)this.stoppedQueueTurns.set(id,turnId);this.cancelQueueDeadline(id);
-  }
-  resumeQueue(id) {
-    this.queueIntentVersions.set(id,(this.queueIntentVersions.get(id)||0)+1);
-    const paused=this.pausedQueues.delete(id);this.stoppedQueueTurns.delete(id);
-    if(paused)this.emit('event',{method:'bridge/queueResumed',params:{threadId:id}});
-  }
+  pauseQueue(...args) { return this.queues.pauseQueue(...args); }
+  resumeQueue(...args) { return this.queues.resumeQueue(...args); }
 
-  cancelQueueDeadline(id) {
-    clearTimeout(this.queueTimers.get(id)?.timer);
-    this.queueTimers.delete(id);
-  }
+  cancelQueueDeadline(...args) { return this.queues.cancelQueueDeadline(...args); }
 
-  advanceQueue(id) {
-    this.withQueue(id,async()=>{
-      if (!this.queueCanAdvance(id)) return;
-      if (await this.activeTurn(id)) {this.cancelQueueDeadline(id);return;}
-      const {data}=await this.rpc.request('thread/queue/list',{threadId:id,limit:1});
-      if(!this.queueCanAdvance(id))return;
-      if (!data.length) {this.waitingQueues.delete(id);this.acceptedQueueThreads.delete(id);this.nativeFallbackThreads.delete(id);this.cancelQueueDeadline(id);return;}
-      if(this.nativeFallbackIds.has(data[0].clientUserMessageId) || this.nativeFallbackThreads.has(id)){
-        this.cancelQueueDeadline(id);
-        await this.rpc.request('thread/queue/start',{threadId:id,queuedSubmissionId:data[0].id});
-        return;
-      }
-      if (this.queueTimers.get(id)?.queuedId===data[0].id) return;
-      this.cancelQueueDeadline(id);
-      // The native consumer gets a full idle minute before the Bridge helps.
-      // Atomically start the existing submission so two clients cannot duplicate it.
-      const queuedId=data[0].id;
-      const timer=setTimeout(()=>{
-        this.queueTimers.delete(id);
-        this.withQueue(id,async()=>{
-          if(!this.queueCanAdvance(id) || await this.activeTurn(id))return;
-          const page=await this.rpc.request('thread/queue/list',{threadId:id,limit:1});
-          if(!this.queueCanAdvance(id)||page.data[0]?.id!==queuedId)return;
-          await this.rpc.request('thread/queue/start',{threadId:id,queuedSubmissionId:queuedId});
-        }).catch(e=>this.emit('event',{method:'bridge/queueDeferred',params:{threadId:id,message:e.message}}));
-      },this.queueIdleMs);
-      timer.unref?.();
-      this.queueTimers.set(id,{timer,queuedId});
-    }).catch(()=>{});
-  }
+  advanceQueue(...args) { return this.queues.advanceQueue(...args); }
 
-  recoverQueues(entries) {
-    if(this.queueRecovery)return this.queueRecovery;
-    this.recoveringQueues=true;
-    const recovery=this.restoreQueues([...entries]).catch(error=>{for(const id of this.waitingQueues)this.pauseQueue(id);throw error;});
-    this.queueRecovery=recovery.finally(()=>{
-      this.recoveringQueues=false;this.queueRecovery=null;
-      for(const id of this.waitingQueues)if(!this.pausedQueues.has(id))this.advanceQueue(id);
-    });
-    return this.queueRecovery;
-  }
+  recoverQueues(...args) { return this.queues.recoverQueues(...args); }
 
-  async restoreQueues(entries) {
-    // A web restart can drop the completion listener while Codex is still
-    // running. Only resume observing queues this Bridge previously accepted.
-    const intents=new Map();
-    const ordered=entries.filter(entry=>entry.state==='complete').sort((a,b)=>String(a.requestedAt||a.at||'').localeCompare(String(b.requestedAt||b.at||'')));
-    for(const entry of ordered){
-      const match=/^(stop|send|queue|goal|resume-goal):([a-zA-Z0-9_-]{1,120})$/.exec(entry.operation||'');if(!match)continue;
-      const [,operation,id]=match,status=entry.result?.status;
-      if(operation==='stop'&&['stop_requested','goal_paused'].includes(status))intents.set(id,{paused:true,turnId:entry.result.turnId});
-      else if(intents.has(id)&&((operation==='send'&&status==='queued')||(operation==='queue'&&status==='start')||status==='goal_resumed'))intents.set(id,{...intents.get(id),paused:false});
-    }
-    for(const [id,intent]of intents)if(intent.paused)this.pauseQueue(id,intent.turnId);else this.resumeQueue(id);
-    const accepted=new Map();
-    for (const {state,result} of entries) {
-      if (state!=='complete' || result?.status!=='queued') continue;
-      // Remember the explicit Bridge Queue even if its native owner reconnects
-      // after the loaded-thread snapshot. This alone never starts a message;
-      // a later authoritative new native turn can re-arm its idle observer.
-      this.acceptedQueueThreads.add(result.threadId);
-      const ids=accepted.get(result.threadId) || new Set();
-      ids.add(result.queuedId);accepted.set(result.threadId,ids);
-    }
-    const nativeFailures=new Set(await this.editorQueue?.failedThreads?.()||[]);if(this.disposed)return;
-    if (!accepted.size&&!nativeFailures.size) return;
-    const inspected=new Set();
-    const inspect=async(id,observeQueue)=>{
-      const intentVersion=this.queueIntentVersions.get(id)||0;
-      try{
-        if(observeQueue){try{await this.attach(id);}catch(error){if(error.code==='other_owner')return;throw error;}}
-        const {data}=await this.rpc.request('thread/turns/list',{threadId:id,limit:1,sortDirection:'desc',itemsView:'notLoaded'});
-        if(this.disposed||(this.queueIntentVersions.get(id)||0)!==intentVersion)return;
-        const latest=data[0],intent=intents.get(id),explicitResume=intent?.paused===false&&intent.turnId===latest?.id&&latest?.status==='interrupted';
-        if(latest&&!['completed','inProgress'].includes(latest.status)&&!explicitResume){this.pauseQueue(id,latest.id);return;}
-        if(intent?.paused&&intent.turnId&&latest?.id!==intent.turnId&&['completed','inProgress'].includes(latest?.status))this.resumeQueue(id);
-        if(observeQueue&&!this.pausedQueues.has(id)){this.waitingQueues.add(id);this.advanceQueue(id);}
-      }catch(error){this.pauseQueue(id);this.emit('event',{method:'bridge/queueDeferred',params:{threadId:id,message:'Could not verify the native queue state. Its messages remain paused.'}});}
-    };
-    let cursor;
-    do {
-      if(this.disposed)return;
-      const page=await this.rpc.request('thread/loaded/list',{cursor,limit:100});
-      for(const id of page.data){
-        if(this.disposed)return;
-        if(!accepted.has(id)&&!nativeFailures.has(id))continue;
-        let observeQueue=false;
-        if(accepted.has(id)){
-          try{const queue=await this.rpc.request('thread/queue/list',{threadId:id,limit:50});observeQueue=queue.data.some(row=>accepted.get(id).has(row.id));}
-          catch{this.pauseQueue(id);continue;}
-        }
-        if(!observeQueue&&!nativeFailures.has(id))continue;
-        if(observeQueue)this.acceptedQueueThreads.add(id);
-        if(observeQueue&&this.config.nativeServerQueue===true)this.editorHosts?.observeServerQueue?.(id).catch(()=>{});
-        inspected.add(id);await inspect(id,observeQueue);
-      }
-      cursor=page.nextCursor;
-    }while(cursor);
-    // Native failure rows can outlive an editor window. Read their latest
-    // saved turn passively; never attach a new writer merely to recover them.
-    for(const id of new Set([...nativeFailures,...accepted.keys()]))if(!inspected.has(id)){
-      if(this.disposed)return;
-      let observeQueue=false;
-      if(accepted.has(id)){
-        try{const queue=await this.rpc.request('thread/queue/list',{threadId:id,limit:50});observeQueue=queue.data.some(row=>accepted.get(id).has(row.id));}
-        catch{this.pauseQueue(id);continue;}
-      }
-      if(!observeQueue&&!nativeFailures.has(id))continue;
-      // Native-owned queues may be absent from the shared loaded-thread list.
-      // Verify their latest turn passively; no new writer is acquired here.
-      await inspect(id,false);
-      if(observeQueue&&!this.pausedQueues.has(id)){this.waitingQueues.add(id);this.advanceQueue(id);}
-    }
-  }
+  restoreQueues(...args) { return this.queues.restoreQueues(...args); }
 
   async findQueued(id,queuedId) {
     let cursor;
@@ -792,48 +653,5 @@ export class BridgeService extends EventEmitter {
     return {threadId:id,status:'archived'};
   }
 
-  async answer(id, body) {
-    // A retry can reach a freshly recovered web process before its first
-    // snapshot. Rehydrate the owning chat rather than dismissing its question.
-    if(body.threadId&&!this.approvals.has(String(id)))await this.read(checkId(body.threadId));
-    if (id.startsWith('saved_')) {
-      const result = await this.savedQuestions.answer(id, body, (threadId,text) => this.send(threadId,{ text,mode:'queue',requestId:body.requestId }));
-      this.emit('event', { method:'bridge/approval', params:{ threadId:result.threadId } });
-      return result;
-    }
-    const request = this.approvals.get(String(id));
-    if (!request) throw new HttpError(409, 'This question was already answered or is no longer pending.', 'request_resolved');
-    if(body.threadId&&request.params?.threadId!==body.threadId)throw new HttpError(400,'This question belongs to a different chat.');
-    if (request.status !== 'pending') throw new HttpError(409, 'An answer was already sent. Waiting for Codex to confirm it; refresh before trying again.', 'delivery_unknown');
-    let response;
-    if (['item/commandExecution/requestApproval', 'item/fileChange/requestApproval'].includes(request.method)) {
-      if (!approvalChoices(request.params).some(choice=>choice.decision===body.decision)) throw new HttpError(400, 'Choose an available approval response.');
-      response = { decision: body.decision };
-    } else if(request.method==='item/permissions/requestApproval'){
-      if(!['accept','decline'].includes(body.decision)||body.scope&&body.scope!=='turn'||body.permissions!==undefined)throw new HttpError(400,'Choose Allow for this turn or Decline.');
-      const review=reviewPermissions(request.params.permissions);
-      if(body.decision==='accept'&&!review.supported)throw new HttpError(409,'Review this permission format in the originating Codex app. Decline remains available here.');
-      response={permissions:body.decision==='accept'?structuredClone(review.grant):{},scope:'turn'};
-    } else if (request.method === 'item/tool/requestUserInput') {
-      response = { answers: validateQuestionAnswers(request.params.questions || [],body) };
-    } else throw new HttpError(409, 'This tool request must be handled in its originating IDE client.');
-    request.status = 'sending';
-    // A successful WebSocket write only confirms transport delivery. Keep the
-    // card until the backend closes the request, including answers from VS Code.
-    let timer;
-    const confirmed = new Promise((resolve, reject) => {
-      this.answering.set(id, { resolve, reject });
-      timer = setTimeout(() => reject(new HttpError(504, 'Answer sent, but confirmation has not arrived. Check the chat before trying again.', 'delivery_unknown')), 15000);
-    });
-    // Attach the rejection handler before writing: disconnect can race the write.
-    const outcome = confirmed.finally(() => { clearTimeout(timer); this.answering.delete(id); });
-    const epoch = this.rpc.epoch;
-    Promise.resolve().then(() => {
-      if (this.approvals.get(id) !== request || this.rpc.epoch !== epoch) return;
-      return this.rpc.respond(request.rpcId, response);
-    }).catch(e => this.answering.get(id)?.reject(e));
-    this.emit('event', { method:'bridge/approval', params:{ threadId:request.params?.threadId } });
-    try { return await outcome; }
-    catch (e) { request.status = 'unknown'; throw e; }
-  }
+  answer(id, body) { return this.requests.answer(id, body); }
 }

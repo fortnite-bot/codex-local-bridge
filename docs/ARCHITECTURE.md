@@ -33,6 +33,8 @@ A separate queue-control companion uses the authenticated local `/api/editor-hos
 | Editor companion and native queue adapter | [`editor-owner/`](../editor-owner/), [`src/editor-host-hub.mjs`](../src/editor-host-hub.mjs) | [`test/editor-host-channel.test.mjs`](../test/editor-host-channel.test.mjs), [`test/native-admission.test.mjs`](../test/native-admission.test.mjs), [`test/native-server-queue.test.mjs`](../test/native-server-queue.test.mjs) |
 | Persisted queues, drafts, saved progress | [`src/editor-queue.mjs`](../src/editor-queue.mjs), [`src/editor-drafts.mjs`](../src/editor-drafts.mjs), [`src/saved-timeline.mjs`](../src/saved-timeline.mjs) | [`test/editor-queue.test.mjs`](../test/editor-queue.test.mjs), [`test/editor-drafts.test.mjs`](../test/editor-drafts.test.mjs), [`test/projected-tools.test.mjs`](../test/projected-tools.test.mjs) |
 | Request receipts and scheduled delivery | [`src/journal.mjs`](../src/journal.mjs), [`src/scheduler.mjs`](../src/scheduler.mjs) | [`test/bridge.test.mjs`](../test/bridge.test.mjs), [`test/scheduler.test.mjs`](../test/scheduler.test.mjs) |
+| Queue intent, locks, activation and recovery | [`src/queue-lifecycle.mjs`](../src/queue-lifecycle.mjs), [`src/lifecycle-contracts.d.ts`](../src/lifecycle-contracts.d.ts) | [`test/queue-recovery.test.mjs`](../test/queue-recovery.test.mjs), `npm run check:types` |
+| Request identities, replay and answer confirmation | [`src/request-lifecycle.mjs`](../src/request-lifecycle.mjs) | Permission/request tests and the approval browser fixture, `npm run check:types` |
 | Backend connection and recovery | [`src/backend.mjs`](../src/backend.mjs), [`src/rpc.mjs`](../src/rpc.mjs), [`src/recovery.mjs`](../src/recovery.mjs) | [`test/recovery.test.mjs`](../test/recovery.test.mjs), [`test/bridge.test.mjs`](../test/bridge.test.mjs) |
 | Browser state and controls | [`public/app.js`](../public/app.js), [`public/live-state.js`](../public/live-state.js), [`public/queue.js`](../public/queue.js), [`public/requests.js`](../public/requests.js) | The four browser checks documented in [Contributing](../CONTRIBUTING.md) |
 | Static build identity and caching | [`src/assets.mjs`](../src/assets.mjs), [`public/sw.js`](../public/sw.js) | Bundle parity checks in [CI](../.github/workflows/ci.yml) and browser fixtures |
@@ -53,6 +55,10 @@ The internal HTTP and WebSocket interfaces support this application and are not 
 `runtime/` belongs to the local installation and is never source material. It contains credentials/configuration, delivery receipts, schedules, uploads, process records, cached static builds, and diagnostics. Native Codex and VS Code also retain their own storage outside this directory. See the [data inventory](OPERATIONS.md#local-data-and-retention).
 
 The service restores acknowledged Stop/resume intent before advancing queues. An interrupted or uncertain send stays unresolved until the relevant history/receipt establishes its outcome. Scheduled messages use the journal to distinguish confirmed delivery from an ambiguous interrupted dispatch.
+
+`BridgeService` remains the facade for chat operations. `QueueLifecycle` owns queue locks, deadlines, pause/resume intent and restoration; `RequestLifecycle` owns native callback identities, replay reconciliation and answer confirmation. Narrow ports connect them to RPC, saved questions and current native adapters. Existing service accessors delegate to those owners for compatibility. Checked JSDoc is incremental: it covers these boundaries, not every existing module.
+
+
 
 Web recovery and native engine lifetime are separate. A web-service restart disconnects browsers while leaving the detached engine running. Existing relays retain their loaded code until their next native connection.
 

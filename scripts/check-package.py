@@ -15,7 +15,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parent.parent
 NAMESPACE = {"vs": "http://schemas.microsoft.com/developer/vsx-schema/2011"}
 SHARED_MODULES = {
-    "queue-operations.cjs", "native-queue-host.cjs", "native-server-queue.cjs",
+    "queue-operations.cjs", "native-queue-host.cjs", "native-discovery.cjs", "native-server-queue.cjs",
     "native-admission.cjs", "editor-channel-auth.cjs", "editor-host-client.cjs",
 }
 PRIVATE_FIXTURE = "synthetic-package-check-private-value"

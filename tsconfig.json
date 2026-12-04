@@ -1,0 +1,19 @@
+{
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": false,
+    "noEmit": true,
+    "module": "NodeNext",
+    "target": "ES2022",
+    "types": [
+      "node"
+    ],
+    "skipLibCheck": true,
+    "strict": true
+  },
+  "files": [
+    "src/queue-lifecycle.mjs",
+    "src/request-lifecycle.mjs",
+    "test/types/lifecycle-contracts.ts"
+  ]
+}
