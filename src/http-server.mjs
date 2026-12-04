@@ -130,6 +130,7 @@ export function createBridgeServer({
   requireBackend = () => {},
   readImage,
   dispatch,
+  localInstallation,
   clients,
   threadStreams,
   streamId,
@@ -169,6 +170,32 @@ export function createBridgeServer({
         `default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' ${socketOrigin}; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`
       );
       const url = new URL(req.url, origin(req));
+      // Separate local lifecycle authority from browser credentials. Tailscale
+      // arrives through loopback too, so checking the socket alone is unsafe.
+      if (url.pathname.startsWith('/api/local-install/')) {
+        if (!localInstallation)
+          throw new HttpError(404, 'Local installation control is unavailable.');
+        if (
+          !loopback(req) ||
+          !['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname) ||
+          req.headers.origin ||
+          Object.keys(req.headers).some(
+            (key) => key.startsWith('x-forwarded-') || key === 'forwarded'
+          ) ||
+          typeof localInstallation.token !== 'string' ||
+          localInstallation.token.length < 24 ||
+          !equal(req.headers.authorization, 'Bearer ' + localInstallation.token)
+        )
+          throw new HttpError(403, 'Local installation control requires its owned host.');
+        if (url.pathname === '/api/local-install/health' && req.method === 'GET')
+          return json(res, 200, await localInstallation.health());
+        if (url.pathname === '/api/local-install/quiesce' && req.method === 'POST') {
+          const result = await localInstallation.quiesce();
+          res.once('finish', () => setImmediate(() => localInstallation.onQuiesced()));
+          return json(res, 200, result);
+        }
+        throw new HttpError(404, 'Unknown local lifecycle operation.');
+      }
       if (url.pathname.startsWith('/api/') && !available())
         throw new HttpError(
           503,

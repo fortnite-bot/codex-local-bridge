@@ -7,7 +7,7 @@ import { WebSocket } from 'ws';
 import { createBrowserBoundary, createBridgeServer } from '../src/http-server.mjs';
 import { SecureChannel, encryptedProtocol } from '../src/channel-crypto.mjs';
 
-async function fixture(t) {
+async function fixture(t, { localInstallation, available = () => true } = {}) {
   let time = Date.now(),
     revision = 0;
   const now = () => time,
@@ -21,6 +21,7 @@ async function fixture(t) {
     accessToken: token,
     allowedHosts,
     now,
+    available,
     sessionSeconds: 60
   });
   const server = createBridgeServer({
@@ -36,7 +37,8 @@ async function fixture(t) {
     dispatch: async (req, method, url, getBody) => {
       calls.push({ method, path: url.pathname });
       return { ok: true, ...(method === 'POST' ? await getBody() : {}) };
-    }
+    },
+    localInstallation
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -100,6 +102,51 @@ async function deniedSocket(base, headers, origin, protocol = encryptedProtocol)
     });
   });
 }
+
+test('local lifecycle uses separate authority and refuses browser, proxy and remote-host requests', async (t) => {
+  const hostToken = crypto.randomBytes(32).toString('base64url'),
+    effects = [];
+  const f = await fixture(t, {
+    available: () => false,
+    localInstallation: {
+      token: hostToken,
+      health: async () => ({ installationId: 'fixture', ready: true }),
+      quiesce: async () => {
+        effects.push('quiesce');
+        return { installationId: 'fixture', quiesced: true };
+      },
+      onQuiesced: () => effects.push('closed')
+    }
+  });
+  for (const headers of [
+    {},
+    { Authorization: 'Bearer ' + f.token },
+    { Authorization: 'Bearer ' + hostToken, Origin: 'https://phone.example' },
+    { Authorization: 'Bearer ' + hostToken, 'X-Forwarded-Proto': 'https' },
+    { Authorization: 'Bearer ' + hostToken, 'X-Forwarded-For': '127.0.0.1' },
+    { Authorization: 'Bearer ' + hostToken, Forwarded: 'for=127.0.0.1' },
+    { Authorization: 'Bearer ' + hostToken, Host: 'phone.example' }
+  ])
+    assert.equal(
+      (await f.request('/api/local-install/quiesce', { method: 'POST', headers })).status,
+      403
+    );
+  assert.deepEqual(effects, []);
+  const headers = { Authorization: 'Bearer ' + hostToken };
+  assert.equal((await f.request('/api/status', { headers })).status, 503);
+  assert.deepEqual(await (await f.request('/api/local-install/health', { headers })).json(), {
+    installationId: 'fixture',
+    ready: true
+  });
+  assert.equal((await f.request('/api/local-install/quiesce', { headers })).status, 404);
+  assert.equal(
+    (await f.request('/api/local-install/quiesce', { method: 'POST', headers })).status,
+    200
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(effects, ['quiesce', 'closed']);
+  assert.deepEqual(f.calls, []);
+});
 async function client(t, f, headers = { Authorization: 'Bearer ' + f.token }) {
   const ws = new WebSocket(f.base.replace('http:', 'ws:') + '/api/live', encryptedProtocol, {
       origin: f.base,
