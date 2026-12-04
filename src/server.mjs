@@ -406,7 +406,10 @@ export const server = createBridgeServer({config,accessToken,boundary,installati
     health:async()=>({ok:true,pid:process.pid,role:'web',installationId:managedId,payloadId:path.basename(ROOT),version,backendReady:Boolean(rpc?.ready),nativeConnected:ownerHub.routes.size>0,quiescing:lifecycleMaintenance,restoreReviewRequired:restoreBlocked}),
     quiesce:async()=>{
       lifecycleMaintenance=true;
-      await quiesceWriters({service:()=>service,scheduler,automaticMaintenance,journal,background:()=>[...nativeFallback.pending.values(),...browserMutations,...pendingPromptWrites,supervisor?.operation].filter(Boolean)});
+      // This serialized tail remains assigned after resolution. Drain it once;
+      // treating it as a pending-set entry would keep shutdown waiting forever.
+      await supervisor?.operation;
+      await quiesceWriters({service:()=>service,scheduler,automaticMaintenance,journal,background:()=>[...nativeFallback.pending.values(),...browserMutations,...pendingPromptWrites]});
       return {ok:true,pid:process.pid,role:'web',installationId:managedId,payloadId:path.basename(ROOT),quiesced:true};
     },
     onQuiesced:shutdownBridge
