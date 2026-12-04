@@ -19,6 +19,12 @@ This is an independent project with no affiliation with OpenAI, Microsoft, or Ta
 
 The touch layout targets the iPhone 13 Pro's 390 × 844 CSS-pixel viewport, with safe-area and keyboard handling. Browser checks use synthetic data; this is not a claim of exhaustive device or accessibility coverage.
 
+## Preview
+
+![Actual Bridge interface with synthetic queue content](docs/images/queue-fixture.png)
+
+This is the actual web UI rendered by WebKit with synthetic data, not a live account or proof of native delivery. [Reproduce the preview](docs/PREVIEW.md).
+
 ## Requirements
 
 | Requirement | Purpose |

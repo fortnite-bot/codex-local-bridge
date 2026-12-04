@@ -69,3 +69,15 @@ test('syntax check inspects new browser and companion files without executing th
   write('src/broken.mjs', 'export const value = ;\n');
   assert.deepEqual(checkSyntax(root).errors, ['src/broken.mjs: JavaScript syntax check failed; run node --check on this file for details.']);
 });
+
+
+test('release screenshot exception requires exact reviewed bytes and does not allow other images', t => {
+  const {root, write} = fixture(t);
+  const preview = fs.readFileSync(new URL('../docs/images/queue-fixture.png', import.meta.url));
+  write('docs/images/queue-fixture.png', preview);
+  assert.deepEqual(checkRelease(root).errors, []);
+  write('docs/images/queue-fixture.png', Buffer.concat([preview, Buffer.from('unreviewed')]));
+  assert.ok(checkRelease(root).errors.some(error => error.includes('privacy review required')));
+  write('docs/images/personal.png', preview);
+  assert.ok(checkRelease(root).errors.includes('docs/images/personal.png: private/generated artifact'));
+});

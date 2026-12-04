@@ -1,13 +1,25 @@
 import fs from 'node:fs';
+import {createHash} from 'node:crypto';
 import {ROOT, isMain, projectFiles, sourcePath} from './check-files.mjs';
 
-const allowedRoot = new Set(['README.md', 'AGENTS.md', 'LICENSE', 'SECURITY.md', 'CONTRIBUTING.md', '.gitignore', '.gitattributes', 'package.json', 'package-lock.json', 'Start-Bridge.ps1', 'Open-Bridge-VSCode.ps1', 'Connect-Phone.ps1', 'Install-Shortcuts.ps1', 'Install-Reliable-Bridge.ps1', 'Connect Phone.cmd', 'Open Codex Bridge.cmd', 'Open VS Code through Bridge.cmd']);
+const allowedRoot = new Set(['README.md', 'todo.md', 'AGENTS.md', 'LICENSE', 'SECURITY.md', 'CONTRIBUTING.md', '.gitignore', '.gitattributes', 'package.json', 'package-lock.json', 'Start-Bridge.ps1', 'Open-Bridge-VSCode.ps1', 'Connect-Phone.ps1', 'Install-Shortcuts.ps1', 'Install-Reliable-Bridge.ps1', 'Connect Phone.cmd', 'Open Codex Bridge.cmd', 'Open VS Code through Bridge.cmd']);
+
+// Only this reviewed synthetic screenshot is distributable. A new capture needs
+// visual/privacy review and an explicit digest update; all other images stay blocked.
+const reviewedImages = new Map([['docs/images/queue-fixture.png', 'c2b1f76ac3f231dad8a8231cb61105dcdc90d6a982d84ee504609011272acfc0']]);
 
 export function checkRelease(root = ROOT) {
   const files = projectFiles(root), errors = [];
   if (!files.length) errors.push('No source files found in the Git working tree.');
   for (const file of files) {
     if (!(allowedRoot.has(file) || /^(src|public|test|scripts|docs|editor-owner|\.github)\//.test(file))) errors.push(`${file}: outside source allowlist`);
+    if (reviewedImages.has(file)) {
+      try {
+        const bytes = fs.readFileSync(sourcePath(root, file));
+        if (createHash('sha256').update(bytes).digest('hex') !== reviewedImages.get(file)) errors.push(`${file}: screenshot changed; synthetic-content privacy review required`);
+      } catch { errors.push(`${file}: missing or unsafe reviewed screenshot`); }
+      continue;
+    }
     if (/(^|\/)(runtime|node_modules|bin|\.env)(\/|$)|\.(exe|dll|vsix|zip|log|jsonl|sqlite\d*|db|pem|key|pfx|png|jpe?g)$/i.test(file)) errors.push(`${file}: private/generated artifact`);
     let text;
     try { text = fs.readFileSync(sourcePath(root, file), 'utf8'); }

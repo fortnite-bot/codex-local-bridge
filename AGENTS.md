@@ -1,6 +1,6 @@
 # Working on Codex Local Bridge
 
-Read `README.md` for scope, `docs/ARCHITECTURE.md` for the component map, and `docs/COMPATIBILITY.md` for native contracts. `docs/PROJECT-MATURITY.md` retains the full project audit; update affected evidence and remaining work when resolving an item.
+Read `README.md` for scope, `docs/ARCHITECTURE.md` for the component map, and `docs/COMPATIBILITY.md` for native contracts. `docs/PROJECT-MATURITY.md` retains the full project audit; update affected evidence and remaining work when resolving an item. Keep the matching checkbox dispositions in `todo.md` synchronized; checked means the documented scope is addressed or justified as not applicable, not an unrestricted integration guarantee.
 
 ## Development
 
@@ -25,3 +25,5 @@ Read `README.md` for scope, `docs/ARCHITECTURE.md` for the component map, and `d
 ## Documentation and claims
 
 Keep configuration, architecture, examples, and compatibility notes aligned with implementation. Mark historical live reports as historical; do not turn fixture coverage into a live compatibility, security-audit, performance, or long-duration guarantee. Releases and remote settings need observed evidence. Use the existing current-main maintenance policy instead of inventing support commitments or release history.
+
+The sole public screenshot is synthetic and documented in `docs/PREVIEW.md`. Replacements require full visual/privacy review and an explicit digest update in the release checker; never allow arbitrary image files through the source gate.
