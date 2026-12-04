@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-## 0.4.0-alpha.1
+## 0.4.0-alpha.2
+
+First downloadable 0.4 source prerelease. The earlier alpha.1 source tag was not published as a release.
 
 - Require an approved browser key for Bridge controls, independently of the shared account's read access. New keys need approval from an existing approved browser or the local PC operator.
 - Bind signed requests to single-use server nonces, exact action/body/attachment hashes, origin and authenticated session. Keep Queue's original request identity across WebSocket/HTTP fallback.
@@ -11,6 +13,7 @@
 - Include device evidence in guarded backups and use signed local maintenance requests. See [Browser attribution](DEVICE-ATTRIBUTION.md) before upgrading: older unsigned browser clients must refresh and pair before using controls.
 - Drain complete browser mutations, including their signed outcomes, before backup or compaction. New controls and enrollment changes wait until maintenance finishes.
 - Keep the Devices list consistent when live updates overlap approval or refresh, preserving unfinished labels and rejecting older snapshots.
+- Verify Usage Reset scheduling at both whole-minute and nonzero-second boundaries, accounting for the browser's canonical date-input format.
 
 ## 0.3.0-alpha.1
 
