@@ -94,9 +94,31 @@ Include `runtime/schedule-signing-key.pem`, signed schedules and delivery receip
 | `runtime/native-adapters/`, engine/editor copies, process records | Installation-specific integration and recovery state; not portable source artifacts. |
 | Codex/VS Code's own storage | Native conversations, drafts, and queues outside Bridge's runtime; a Bridge backup is not a complete native-account backup. |
 
-The project has no general automatic deletion policy or whole-installation restore command. Some supervisor/web log files rotate, but receipts, schedules and uploads are retained rather than automatically deleting delivery knowledge or referenced photos. Choosing a shorter retention period requires operator reconciliation first.
+Receipt logs compact automatically after 4 MiB when enough superseded records exist. Compaction retains the latest record for every request identity, including uncertainty and Stop/resume outcomes. It does not expire unique identities or trim signed schedule history. If compaction fails, the original history remains available and `/api/status` reports the maintenance error. Uploads and backup generations are not automatically deleted: native queues or external state may still reference them.
 
-Take any consistency-sensitive backup during controlled downtime and protect it as sensitive data. Test restoration in isolation before trusting it. Restore/reconcile schedules and receipts together against actual native history; stale snapshots can omit knowledge of completed work. Do not start automatic delivery from an old backup without that review.
+Use the supported backup route below for a consistent snapshot of Bridge-owned state, rather than copying files while its writers are active. Protect snapshots as sensitive data and test restoration in isolation before trusting them. Reconcile schedules and receipts together against actual native history; stale snapshots can omit knowledge of completed work. Do not start automatic delivery from an old backup without that review.
+
+## Supported state maintenance
+
+Use the authenticated maintenance route, which quiesces Bridge writers while native Codex work keeps running. From a source checkout, select the active managed runtime explicitly:
+
+```powershell
+node scripts/state-maintenance.mjs compact --runtime "$env:LOCALAPPDATA\CodexBridge\runtime"
+node scripts/state-maintenance.mjs backup --runtime "$env:LOCALAPPDATA\CodexBridge\runtime"
+```
+
+The returned backup ID identifies `runtime/backups/<id>/`. A staged `.partial` directory is not a completed backup. Completed snapshots contain configuration, credentials, delivery receipts, signed schedules and their signing key, and uploads. They exclude process IDs, native Codex/VS Code databases and application binaries. This is a Bridge-state backup, not a whole-PC or native-conversation backup.
+
+Backups are signed, not encrypted. Store the complete directory privately and protect it like the access code and private signing key. Keep a trusted public-key copy and latest audit/checkpoint separately; a key taken only from an untrusted backup does not establish authenticity. Verify or restore with that separately trusted key:
+
+```powershell
+node scripts/state-maintenance.mjs verify --backup <backup-directory> --trusted-key <trusted-public-key.pem>
+node scripts/state-maintenance.mjs restore --backup <backup-directory> --trusted-key <trusted-public-key.pem> --destination <new-empty-runtime-directory>
+```
+
+Restore refuses an existing destination, verifies the signed manifest and file hashes, and writes `restore-review.json` before any state files. It writes configuration last with `restoreReviewRequired: true`, so losing the marker alone cannot enable execution. Even a partially restored destination remains guarded or lacks a startable configuration. If started against guarded state, the current Bridge leaves backend recovery and agent controls disabled and does not expose restored API data or accept the old access code. Older application code is not a supported restore target.
+
+Before activation, keep phone access disabled, reconcile native message outcomes and latest separately retained receipts/checkpoints, resolve uncertain deliveries without resending, check configuration/executable paths, and replace restored access credentials so old revoked browser sessions cannot regain access. Preserve backend credentials only where current native sessions still require them; rotation has its own connection lifecycle. Clear `restoreReviewRequired` and remove the marker only after this review, then deliberately start the reconciled installation. There is no automatic command that declares an arbitrary old backup safe to replay. The `backupId` and restored manifest identify the source of the guarded restoration.
 
 ## Removing phone access or uninstalling
 

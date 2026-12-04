@@ -59,7 +59,7 @@ if(Test-Path -LiteralPath $bridgeStateFile){
     Wait-Process -Id $bridgeState.pid -Timeout 10 -ErrorAction SilentlyContinue
   }
 }
-foreach($bridgeFile in @('access-token','backend-token','backend.json','receipts.jsonl','schedules.json','schedule-signing-key.pem','schedules.json.unsigned-backup','phone-read-events.jsonl')){
+foreach($bridgeFile in @('access-token','backend-token','backend.json','receipts.jsonl','schedules.json','schedule-signing-key.pem','schedules.json.unsigned-backup','restore-review.json','restored-manifest.json','phone-read-events.jsonl')){
   $bridgeFrom=Join-Path $bridgeStateRoot ('runtime\'+$bridgeFile)
   $bridgeTo=Join-Path $bridgeRuntime $bridgeFile
   if($bridgeFrom -ne $bridgeTo -and (Test-Path -LiteralPath $bridgeFrom)){Copy-Item -LiteralPath $bridgeFrom -Destination $bridgeTo -Force}

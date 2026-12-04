@@ -88,6 +88,11 @@ test('native failure recovery waits for the restored pause state before adding a
  let release;const recovering=new Promise(resolve=>release=resolve),entries=new Map();let sends=0;const service={queueRecovery:recovering,pausedQueues:new Set(),nativeFallbackIds:new Set(),nativeFallbackThreads:new Set(),advanceQueue(){},async fallbackNative(){sends++;return{status:'queued'};}},fallback=new NativeQueueFallback({editorQueue:{failed:async()=>[{id:'native',text:'Keep me',pausedReason:'failed'}]},journal:{entries,async run(){throw Error('Must not create a receipt');}},service:()=>service});const work=fallback.changed('thread');await new Promise(setImmediate);assert.equal(sends,0);service.pausedQueues.add('thread');release();await work;assert.equal(sends,0);assert.equal(entries.size,0);
 });
 
+test('maintenance leaves failed native work untouched until the maintenance barrier is released',async()=>{
+  let sends=0;const entries=new Map(),service={maintenance:true,nativeFallbackIds:new Set(),nativeFallbackThreads:new Set(),advanceQueue(){},async fallbackNative(){sends++;return{status:'queued'};}},journal={entries,async run(_id,_operation,_input,action){return action();}},fallback=new NativeQueueFallback({editorQueue:{failed:async()=>[{id:'native',text:'Keep me',pausedReason:'failed'}]},journal,service:()=>service});
+  await fallback.changed('thread');assert.equal(sends,0);assert.equal(entries.size,0);service.maintenance=false;await fallback.changed('thread');assert.equal(sends,1);
+});
+
 test('a completed fallback receipt re-arms the existing queue after restart without re-adding input',async()=>{
   const row={id:'native',text:'Original',pausedReason:'failed'},signature=crypto.createHash('sha256').update(JSON.stringify(row)).digest('hex');
   const requestId='native_fallback_'+crypto.createHash('sha256').update(JSON.stringify(['thread',row.id])).digest('hex');
