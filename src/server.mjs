@@ -1,10 +1,7 @@
-import http from 'node:http';
-import { installLiveSocket } from './live-socket.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
-import QRCode from 'qrcode';
 import {uploadImage,imageLimit,configureUploadStorage,readUploadedImage} from './uploads.mjs';
 import { ROOT, RUNTIME, loadConfig, secrets, delay } from './config.mjs';
 import { connectBackend } from './backend.mjs';
@@ -18,9 +15,8 @@ import {EditorHostHub} from './editor-host-hub.mjs';
 import {EditorQueue,defaultEditorQueues} from './editor-queue.mjs';
 import { SavedQuestions } from './saved-questions.mjs';
 import { recoverBackend } from './recovery.mjs';
-import { assets, assetContents, buildId, shellPaths, staticAsset } from './assets.mjs';
+import { buildId } from './assets.mjs';
 import { usageWindows } from './usage.mjs';
-import {validateInput} from './input-security.mjs';
 import {NativeQueueFallback} from './native-queue-fallback.mjs';
 import {EditorDrafts} from './editor-drafts.mjs';
 import {ScheduledEditor} from './scheduled-editor.mjs';
@@ -32,7 +28,7 @@ import {openPromptStorage} from './prompt-storage.mjs';
 import {acquireStorageStartup} from './storage-startup.mjs';
 import {loadStorageCipher,readProtectedFile} from './protected-storage.mjs';
 import {DeviceAttribution} from './device-attribution.mjs';
-import {createSessionCodec} from './browser-session.mjs';
+import {createBridgeServer,createBrowserBoundary} from './http-server.mjs';
 import {BridgeSupervisor} from './chat-supervisor.mjs';
 import {installProtectedLogging,appendProtectedLog} from './protected-logging.mjs';
 import {runtimeStorageUsage} from './runtime-storage.mjs';
@@ -68,7 +64,6 @@ const threadStreams = new ThreadStreams({
   readQueue: id => { requireBackend(); return service.queue(id); },
   revision: nextRevision
 });
-const attempts = new Map();
 const editorQueueFiles=()=>[...new Set([...defaultEditorQueues(),...defaultEditorQueues(path.join(RUNTIME,'vscode-data','User'))])];
 const editorQueue=new EditorQueue(editorQueueFiles());
 const editorDrafts=new EditorDrafts();
@@ -125,35 +120,8 @@ if(!restoreBlocked&&scheduler){
 }
 const automaticMaintenance=new AutomaticMaintenance(maintenance,{enabled:config.automaticBackups!==false});
 if(!restoreBlocked)supervisor=new BridgeSupervisor({runtime:RUNTIME,cipher:storageCipher,service:()=>service,emit:event=>publish(event),isMaintenance:()=>maintenance.busy});
-const cookieName = 'codex_bridge';
-const sessionSeconds=365*86400;
-const sessionCodec=createSessionCodec(accessToken,{sessionSeconds});
-function equal(a, b) { if(typeof a!=='string'||typeof b!=='string')return false; const aa = Buffer.from(a), bb = Buffer.from(b); return aa.length === bb.length && crypto.timingSafeEqual(aa, bb); }
-function requestCookie(req){return req.headers.cookie?.split(';').map(s=>s.trim()).find(s=>s.startsWith(cookieName+'='))?.slice(cookieName.length+1);}
-function setSession(req,res,{renew=false}={}){res.setHeader('Set-Cookie',`${cookieName}=${sessionCodec.newCookie({previous:requestCookie(req),renew})}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${sessionSeconds}${origin(req).startsWith('https:')?'; Secure':''}`);}
-const validCookie=value=>sessionCodec.validCookie(value);
-function loopback(req) { return ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress); }
-function origin(req) {
-  if (loopback(req) && config.publicOrigin && (
-    req.headers.origin === config.publicOrigin ||
-    req.headers.host === new URL(config.publicOrigin).host ||
-    req.headers['x-forwarded-proto'] === 'https'
-  )) return config.publicOrigin;
-  return `${loopback(req) && req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http'}://${req.headers.host}`;
-}
-function authorized(req) {
-  if (equal(req.headers.authorization, `Bearer ${accessToken}`)) return 'bearer';
-  const value = requestCookie(req);
-  return validCookie(value) ? 'cookie' : null;
-}
-function json(res, status, value) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(value)); }
-async function body(req) {
-  if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] || '')) throw new HttpError(415, 'Use application/json.');
-  let size = 0, chunks = [];
-  for await (const chunk of req) { size += chunk.length; if (size > 220000) throw new HttpError(413, 'Request is too large.'); chunks.push(chunk); }
-  try { const b = JSON.parse(Buffer.concat(chunks).toString()); return validateInput(b); }
-  catch { throw new HttpError(400, 'Invalid JSON body.'); }
-}
+const boundary=createBrowserBoundary({config,accessToken,allowedHosts});
+const {sessionCodec,requestCookie,loopback,origin,authorized,checkOrigin}=boundary;
 function publish(event) {
   try{supervisor?.observe(event);}catch{console.error('Supervisor status could not be saved; existing chats were kept.');}
   if(/^(?:bridge\/(?:approval|requestResolved|ownerChanged)|serverRequest\/resolved|thread\/(?:status|name)\/)/.test(event.method))attention.invalidate();
@@ -202,13 +170,6 @@ function clientSurface(req) {
     privateTailscaleProxy: Boolean(loopback(req) && req.headers['tailscale-user-login']),
     ...(req.deviceActor?{attribution:req.deviceActor}:{attribution:{kind:'system_or_legacy_unattributed'}})
   };
-}
-
-function checkOrigin(req) {
-  let host;
-  try { host = new URL(`http://${req.headers.host}`).hostname.toLowerCase(); } catch { throw new HttpError(400, 'Invalid host.'); }
-  if (!allowedHosts.has(host)) throw new HttpError(403, 'Host is not configured for this bridge.');
-  if (req.headers.origin && req.headers.origin !== origin(req)) throw new HttpError(403, 'Cross-origin requests are not allowed.');
 }
 
 function deviceSession(req){const auth=authorized(req);if(!auth)throw new HttpError(401,'Sign in.');return auth==='cookie'?sessionCodec.deviceSession(requestCookie(req)):crypto.createHmac('sha256',accessToken).update('device-session-bearer-v1\0'+req.headers.authorization).digest('hex');}
@@ -372,107 +333,7 @@ async function dispatchAction(req, method, url, getBody) {
   throw new HttpError(404, 'Not found.');
 }
 
-export const server = http.createServer(async (req, res) => {
-  res.setHeader('Cache-Control', 'no-store');
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Referrer-Policy', 'no-referrer');
-  res.setHeader('X-Frame-Options','DENY');
-  res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=()');
-
-  try {
-    refreshPublicConfig();
-    checkOrigin(req);
-    if(origin(req).startsWith('https://'))res.setHeader('Strict-Transport-Security','max-age=31536000');
-    const socketOrigin = new URL(origin(req)).origin.replace(/^http/,'ws');
-    res.setHeader('Content-Security-Policy', `default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' ${socketOrigin}; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`);
-    const url = new URL(req.url, origin(req));
-    if(restoreBlocked&&url.pathname.startsWith('/api/')&&url.pathname!=='/api/status')throw new HttpError(503,'Restored state requires delivery reconciliation. Data and agent controls are disabled.');
-    if (url.pathname === '/healthz' && req.method === 'GET') {
-      const installation = crypto.createHash('sha256').update(ROOT.toLowerCase()).digest('hex').slice(0,16);
-      const health = {ok:true,app:'codex_local_bridge',buildId,installation};
-      // The local supervisor keeps this response open. A closed socket wakes
-      // recovery immediately; a stalled event loop stops its liveness beats.
-      if (req.headers.accept === 'application/x-ndjson' && loopback(req) &&
-          ['127.0.0.1','[::1]'].includes(url.hostname) && !req.headers['x-forwarded-proto']) {
-        res.writeHead(200,{'Content-Type':'application/x-ndjson','X-Bridge-Installation':installation});
-        res.write(JSON.stringify(health)+'\n');
-        const heartbeat = setInterval(()=>res.write('\n'),6000);
-        heartbeat.unref(); res.once('close',()=>clearInterval(heartbeat));
-        return;
-      }
-      return json(res,200,health);
-    }
-    if (url.pathname === '/api/login' && req.method === 'POST') {
-      const key = req.socket.remoteAddress;
-      let a = attempts.get(key);
-      if (!a || a.until < Date.now()) {
-        if (attempts.size > 200) attempts.clear();
-        attempts.set(key, a = { count: 0, until: Date.now() + 60000 });
-      }
-      if (++a.count > 10) throw new HttpError(429, 'Too many attempts. Wait one minute.');
-      const b = await body(req);
-      if (!equal(b.token, accessToken)) throw new HttpError(401, 'Invalid access code.');
-      setSession(req,res);
-      return json(res, 200, { ok: true });
-    }
-    if (req.method === 'GET' && assets[url.pathname]) {
-      const [file, type] = assets[url.pathname];
-      const version=url.searchParams.get('v') || buildId;
-      const content=staticAsset(url.pathname,file==='sw.js'?buildId:version);
-      if(!content)throw new HttpError(404,'This app build is unavailable. Refresh to load the latest version.');
-      res.setHeader('X-Bridge-Build',file==='sw.js'?buildId:version);
-      res.setHeader('Cache-Control',url.searchParams.has('v') && file!=='sw.js'?'public, max-age=31536000, immutable':'no-cache, max-age=0, must-revalidate');
-      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` });
-      return res.end(content);
-    }
-    const auth = authorized(req);
-    if (!auth) throw new HttpError(401, 'Connect using your bridge access code.');
-    if(auth==='cookie'&&url.pathname!=='/api/logout'&&Number(requestCookie(req).split('.')[0])<Date.now()+(sessionSeconds-86400)*1000)setSession(req,res,{renew:true});
-    if (req.method !== 'GET' && auth === 'cookie' && req.headers.origin !== origin(req)) throw new HttpError(403, 'An origin header is required.');
-    if (url.pathname === '/api/logout' && req.method === 'POST') {
-      res.setHeader('Set-Cookie', `${cookieName}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`);
-      return json(res, 200, { ok: true });
-    }
-    if (url.pathname === '/api/connect' && req.method === 'GET') {
-      const link = config.publicOrigin ? `${config.publicOrigin}/#token=${accessToken}` : null;
-      return json(res, 200, {
-        configured: Boolean(link), url: link,
-        qr: link ? await QRCode.toDataURL(link, { width: 320, margin: 2, errorCorrectionLevel: 'M' }) : null
-      });
-    }
-    if (url.pathname === '/api/events' && req.method === 'GET') {
-      const threadId = url.searchParams.get('threadId'); if (threadId) checkId(threadId);
-      res.writeHead(200, { 'Content-Type': 'text/event-stream', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
-      res.write('retry: 1000\n\n');
-      const client = { threadId, close:()=>res.end(),send: event => {
-        if (res.destroyed || res.writableEnded) return;
-        if (res.writableLength > 1024 * 1024) { res.end(); return; }
-        res.write(`data: ${JSON.stringify({ ...event, streamId })}\n\n`);
-      } };
-      clients.add(client);
-      client.send({ method: 'bridge/streamConnected', revision: nextRevision(), params: { threadId } });
-      const unsubscribe = threadId ? threadStreams.subscribe(threadId, client.send) : null;
-      const heartbeat = setInterval(() => res.write(': heartbeat\n\n'), 15000);
-      res.on('close', () => { unsubscribe?.(); clearInterval(heartbeat); clients.delete(client); });
-      return;
-    }
-    if(url.pathname==='/api/uploads' && req.method==='POST') {
-      const chunks=[];let size=0;
-      for await(const chunk of req){size+=chunk.length;if(size>imageLimit)throw new HttpError(413,'Choose an image up to 16 MB.');chunks.push(chunk);}
-      return json(res,200,await dispatch(req,'POST',url,()=>({mime:req.headers['content-type']||''}),{binary:Buffer.concat(chunks)}));
-    }
-    const media=/^\/api\/threads\/([\w-]+)\/media\/([\w-]+)\/(\d+)$/.exec(url.pathname);
-    if(media && req.method==='GET'){
-      requireBackend();
-      const {bytes,mime}=await service.image(media[1],media[2],Number(media[3]));
-      res.writeHead(200,{'Content-Type':mime,'Content-Length':bytes.length});return res.end(bytes);
-    }
-    return json(res, 200, await dispatch(req, req.method, url, () => body(req)));
-  } catch (e) {
-    if (!res.headersSent) json(res, e.status || 502, { error: e.message, code: e.code || 'backend_error', ...(e.threadId ? { threadId: e.threadId } : {}) });
-    else res.end();
-  }
-});
+export const server = createBridgeServer({config,accessToken,boundary,installationRoot:ROOT,restoreBlocked,refreshPublicConfig,requireBackend,readImage:(...args)=>service.image(...args),dispatch,clients,threadStreams,streamId,nextRevision});
 
 const ownerHub=new OwnerHub(server,backendToken,{statusFile:restoreBlocked?undefined:path.join(RUNTIME,'native-owners.json'),cipher:storageCipher});
 ownerHub.on('routeChanged',()=>{scheduler?.arm();attention.invalidate();});
@@ -486,17 +347,6 @@ editorHosts.on('changed',file=>{
   editorQueue.add(known).then(()=>{
     for(const id of editorQueue.files.get(known)?.keys()||[]){threadStreams.queueChanged(id);nativeFallback.changed(id).catch(()=>{});}
   }).catch(()=>{});
-});
-installLiveSocket(server,{
-  localUpgradePaths:['/api/owner','/api/editor-host'],
-  validate(req) {
-    if(restoreBlocked)throw new HttpError(503,'Restored state requires delivery reconciliation.');
-    refreshPublicConfig(); checkOrigin(req);
-    if (!req.headers.origin || req.headers.origin !== origin(req)) throw new HttpError(403,'Origin required.');
-    const local = ['127.0.0.1','[::1]','localhost'].includes(new URL(req.headers.origin).hostname);
-    if (!loopback(req) || (!local && (req.headers.origin !== config.publicOrigin || !req.headers.origin.startsWith('https://')))) throw new HttpError(403,'Use the private HTTPS address.');
-  },
-  authorized, clients, threadStreams, streamId, dispatch
 });
 server.requestTimeout = 45000;
 server.on('error', e => {

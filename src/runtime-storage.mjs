@@ -39,7 +39,12 @@ export async function runtimeStorageUsage(runtime, { maxEntries = 20000, maxDept
   let entries = 0,
     incomplete = false,
     skipped = 0;
-  const root = await fs.realpath(runtime);
+  let root;
+  try {
+    root = await fs.realpath(runtime);
+  } catch {
+    throw Error('Storage inspection is unavailable. Check the installation data directory.');
+  }
   async function walk(directory, relative = '', depth = 0) {
     let handle;
     try {

@@ -25,7 +25,8 @@ A separate queue-control companion uses the authenticated local `/api/editor-hos
 
 | Responsibility | Implementation | Representative verification |
 | --- | --- | --- |
-| HTTP routing, login, host/origin rules, wiring | [`src/server.mjs`](../src/server.mjs) | [`test/bridge.test.mjs`](../test/bridge.test.mjs), [`test/input-security.test.mjs`](../test/input-security.test.mjs) |
+| Application wiring and storage/native lifecycle | [`src/server.mjs`](../src/server.mjs) | [`test/protected-server.test.mjs`](../test/protected-server.test.mjs) |
+| Injectable production HTTP/WSS boundary, login, cookies and host/origin rules | [`src/http-server.mjs`](../src/http-server.mjs) | [`test/http-boundary.test.mjs`](../test/http-boundary.test.mjs), [`test/input-security.test.mjs`](../test/input-security.test.mjs) |
 | Authenticated browser transport and input bounds | [`src/live-socket.mjs`](../src/live-socket.mjs), [`src/input-security.mjs`](../src/input-security.mjs) | [`test/streaming.test.mjs`](../test/streaming.test.mjs), [`test/input-security.test.mjs`](../test/input-security.test.mjs) |
 | Binary framing and additional channel encryption | [`src/wire.mjs`](../src/wire.mjs), [`src/channel-crypto.mjs`](../src/channel-crypto.mjs) | [`test/wire.test.mjs`](../test/wire.test.mjs), [`test/channel-crypto.test.mjs`](../test/channel-crypto.test.mjs) |
 | Chat operations, queue controls, ownership rules | [`src/service.mjs`](../src/service.mjs) | [`test/queue.test.mjs`](../test/queue.test.mjs), [`test/native-queue-service.test.mjs`](../test/native-queue-service.test.mjs), [`test/queue-recovery.test.mjs`](../test/queue-recovery.test.mjs) |
