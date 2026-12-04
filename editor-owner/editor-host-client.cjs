@@ -1,0 +1,62 @@
+const crypto=require('node:crypto');const {EventEmitter}=require('node:events');
+const auth=require('./editor-channel-auth.cjs');
+const known=new Set(['invalid_native_queue_operation','native_queue_conflict','native_queue_busy','native_queue_unsupported','native_queue_unavailable','delivery_unknown']);
+
+class EditorHostClient extends EventEmitter {
+  constructor({getConnection,getNativeHost,loadChannel,WebSocketClass=require('ws'),retryMs=1000}){
+    super();Object.assign(this,{getConnection,getNativeHost,loadChannel,WebSocketClass,retryMs});this.hostId=crypto.randomUUID();this.started=false;this.attempt=0;this.generation=0;
+  }
+  start(){if(this.started)return;this.started=true;this.connect().catch(()=>this.schedule());}
+  schedule(){
+    if(!this.started||this.retry||this.socket)return;
+    this.retry=setTimeout(()=>{this.retry=null;if(this.started)this.connect().catch(()=>this.schedule());},Math.min(30000,this.retryMs*2**Math.min(this.attempt++,5)));this.retry.unref();
+  }
+  async connect(){
+    const generation=++this.generation;
+    const config=await this.getConnection(),url=new URL(config.url);
+    if(url.protocol!=='ws:'||!['127.0.0.1','[::1]','localhost'].includes(url.hostname)||url.pathname!==auth.endpoint||url.search||url.hash||url.username||url.password||typeof config.token!=='string'||!config.token)throw Error('Invalid local editor channel configuration');
+    const {SecureChannel,encryptedProtocol}=await this.loadChannel();let nativeHost,writable=false;
+    try{nativeHost=await this.getNativeHost();await nativeHost.snapshot('bridge_queue_capabilities');writable=true;}catch{}
+    if(!this.started||generation!==this.generation)return;
+    const channel=new SecureChannel('client'),offer=Buffer.from(await channel.offer()),headers=auth.upgradeHeaders(config.token),nonce=headers['x-bridge-editor-nonce'];
+    if(!this.started||generation!==this.generation)return;
+    const ws=this.socket=new this.WebSocketClass(url.href,encryptedProtocol,{headers,maxPayload:512*1024,perMessageDeflate:false});
+    let reply,authenticated=false,online=false,pending=0,decoding=0,receiving=Promise.resolve();
+    const deadline=setTimeout(()=>{if(!online)ws.terminate();},10000);deadline.unref();
+    const send=async frame=>{if(ws.readyState!==1||ws.bufferedAmount>1024*1024)throw Error('Editor channel closed');const bytes=await channel.seal(frame);if(ws.readyState!==1)throw Error('Editor channel closed');ws.send(bytes);};
+    ws.on('open',()=>ws.send(offer));ws.on('error',()=>ws.terminate());
+    ws.on('close',()=>{clearTimeout(deadline);if(this.socket!==ws)return;this.socket=null;this.emit('offline');this.schedule();});
+    const handleRequest=async frame=>{
+      try{
+        if(!writable)throw Object.assign(Error('Native queue controls are unavailable.'),{code:'native_queue_unsupported',status:409});
+        const result=frame.method==='snapshot'?await nativeHost.snapshot(frame.params.threadId):await nativeHost.mutate(frame.params);
+        await send({type:'reply',id:frame.id,result});
+      }catch(failure){
+        const code=known.has(failure.code)?failure.code:frame.method==='mutate'?'delivery_unknown':'native_queue_unavailable';
+        await send({type:'reply',id:frame.id,error:{code,message:known.has(failure.code)?String(failure.message).slice(0,300):'Native queue operation could not be confirmed.'}}).catch(()=>{});
+        if(code==='native_queue_unsupported'&&writable){writable=false;await send({type:'capabilities',writable:false}).catch(()=>{});}
+      }finally{pending--;}
+    };
+    ws.on('message',(raw,binary)=>{
+      if(!binary||++decoding>32)return ws.close(1008);
+      receiving=receiving.then(async()=>{
+        if(!channel.ready){reply=Buffer.from(raw);await channel.handshake(raw);return;}
+        const frame=await channel.open(raw);
+        if(!authenticated){
+          if(frame.type!=='serverProof'||!auth.equal(frame.proof,auth.channelProof(config.token,'server',nonce,offer,reply)))throw Error('Invalid editor server proof');
+          authenticated=true;
+          await send({type:'clientProof',proof:auth.channelProof(config.token,'client',nonce,offer,reply)});
+          await send({type:'hello',hostId:this.hostId,pid:process.pid,queuePath:config.queuePath,writable,version:String(config.version||'')});reply=null;return;
+        }
+        if(!online){if(frame.type!=='helloAck')throw Error('Editor hello was not accepted');online=true;this.attempt=0;clearTimeout(deadline);this.emit('online',{writable});return;}
+        if(frame.type!=='request'||!Number.isSafeInteger(frame.id)||frame.id<1||!['snapshot','mutate'].includes(frame.method)||!frame.params||typeof frame.params!=='object'||Array.isArray(frame.params)||pending>=16)throw Error('Invalid native queue request');
+        if(!this.started||this.socket!==ws)return;
+        if(frame.method==='snapshot'&&(Object.keys(frame.params).length!==1||typeof frame.params.threadId!=='string'))throw Error('Invalid queue snapshot request');
+        pending++;handleRequest(frame).catch(()=>ws.close(1008));
+      }).catch(()=>ws.close(1008)).finally(()=>{decoding--;});
+    });
+  }
+  refresh(){if(!this.started)return;this.generation++;clearTimeout(this.retry);this.retry=null;const ws=this.socket;this.socket=null;ws?.terminate();this.connect().catch(()=>this.schedule());}
+  stop(){this.started=false;this.generation++;clearTimeout(this.retry);this.retry=null;const ws=this.socket;this.socket=null;ws?.terminate();}
+}
+module.exports={EditorHostClient};

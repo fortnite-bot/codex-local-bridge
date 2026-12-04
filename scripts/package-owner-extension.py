@@ -14,6 +14,6 @@ target.parent.mkdir(parents=True,exist_ok=True)
 with zipfile.ZipFile(target,'w',zipfile.ZIP_DEFLATED) as z:
     z.writestr('extension.vsixmanifest',manifest)
     z.writestr('[Content_Types].xml',types)
-    for name in ['package.json','extension.cjs','queue-operations.cjs','native-queue-host.cjs']:z.write(root/'editor-owner'/name,'extension/'+name)
+    for name in ['package.json','extension.cjs','queue-operations.cjs','native-queue-host.cjs','editor-channel-auth.cjs','editor-host-client.cjs']:z.write(root/'editor-owner'/name,'extension/'+name)
     z.writestr('extension/bridge.json',json.dumps({'install':str(install)}))
 print(target)

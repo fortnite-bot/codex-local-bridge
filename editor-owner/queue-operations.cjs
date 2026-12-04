@@ -36,4 +36,15 @@ function applyQueueOperation(state,request){
   else delete result[threadId];
   return result;
 }
-module.exports={applyQueueOperation};
+function validateQueueRequest(request){
+  const invalid=()=>{throw Object.assign(new Error('Invalid native queue operation.'),{code:'invalid_native_queue_operation',status:400});};
+  const id=value=>typeof value==='string'&&/^[a-zA-Z0-9_-]{1,120}$/.test(value)&&!['__proto__','constructor','prototype'].includes(value);
+  if(!request||typeof request!=='object'||Array.isArray(request))invalid();
+  const fields=request.kind==='edit'?['threadId','expectedRevision','kind','id','text']:request.kind==='remove'?['threadId','expectedRevision','kind','id']:request.kind==='reorder'?['threadId','expectedRevision','kind','order']:null;
+  if(!fields||Object.keys(request).some(key=>!fields.includes(key))||!id(request.threadId)||typeof request.expectedRevision!=='string'||!/^[a-f0-9]{64}$/.test(request.expectedRevision))invalid();
+  if(request.kind==='reorder'){
+    if(!Array.isArray(request.order)||request.order.length>1000||request.order.some(value=>!id(value))||new Set(request.order).size!==request.order.length)invalid();
+  }else if(!id(request.id)||request.kind==='edit'&&(typeof request.text!=='string'||!request.text.trim()||request.text.length>50000))invalid();
+  return request;
+}
+module.exports={applyQueueOperation,validateQueueRequest};

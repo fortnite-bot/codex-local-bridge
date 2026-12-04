@@ -1,5 +1,5 @@
 const path=require('node:path'),crypto=require('node:crypto'),{Session}=require('node:inspector');
-const {applyQueueOperation}=require('./queue-operations.cjs');
+const {applyQueueOperation,validateQueueRequest}=require('./queue-operations.cjs');
 const error=(message,code='native_queue_unsupported',status=409)=>Object.assign(new Error(message),{code,status});
 const validId=value=>typeof value==='string'&&/^[a-zA-Z0-9_-]{1,120}$/.test(value)&&!['__proto__','constructor','prototype'].includes(value);
 const revision=json=>crypto.createHash('sha256').update(json).digest('hex');
@@ -68,7 +68,7 @@ class NativeQueueHost {
     return this.withNative(async native=>{const json=await this.readRows(native,threadId),rows=JSON.parse(json);if(rows.some(row=>!row||!validId(row.id)||typeof row.text!=='string')||new Set(rows.map(row=>row.id)).size!==rows.length)throw error('The native queue format changed.');return {revision:revision(json),ids:rows.map(row=>row.id),count:rows.length};});
   }
   async mutate(request){
-    if(!request||typeof request!=='object'||Array.isArray(request)||!validId(request.threadId)||typeof request.expectedRevision!=='string'||!/^[a-f0-9]{64}$/.test(request.expectedRevision)||Object.keys(request).some(key=>!['threadId','expectedRevision','kind','id','text','order'].includes(key)))throw error('Invalid native queue operation.','invalid_native_queue_operation',400);
+    validateQueueRequest(request);
     return this.withNative(async native=>{
       const json=await this.readRows(native,request.threadId);
       if(revision(json)!==request.expectedRevision)throw error('The queue changed in VS Code. Refresh it before editing.','native_queue_conflict');
