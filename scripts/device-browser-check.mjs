@@ -48,6 +48,7 @@ const api=async(path,data)=>{
   const proof=data?await identity.proof(path,data):undefined;
   const response=await fetch(path,{credentials:'same-origin',...(data?{method:'POST',headers:{'Content-Type':'application/json','X-Bridge-Device-Proof':JSON.stringify(proof)},body:JSON.stringify(data)}:{})});
   const value=await response.json();if(!response.ok)throw Object.assign(Error(value.error),{status:response.status,code:value.code});
+  if(path==='/api/devices'&&globalThis.holdDeviceLists)await new Promise(release=>(globalThis.heldDeviceLists??=[]).push({release}));
   if(globalThis.simulateLostOwnRevoke&&path==='/api/devices/'+identity.current?.id+'/revoke')throw Object.assign(Error('Synthetic lost acknowledgement'),{network:true});
   return value;
 };
@@ -375,6 +376,74 @@ try {
   assert.equal(afterRestart.exportRefused, true);
   assert.equal((await send(persistentPage, await makeProof(persistentPage))).status, 200);
   assert.equal(effects, 14);
+  await persistentPage.getByRole('button', { name: 'Devices', exact: true }).click();
+  const pendingCard = persistentPage
+    .locator('#device-list section')
+    .filter({ hasText: replacement.id });
+  await pendingCard.getByLabel('Device label').fill('Keep this pending label edit');
+  await pendingCard.getByLabel('Device label').evaluate((input) => input.setSelectionRange(2, 7));
+  await persistentPage.evaluate(() => {
+    globalThis.holdDeviceLists = true;
+    globalThis.heldDeviceLists = [];
+    globalThis.olderRefresh = deviceView.refresh();
+  });
+  await persistentPage.waitForFunction(() => heldDeviceLists.length === 1);
+  await persistentPage.evaluate(() => {
+    globalThis.newerRefresh = deviceView.refresh();
+  });
+  await persistentPage.waitForFunction(() => heldDeviceLists.length === 2);
+  await persistentPage.evaluate(async () => {
+    heldDeviceLists[1].release();
+    await newerRefresh;
+    heldDeviceLists[0].release();
+    await olderRefresh;
+  });
+  assert.equal(
+    await persistentPage.locator('#device-list section').count(),
+    4,
+    'Concurrent refreshes must commit one complete device list.'
+  );
+  const renderedIds = await persistentPage.locator('#device-list code').allTextContents();
+  assert.equal(new Set(renderedIds).size, renderedIds.length);
+  assert.equal(
+    await pendingCard.getByLabel('Device label').inputValue(),
+    'Keep this pending label edit'
+  );
+  assert.deepEqual(
+    await pendingCard
+      .getByLabel('Device label')
+      .evaluate((input) => ({
+        focused: document.activeElement === input,
+        start: input.selectionStart,
+        end: input.selectionEnd
+      })),
+    { focused: true, start: 2, end: 7 }
+  );
+  await persistentPage.evaluate(() => {
+    globalThis.heldDeviceLists = [];
+    globalThis.olderRefresh = deviceView.refresh();
+  });
+  await persistentPage.waitForFunction(() => heldDeviceLists.length === 1);
+  operator('approve', replacement.id, 'Newest owner-approved label');
+  await persistentPage.evaluate(() => {
+    globalThis.newerRefresh = deviceView.refresh();
+  });
+  await persistentPage.waitForFunction(() => heldDeviceLists.length === 2);
+  await persistentPage.evaluate(async () => {
+    heldDeviceLists[1].release();
+    await newerRefresh;
+    heldDeviceLists[0].release();
+    await olderRefresh;
+    globalThis.holdDeviceLists = false;
+  });
+  assert.equal(await persistentPage.locator('#device-list section').count(), 4);
+  assert.equal(
+    await pendingCard.locator('h3').textContent(),
+    'Newest owner-approved label',
+    'A delayed pending snapshot must not replace newer approval.'
+  );
+  assert.equal(await pendingCard.getByLabel('Device label').count(), 0);
+  await persistentPage.getByRole('button', { name: 'Close devices', exact: true }).click();
   await persistentPage.evaluate(() => {
     globalThis.simulateLostOwnRevoke = true;
   });
@@ -423,6 +492,9 @@ try {
         replacementKeyRequiresApproval: true,
         persistentKeyRetainedAcrossBrowserRestart: true,
         lostSelfRevokeAcknowledgementRecoveredWithoutResend: true,
+        concurrentDeviceRefreshesStayUnique: true,
+        latestDeviceSnapshotWins: true,
+        pendingLabelEditAndSelectionPreserved: true,
         auditVerified: true
       })
   );
