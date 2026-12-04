@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.2.0-alpha.2
+
+- Normalize source ZIP timestamps to UTC so archives match across local and CI timezones. A regression builds the same committed tree under UTC and a non-UTC POSIX timezone.
+- The first prerelease contains identical source files but its ZIP metadata depended on the build timezone. This correction uses a new immutable version; no configuration, storage or companion migration is required.
+
 ## 0.2.0-alpha.1
 
 Experimental source prerelease. This is not a one-click Windows installer. Follow the [setup guide](GETTING-STARTED.md); preserve your private runtime when upgrading.

@@ -37,7 +37,7 @@ export async function buildRelease({ root = ROOT, out = path.join(ROOT, 'dist'),
   const bytes = execFileSync(
     'git',
     ['archive', '--format=zip', '--prefix', `codex-local-bridge-${pkg.version}/`, commit],
-    { cwd: root, maxBuffer: 64 * 1024 * 1024 }
+    { cwd: root, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, TZ: 'UTC0' } }
   );
   const hash = (value) => crypto.createHash('sha256').update(value).digest('hex');
   const manifest = {
