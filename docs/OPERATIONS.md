@@ -64,6 +64,20 @@ Starting an editor is separate from sending a message. Requests with uncertain d
 
 There is no automated whole-installation rollback command or validated universal downgrade path. Keep a known source revision, but do not assume old code can safely consume newer runtime/native storage. Replacing source alone is not equivalent to restoring consistent operation.
 
+## Verifying scheduled changes
+
+Edit schedules through the Bridge interface or its authenticated schedule-update route. Each successful edit appends a signed revision; it does not overwrite the old audit entry. The existing journal still guards against duplicate delivery. Bulk rescheduling should call the same update route once per message with a fresh durable request ID, preserving the existing message ID and checking the resulting times.
+
+In **Schedules**, choose **Export audit** and keep the JSON privately, outside this PC if rollback detection matters. Obtain and pin the export's Ed25519 public key through a trusted channel during initial setup; do not treat a key accompanying an untrusted export as automatically authentic. With a trusted public-key PEM file, verify an export from a source checkout:
+
+```powershell
+node scripts/verify-schedule-audit.mjs audit.json trusted-public-key.pem previous-audit.json
+```
+
+The earlier checkpoint is optional. Verification checks the Bridge signatures and history continuity, not which individual used a shared credential. Exports contain schedule identifiers, timestamps and hashes, so treat them as private metadata. The private key is never included. Current message contents are checked against the signed hashes by the server when it loads the schedule store.
+
+Include `runtime/schedule-signing-key.pem`, signed schedules and delivery receipts in a consistent protected backup. Do not edit the schedule JSON, delete the key to reset an error, or downgrade the signed store to its unsigned backup. An integrity failure disables scheduled delivery; investigate and reconcile the key, current state, receipts and a separately retained checkpoint before restoring a consistent backup. A failure during initial migration can deliberately require this reconciliation rather than silently re-establishing trust. Existing unsigned history is imported only as a new baseline, not represented as previously signed evidence.
+
 ## Local data and retention
 
 | Location | Contents and implications |
@@ -71,7 +85,8 @@ There is no automated whole-installation rollback command or validated universal
 | `runtime/config.json` | Private executable/workspace paths, allowed hosts, origin, and feature choices. |
 | `runtime/access-token`, `runtime/backend-token` | Access credentials; back them up only in an appropriately protected location. |
 | `runtime/receipts.jsonl` | Request identities, fingerprints, outcomes, and result/error metadata used for reconciliation. Deleting it discards delivery knowledge. |
-| `runtime/schedules.json` | Schedule state and message text. An old restored copy can contain work whose later outcome is missing. |
+| `runtime/schedules.json` | Schedule state, message text, and signed revision history. An old restored copy can contain work whose later outcome is missing. |
+| `runtime/schedule-signing-key.pem`, `runtime/schedules.json.unsigned-backup` | Private signing authority and the original unsigned migration snapshot. Protect them as sensitive data; do not delete or publish them. |
 | `runtime/uploads/` | Uploaded images. Pending/native work may still refer to these files. |
 | `runtime/phone-read-events.jsonl` | Local read-event metadata including thread identities; not anonymous public telemetry. |
 | `runtime/*.log` | Diagnostics. Review and sanitize before sharing any excerpt. |

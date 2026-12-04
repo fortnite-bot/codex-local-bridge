@@ -7,10 +7,12 @@ import {chromium,webkit} from 'playwright';
 import {EditorDrafts} from '../src/editor-drafts.mjs';
 import {SecureChannel} from '../public/channel-crypto.js';
 import {assets,assetContents,buildId} from '../src/assets.mjs';
+import {ScheduleStore,verifyScheduleAudit} from '../src/schedule-integrity.mjs';
 
 // Account-free integration: real native storage format -> watch -> encrypted
 // channel -> real application UI. No production database is opened for writing.
 const directory=fs.mkdtempSync(path.join(os.tmpdir(),'bridge-draft-browser-')),file=path.join(directory,'state.vscdb');
+const auditStore=new ScheduleStore(path.join(directory,'schedules.json'),path.join(directory,'signing.pem'));auditStore.read();auditStore.write({jobs:[{id:'fixture',text:'Synthetic private prompt'}]});
 const db=new DatabaseSync(file);db.exec('PRAGMA journal_mode=WAL;CREATE TABLE ItemTable (key TEXT PRIMARY KEY,value TEXT)');
 const write=text=>db.prepare('INSERT OR REPLACE INTO ItemTable VALUES (?,?)').run('openai.chatgpt',JSON.stringify({'persisted-atom-state':{'composer-prompt-drafts-v2':{'local:fixture':{prompt:text}}}}));
 write('Native draft one');const mirror=new EditorDrafts({userRoot:null,files:[file]});
@@ -40,6 +42,7 @@ try{
       if(!channel.ready){socket.send(Buffer.from(await channel.handshake(raw)));return;}
       const frame=await channel.open(raw);
       if(frame.subscribe){push();return send({id:frame.id,result:{threadId:frame.subscribe}});}
+      if(frame.path==='/api/schedules/audit')return send({id:frame.id,result:auditStore.export()});
       if(frame.path==='/api/usage')return send({id:frame.id,result:{windows:usageAvailable?[{remainingPercent:0,resetsAt:reset}]:[]}});
       if(frame.path==='/api/schedules'&&frame.body){scheduled.push(frame.body);return send({id:frame.id,result:{status:'scheduled'}});}
       if(frame.path.startsWith('/api/threads/fixture'))return send({id:frame.id,result:detail()});
@@ -81,6 +84,14 @@ try{
   await page.locator('#schedule-time').fill('2099-01-01T12:00');
   assert.equal(await page.locator('#schedule-time').evaluate(node=>node.validity.customError),true);
   await page.locator('#cancel-schedule-dialog').click();
+  await page.locator('#back').click();await page.locator('#all-schedules').click();
+  const download=page.waitForEvent('download');await page.locator('#export-schedule-audit').click();
+  const exported=JSON.parse(fs.readFileSync(await (await download).path(),'utf8'));
+  assert.equal(verifyScheduleAudit(exported,auditStore.publicKey).head.sequence,1);
+  assert.equal(JSON.stringify(exported).includes('Synthetic private prompt'),false);
+  await page.locator('#close-schedules').click();
+  await page.locator('#threads button').first().click();
+  console.log('PASS Schedule audit downloads verified signed revisions through the existing encrypted socket without prompt text or signing keys.');
   console.log('PASS Schedule shortcuts use live credits reset + 60 seconds, submit Now through the encrypted socket, retain Custom and reject dates beyond one month.');
   await page.locator('#message').fill('');activeTurn={id:'fixture-running'};push();await page.locator('#stop').waitFor({state:'visible'});
   for(const size of [{width:390,height:844},{width:390,height:440},{width:844,height:390}]){

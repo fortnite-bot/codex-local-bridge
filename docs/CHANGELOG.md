@@ -1,5 +1,7 @@
 # Changelog
 
+- Scheduled messages now have content hashes and signed revision history, authenticated edits retain their audit trail, and Schedules can export an independently verifiable audit. Unexpected storage changes disable scheduled delivery; unsigned history is explicitly imported as a new baseline.
+
 - Scheduling offers Now and Usage Reset alongside custom dates, with a one-calendar-month limit on new and edited schedules.
 
 Changes on the current source branch are listed under Unreleased. There are no tagged releases yet.

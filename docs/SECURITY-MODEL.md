@@ -60,6 +60,16 @@ The launcher discovers the official extension and matching native binary from VS
 
 Native source groups remain separate for legacy backend/composer entries. New compatible phone input can join the native queue; this does not migrate old entries between groups.
 
+## Schedule integrity and audit limits
+
+Scheduled jobs use SHA-256 content hashes and an Ed25519-signed revision chain in `runtime/schedules.json`. Each revision binds the previous revision, ordered job identities, before/after hashes, server timestamp and mutation context. Authenticated create/update/cancel requests retain their durable request ID; automatic transitions are identified as scheduler actions. Jobs and revisions are committed together with an atomic replacement. Startup verifies the signatures and current jobs. Unexpected on-disk changes block further scheduled mutations and delivery rather than being silently re-signed.
+
+Use the authenticated scheduling interface to change jobs; direct JSON edits are unsupported. **Schedules → Export audit** exports signed hashes and metadata without prompts, credentials or the private key. The offline verifier accepts a separately trusted public key and an optional earlier export as a checkpoint. Keeping checkpoints outside this PC allows detection of rollback to an older valid history; a signed chain alone cannot detect removal of a valid tail together with a matching old snapshot.
+
+This establishes Bridge-origin evidence, not individual-user non-repudiation. Browsers share authority, client surface labels are descriptive rather than authenticated personal identities, timestamps use the PC clock, and a process controlling the Windows account may access the signing key or replace the installation. Protect the private key and keep trusted public-key/checkpoint copies separately. Request receipts retain their existing replay-protection fingerprints; they are not independently signed by this feature.
+
+The first upgrade imports the unsigned schedule store as a clearly labelled `legacy-baseline` and retains a private unsigned backup. It cannot retroactively authenticate earlier edits. Missing/damaged signed state or signing keys never trigger automatic regeneration. These controls implement tamper evidence within the documented local-user trust boundary; they are not an external audit or a blanket compliance claim. See [OWASP logging guidance](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet/) and [NIST's digital-signature standard](https://csrc.nist.gov/pubs/fips/186-5/final) for the distinction between tamper detection and attribution.
+
 ## Source and release privacy
 
 Distribute only the source allowlist. Scan source and Git history, and review the exact revision and artifacts before publishing changes. Runtime files, credentials, conversation data, machine-specific configurations and upstream binaries are excluded.

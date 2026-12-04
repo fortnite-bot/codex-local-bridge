@@ -1,0 +1,100 @@
+import fs from 'node:fs';
+import crypto from 'node:crypto';
+
+const hex=/^[a-f0-9]{64}$/;
+const fail=()=>{throw Error('Schedule integrity verification failed. Scheduled delivery is disabled; reconcile the signed store, signing key and receipts before restoring a consistent backup.');};
+export function canonical(value){
+  if(Array.isArray(value))return '['+value.map(canonical).join(',')+']';
+  if(value&&typeof value==='object')return '{'+Object.keys(value).sort().map(key=>JSON.stringify(key)+':'+canonical(value[key])).join(',')+'}';
+  return JSON.stringify(value);
+}
+export const auditHash=value=>crypto.createHash('sha256').update(canonical(value)).digest('hex');
+const bytesHash=value=>crypto.createHash('sha256').update(value).digest('hex');
+const normalized=value=>JSON.parse(JSON.stringify(value));
+const entryBody=entry=>{const {hash,signature,...body}=entry;return body;};
+function jobHashes(jobs){
+  if(!Array.isArray(jobs))fail();const hashes=Object.create(null);
+  for(const job of jobs){if(!job||typeof job.id!=='string'||!/^[a-zA-Z0-9_-]+$/.test(job.id)||Object.hasOwn(hashes,job.id))fail();hashes[job.id]=auditHash(job);}
+  return hashes;
+}
+export function verifyScheduleAudit(audit,trustedPublicKey,checkpoint){
+  const key=crypto.createPublicKey(trustedPublicKey);if(key.asymmetricKeyType!=='ed25519')fail();
+  const publicKey=key.export({type:'spki',format:'pem'}).toString();
+  if(audit.format!=='codex-bridge-schedule-audit-v1'||audit.publicKey!==publicKey||!Array.isArray(audit.events)||!audit.events.length)fail();
+  let previous=null;const hashes=Object.create(null);
+  for(const [index,event]of audit.events.entries()){
+    if(event.sequence!==index+1||event.previous!==previous||!hex.test(event.hash)||typeof event.signature!=='string'||!/^[a-f0-9]{128}$/.test(event.signature)||!Array.isArray(event.changes)||!hex.test(event.stateHash))fail();
+    if(auditHash(entryBody(event))!==event.hash||!crypto.verify(null,Buffer.from(event.hash,'hex'),key,Buffer.from(event.signature,'hex')))fail();
+    const changed=new Set();
+    for(const change of event.changes){
+      if(typeof change.id!=='string'||!/^[a-zA-Z0-9_-]+$/.test(change.id)||changed.has(change.id)||change.before!==(hashes[change.id]||null)||(change.after!==null&&!hex.test(change.after)))fail();
+      changed.add(change.id);if(change.after===null)delete hashes[change.id];else hashes[change.id]=change.after;
+    }
+    if(!Array.isArray(event.order)||new Set(event.order).size!==event.order.length||event.order.length!==Object.keys(hashes).length||event.order.some(id=>!Object.hasOwn(hashes,id))||auditHash({hashes,order:event.order})!==event.stateHash)fail();previous=event.hash;
+  }
+  const head=audit.events.at(-1);
+  if(audit.head?.sequence!==head.sequence||audit.head?.hash!==head.hash)fail();
+  if(checkpoint&&(checkpoint.publicKey!==publicKey||!Number.isSafeInteger(checkpoint.head?.sequence)||checkpoint.head.sequence<1||audit.events[checkpoint.head.sequence-1]?.hash!==checkpoint.head.hash))fail();
+  return {hashes,head:audit.head,publicKey};
+}
+
+// A single atomic file contains jobs and signed revisions: a crash cannot leave
+// an edited schedule with a separate, missing audit append. The private key is
+// deliberately separate and never returned through the API.
+export class ScheduleStore{
+  constructor(file,keyFile){this.file=file;this.keyFile=keyFile;this.loaded=false;this.events=[];this.hashes=Object.create(null);this.expected=null;}
+  loadKey(){
+    this.privateKey=crypto.createPrivateKey(fs.readFileSync(this.keyFile));if(this.privateKey.asymmetricKeyType!=='ed25519')fail();
+    this.publicKey=crypto.createPublicKey(this.privateKey).export({type:'spki',format:'pem'}).toString();
+  }
+  ensureKey(){
+    if(this.privateKey)return;
+    if(fs.existsSync(this.keyFile)){this.loadKey();return;}
+    const {privateKey}=crypto.generateKeyPairSync('ed25519');
+    const fd=fs.openSync(this.keyFile,'wx',0o600);
+    try{fs.writeFileSync(fd,privateKey.export({type:'pkcs8',format:'pem'}));fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+    this.loadKey();
+  }
+  read(){
+    if(this.loaded)throw Error('Schedule store is already loaded.');this.loaded=true;
+    if(!fs.existsSync(this.file)){if(fs.existsSync(this.keyFile))fail();return null;}
+    const raw=fs.readFileSync(this.file),saved=JSON.parse(raw);this.expected=bytesHash(raw);
+    if(saved.version===1){
+      if(fs.existsSync(this.keyFile)||!Array.isArray(saved.jobs))fail();
+      jobHashes(saved.jobs);
+      // This establishes trust from now on; it cannot authenticate old edits.
+      fs.copyFileSync(this.file,this.file+'.unsigned-backup',fs.constants.COPYFILE_EXCL);
+      this.write(saved,{kind:'legacy-baseline',source:'migration'});
+      return {version:1,jobs:saved.jobs};
+    }
+    if(saved.version!==2||!fs.existsSync(this.keyFile))fail();this.loadKey();
+    const verified=verifyScheduleAudit(saved.audit,this.publicKey),hashes=jobHashes(saved.jobs);
+    if(canonical(hashes)!==canonical(verified.hashes)||canonical(saved.jobs.map(job=>job.id))!==canonical(saved.audit.events.at(-1).order))fail();
+    this.events=saved.audit.events;this.hashes=hashes;
+    return {version:1,jobs:saved.jobs};
+  }
+  assertUnchanged(){
+    if(this.failed)fail();
+    try{const actual=fs.existsSync(this.file)?bytesHash(fs.readFileSync(this.file)):null;if(actual!==this.expected)fail();}
+    catch(error){this.failed=true;throw error;}
+  }
+  write(value,context={kind:'state-transition',source:'scheduler'}){
+    this.assertUnchanged();this.ensureKey();
+    const jobs=normalized(value.jobs),hashes=jobHashes(jobs),changes=[];
+    for(const id of [...new Set([...Object.keys(this.hashes),...Object.keys(hashes)])].sort()){
+      const before=this.hashes[id]||null,after=hashes[id]||null;if(before!==after)changes.push({id,before,after});
+    }
+    const order=jobs.map(job=>job.id),body={sequence:this.events.length+1,previous:this.events.at(-1)?.hash||null,at:new Date().toISOString(),context:normalized(context),changes,order,stateHash:auditHash({hashes,order})};
+    const hash=auditHash(body),entry={...body,hash,signature:crypto.sign(null,Buffer.from(hash,'hex'),this.privateKey).toString('hex')};
+    const events=[...this.events,entry],audit={format:'codex-bridge-schedule-audit-v1',publicKey:this.publicKey,events,head:{sequence:entry.sequence,hash}};
+    const text=JSON.stringify({version:2,jobs,audit},null,2),temporary=this.file+'.'+crypto.randomUUID()+'.tmp';
+    const fd=fs.openSync(temporary,'wx',0o600);
+    try{fs.writeFileSync(fd,text);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+    this.assertUnchanged();fs.renameSync(temporary,this.file);
+    this.events=events;this.hashes=hashes;this.expected=bytesHash(text);
+  }
+  export(){
+    this.assertUnchanged();if(!this.events.length)this.write({jobs:[]},{kind:'empty-baseline',source:'scheduler'});
+    return {format:'codex-bridge-schedule-audit-v1',publicKey:this.publicKey,events:structuredClone(this.events),head:{sequence:this.events.length,hash:this.events.at(-1).hash}};
+  }
+}

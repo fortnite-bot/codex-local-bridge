@@ -24,6 +24,7 @@ import {validateInput} from './input-security.mjs';
 import {NativeQueueFallback} from './native-queue-fallback.mjs';
 import {EditorDrafts} from './editor-drafts.mjs';
 import {ScheduledEditor} from './scheduled-editor.mjs';
+import {ScheduleStore} from './schedule-integrity.mjs';
 
 const config = loadConfig();
 const { version } = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
@@ -84,6 +85,7 @@ const scheduledEditor=new ScheduledEditor({
 try {
   scheduler = new MessageScheduler({
     file: path.join(RUNTIME, 'schedules.json'),
+    storage:new ScheduleStore(path.join(RUNTIME,'schedules.json'),path.join(RUNTIME,'schedule-signing-key.pem')),
     ready: () => Boolean(service && rpc?.ready && !schedulerError),
     prepare:async job=>{await scheduledEditor.prepare(job);},
     receipt: id => journal.entries.get(id),
@@ -162,7 +164,10 @@ function publish(event) {
   }
 }
 function requireBackend() { if (!service || !rpc?.ready) throw new HttpError(503, backendError || 'Codex backend is reconnecting.'); }
-function requireScheduler() { if (!scheduler || schedulerError) throw new HttpError(503, 'Scheduled messages are unavailable: ' + schedulerError); }
+function requireScheduler() {
+  if (!scheduler || schedulerError) throw new HttpError(503, 'Scheduled messages are unavailable: ' + schedulerError);
+  try{scheduler.storage.assertUnchanged();}catch(error){schedulerError=error.message;scheduler.stop();throw new HttpError(503,'Scheduled messages are unavailable: '+schedulerError);}
+}
 function scheduleReceipt(job) { return { scheduleId: job.id, threadId: job.threadId, status: job.status, mode: job.mode, dueAt: job.dueAt }; }
 function clientSurface(req) {
   const ua = req.headers['user-agent'] || '';
@@ -186,6 +191,7 @@ async function dispatch(req, method, url, getBody) {
     publicOrigin: config.publicOrigin || null, version, buildId,
     timeZone: DEFAULT_TIME_ZONE, serverNow: new Date().toISOString(), schedulerError
   };
+  if(url.pathname==='/api/schedules/audit'&&method==='GET'){requireScheduler();return scheduler.storage.export();}
   if (url.pathname === '/api/schedules' && method === 'GET') {
     requireScheduler(); return { data: scheduler.list(url.searchParams.get('threadId')) };
   }
@@ -197,10 +203,11 @@ async function dispatch(req, method, url, getBody) {
       checkId(b.threadId);
       const { thread } = await rpc.request('thread/read', { threadId: b.threadId, includeTurns: false });
       operation = 'schedule:create';
-      action = () => scheduleReceipt(scheduler.create({ ...b, threadTitle: thread.name || thread.preview || 'Local chat' }));
+      action = () => scheduleReceipt(scheduler.create({ ...b, threadTitle: thread.name || thread.preview || 'Local chat' },{kind:'create',requestId:b.requestId,source:clientSurface(req)}));
     } else {
       operation = `schedule:${scheduleMatch[2]}:${scheduleMatch[1]}`;
-      action = () => scheduleReceipt(scheduleMatch[2] === 'cancel' ? scheduler.cancel(scheduleMatch[1]) : scheduler.update(scheduleMatch[1], b));
+      const context={kind:scheduleMatch[2],requestId:b.requestId,source:clientSurface(req)};
+      action = () => scheduleReceipt(scheduleMatch[2] === 'cancel' ? scheduler.cancel(scheduleMatch[1],context) : scheduler.update(scheduleMatch[1], b,context));
     }
     return await journal.run(b.requestId, operation, b, action, clientSurface(req));
   }
