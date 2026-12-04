@@ -19,9 +19,9 @@ import {appendProtectedLog,readProtectedLog} from '../src/protected-logging.mjs'
 const secret='PRIVATE_PROMPT_SENTINEL_c4921b33_Unicode_\u2603_Keep_exact';
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==','base64');
 test('historical diagnostics and new private logs remain readable only through server storage access',async t=>{
- const f=await fixture(t);for(const name of ['old-report.json','schedules.interrupted.tmp','web.log'])await fs.writeFile(path.join(f.root,name),secret);
+ const f=await fixture(t);for(const name of ['old-report.json','old-helper.mjs','schedules.interrupted.tmp','web.log'])await fs.writeFile(path.join(f.root,name),secret);
  await fs.writeFile(path.join(f.root,'config.json'),'{}');protectDiagnostics(f.root,f.cipher);
- for(const name of ['old-report.json','schedules.interrupted.tmp']){assert.equal((await fs.readFile(path.join(f.root,name))).includes(Buffer.from(secret)),false);assert.equal(readProtectedFile(path.join(f.root,name),f.cipher).toString(),secret);}
+ for(const name of ['old-report.json','old-helper.mjs','schedules.interrupted.tmp']){assert.equal((await fs.readFile(path.join(f.root,name))).includes(Buffer.from(secret)),false);assert.equal(readProtectedFile(path.join(f.root,name),f.cipher).toString(),secret);}
  assert.equal((await fs.readFile(path.join(f.root,'web.log'))).length,0);const archive=(await fs.readdir(f.root)).find(name=>name.startsWith('web.log.')&&name.endsWith('.cbe'));assert.equal(readProtectedFile(path.join(f.root,archive),f.cipher).toString(),secret);
  const log=path.join(f.root,'server-private.cblog');appendProtectedLog(log,secret,f.cipher);appendProtectedLog(log,' second',f.cipher);assert.equal((await fs.readFile(log)).includes(Buffer.from(secret)),false);assert.equal(readProtectedLog(log,f.cipher).toString(),secret+' second');
  assert.equal((await fs.readFile(path.join(f.root,'config.json'),'utf8')),'{}');
@@ -52,6 +52,32 @@ test('encrypted records are binary protobuf with authenticated file purpose and 
  assert.throws(()=>cipher.open(a,'receipts'),/authentication/);assert.throws(()=>new StorageCipher(crypto.randomBytes(32)).open(a,'schedules'),/authentication/);
  for(const offset of [8,12,a.length-1]){const changed=Buffer.from(a);changed[offset]^=1;assert.throws(()=>cipher.open(changed,'schedules'),/authentication/);}
  assert.throws(()=>cipher.open(a.subarray(0,a.length-1),'schedules'),/authentication/);
+});
+test('diagnostic-only installations cannot replace a missing original encryption key',async t=>{
+ const f=await fixture(t);writeProtectedFile(path.join(f.root,'old-report.json'),Buffer.from(secret),f.cipher);await fs.unlink(path.join(f.root,'storage-key.dpapi'));assert.throws(()=>loadStorageCipher(f.root,{create:true,protect:f.protect}),/original storage key is missing/);await assert.rejects(fs.access(path.join(f.root,'storage-key.dpapi')));
+});
+test('diagnostic-only recovery rejects foreign keys before replacing a readable or foreign-profile wrapper',async t=>{
+ const f=await fixture(t),file=path.join(f.root,'old-report.json'),key=path.join(f.root,'storage-key.dpapi'),foreign=new StorageCipher(crypto.randomBytes(32));
+ writeProtectedFile(file,Buffer.from(secret),f.cipher);const before=await fs.readFile(key);
+ assert.throws(()=>installRecoveredKey(f.root,foreign,{protect:f.protect}),/does not match/);assert.deepEqual(await fs.readFile(key),before);
+ const newWrapper=new StorageCipher(crypto.randomBytes(32)),protect=(bytes,{decrypt=false}={})=>decrypt?newWrapper.open(bytes,'fixture-only-key-wrap'):newWrapper.seal(bytes,'fixture-only-key-wrap');
+ assert.throws(()=>installRecoveredKey(f.root,foreign,{protect}),/authentication/);assert.deepEqual(await fs.readFile(key),before);
+ installRecoveredKey(f.root,f.cipher,{protect});assert.deepEqual(loadStorageCipher(f.root,{protect}).keyId,f.cipher.keyId);assert.equal(readProtectedFile(file,loadStorageCipher(f.root,{protect})).toString(),secret);
+});
+test('log-only recovery verifies encrypted records and refuses an unauthenticated empty store',async t=>{
+ const f=await fixture(t),key=path.join(f.root,'storage-key.dpapi'),log=path.join(f.root,'server-private.cblog');appendProtectedLog(log,secret,f.cipher);await fs.unlink(key);
+ assert.throws(()=>installRecoveredKey(f.root,new StorageCipher(crypto.randomBytes(32)),{protect:f.protect}),/authentication/);await assert.rejects(fs.access(key));
+ installRecoveredKey(f.root,f.cipher,{protect:f.protect});assert.equal(readProtectedLog(log,loadStorageCipher(f.root,{protect:f.protect})).toString(),secret);
+ await fs.unlink(key);await fs.writeFile(log,'CBLOG001');assert.throws(()=>installRecoveredKey(f.root,f.cipher,{protect:f.protect}),/cannot be authenticated/);await assert.rejects(fs.access(key));
+});
+test('receipt-only and upload-only stores authenticate their original recovery key without a wrapper or policy',async t=>{
+ const receipts=await fixture(t),receiptKey=path.join(receipts.root,'storage-key.dpapi'),receiptFile=path.join(receipts.root,'receipts.jsonl');
+ const journal=new Journal(receiptFile,{cipher:receipts.cipher,autoCompact:false});await journal.run('receipt_only_fixture_1','send:fixture',{},async()=>({privateResult:secret}));await fs.unlink(receiptKey);
+ assert.throws(()=>installRecoveredKey(receipts.root,new StorageCipher(crypto.randomBytes(32)),{protect:receipts.protect}),/authentication/);await assert.rejects(fs.access(receiptKey));
+ installRecoveredKey(receipts.root,receipts.cipher,{protect:receipts.protect});assert.equal(readReceiptFile(receiptFile,{cipher:loadStorageCipher(receipts.root,{protect:receipts.protect})}).entries.get('receipt_only_fixture_1').state,'complete');
+ const uploads=await fixture(t),directory=path.join(uploads.root,'uploads'),uploadKey=path.join(uploads.root,'storage-key.dpapi');await fs.mkdir(directory);const image=path.join(directory,crypto.randomUUID());writeProtectedFile(image,png,uploads.cipher);await fs.unlink(uploadKey);
+ assert.throws(()=>installRecoveredKey(uploads.root,new StorageCipher(crypto.randomBytes(32)),{protect:uploads.protect}),/authentication/);await assert.rejects(fs.access(uploadKey));
+ installRecoveredKey(uploads.root,uploads.cipher,{protect:uploads.protect});assert.deepEqual(readProtectedFile(image,loadStorageCipher(uploads.root,{protect:uploads.protect})),png);
 });
 test('migration preserves signed schedules, uncertainty, original IDs and photo bytes without plaintext leftovers',async t=>{
  const f=await fixture(t),schedules=path.join(f.root,'schedules.json'),signing=path.join(f.root,'schedule-signing-key.pem'),receipts=path.join(f.root,'receipts.jsonl');

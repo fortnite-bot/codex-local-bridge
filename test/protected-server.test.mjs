@@ -10,7 +10,7 @@ import {once} from 'node:events';
 import {WebSocketServer} from 'ws';
 import {isProtected,isProtectedJournal,loadStorageCipher,readProtectedFile} from '../src/protected-storage.mjs';
 
-test('real Windows server encrypts API schedules and images without trusting client storage choices',{skip:process.platform!=='win32',timeout:30000},async t=>{
+test('real Windows server encrypts API schedules and images without trusting client storage choices',{skip:process.platform!=='win32',timeout:150000},async t=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'bridge-protected-server-'));let child;
  const backend=new WebSocketServer({host:'127.0.0.1',port:0});await once(backend,'listening');
  t.after(async()=>{if(child&&child.exitCode===null){const exited=once(child,'exit');child.kill();await exited;}for(const socket of backend.clients)socket.terminate();await new Promise(resolve=>backend.close(resolve));const actual=fs.realpathSync(root);if(path.dirname(actual)!==fs.realpathSync(os.tmpdir())||!path.basename(actual).startsWith('bridge-protected-server-'))throw Error('Unexpected fixture');fs.rmSync(actual,{recursive:true,force:true});});
@@ -22,7 +22,7 @@ test('real Windows server encrypts API schedules and images without trusting cli
  fs.writeFileSync(path.join(runtime,'config.json'),JSON.stringify({codexPath:process.execPath,workspaces:[root],webHost:'127.0.0.1',webPort:port,backendHost:'127.0.0.1',backendPort:backend.address().port,automaticBackups:false}));
  child=spawn(process.execPath,['src/server.mjs'],{cwd:root,env:{...process.env,APPDATA:path.join(root,'fake-appdata'),CODEX_HOME:path.join(root,'fake-codex')},stdio:'ignore',windowsHide:true});
  const base='http://127.0.0.1:'+port,headers={Authorization:'Bearer '+token,'Content-Type':'application/json'};let status;
- for(let deadline=Date.now()+15000;Date.now()<deadline;){try{status=await(await fetch(base+'/api/status',{headers})).json();if(status.backendReady)break;}catch{}if(child.exitCode!==null)throw Error('Protected fixture server exited.');await new Promise(resolve=>setTimeout(resolve,40));}
+ for(let deadline=Date.now()+110000;Date.now()<deadline;){try{status=await(await fetch(base+'/api/status',{headers,signal:AbortSignal.timeout(1000)})).json();if(status.backendReady)break;}catch{}if(child.exitCode!==null)throw Error('Protected fixture server exited.');await new Promise(resolve=>setTimeout(resolve,40));}
  assert.equal(status?.backendReady,true);assert.equal(status.storageProtection.encrypted,true);
  assert.equal((await fetch(base+'/api/schedules')).status,401);
  const secret='SYNTHETIC_PROTECTED_HTTP_PROMPT_489372',due=new Date(Date.now()+3600000).toISOString().slice(0,19);

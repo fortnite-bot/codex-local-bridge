@@ -83,6 +83,7 @@ export class EditorHostHub extends EventEmitter {
     const status=this.status(file);if(!status.writable)return Promise.reject(new HttpError(status.reason==='native_queue_unavailable'?503:409,status.reason==='native_queue_ambiguous'?'More than one editor host uses this native queue profile.':'Native queue controls are unavailable.',status.reason));
     const host=[...this.hosts.values()].find(host=>host.file===normalize(file)&&host.ws.readyState===WebSocket.OPEN),mutating=['mutate','dispatch','admit'].includes(method);
     if(method==='admit'&&host.nativeAdmissionVersion!==2)return Promise.reject(new HttpError(409,'This companion cannot admit native queued messages.','native_queue_unsupported'));
+    if(method==='admit'&&this.protectedUploads&&params.attachments?.length&&host.protectedUploadsVersion!==1)return Promise.reject(new HttpError(409,'This companion cannot receive protected images.','native_queue_unsupported'));
     if(method==='dispatch'&&host.nativeDispatchVersion!==1)return Promise.reject(new HttpError(409,'This companion cannot send native queued messages.','native_queue_unsupported'));
     const serverMethod=['serverQueueInfo','observeServerQueue'].includes(method);
     if(serverMethod&&host.serverQueueVersion!==1)return Promise.reject(new HttpError(409,'This companion cannot observe the server queue.','native_queue_unsupported'));
@@ -97,7 +98,11 @@ export class EditorHostHub extends EventEmitter {
   async admitQueue(params){
     admission.validateAdmission(params);
     if(this.closed)throw unavailable(false);
-    const files=[...new Set([...this.hosts.values()].filter(host=>host.nativeAdmissionVersion===2&&(!this.protectedUploads||!params.attachments.length||host.protectedUploadsVersion===1)&&host.serverQueueVersion===1&&host.writable&&host.ws.readyState===WebSocket.OPEN).map(host=>host.file))];
+    const candidates=[...this.hosts.values()].filter(host=>host.nativeAdmissionVersion===2&&host.serverQueueVersion===1&&host.writable&&host.ws.readyState===WebSocket.OPEN);
+    // Image support may refuse the operation, but must never hide a competing
+    // native owner. Recheck the selected host's support in request before send.
+    if(this.protectedUploads&&params.attachments?.length&&!candidates.some(host=>host.protectedUploadsVersion===1))throw new HttpError(409,'No companion supports protected image admission.','native_queue_unsupported');
+    const files=[...new Set(candidates.map(host=>host.file))];
     if(!files.length)throw new HttpError(409,'No companion supports native queue admission.','native_queue_unsupported');
     const replies=await Promise.allSettled(files.map(async file=>({file,result:await this.request(file,'serverQueueInfo',{threadId:params.threadId})})));
     // Any unreadable competing host leaves ownership ambiguous. Do not select

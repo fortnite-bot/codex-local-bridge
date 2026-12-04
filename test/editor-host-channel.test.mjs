@@ -35,6 +35,20 @@ test('a lost admission acknowledgement is uncertain and never replayed on the na
  await entered;t.mock.timers.tick(hub.requestTimeout+1);await rejected;t.mock.timers.reset();assert.equal(calls,1);assert.equal(hub.hosts.values().next().value.pending.size,0);
 });
 
+test('protected image capability never hides a competing legacy owner and is rechecked before admission',async t=>{
+ const {hub,url}=await fixture(t),otherQueue=path.join(path.dirname(queuePath),'other-profile','queued-follow-ups.json');hub.protectedUploads=true;hub.allowedQueueFiles=()=>[queuePath,otherQueue];
+ const probes=[],admissions=[];let oldOwns=true,newOwns=true;
+ const native=(label,protectedUploadsVersion)=>({snapshot:async()=>({queueEditingVersion:2,serverQueueVersion:1,nativeAdmissionVersion:2,protectedUploadsVersion,revision,ids:[],count:0}),serverQueueInfo:async()=>{probes.push(label);return {serverQueueVersion:1,ownsThread:label==='old'?oldOwns:newOwns,observed:false};},observeServerQueue:async()=>{},admit:async request=>{admissions.push(label);return {status:'queued',messageId:request.id,revision};}});
+ const old=client(t,url,native('old',0)),oldReady=once(old,'online');old.start();await oldReady;
+ const modern=client(t,url,native('new',1),{getConnection:async()=>({url,token,queuePath:otherQueue,version:'fixture'})}),newReady=once(modern,'online');modern.start();await newReady;
+ const photo={threadId:'owned',id:'protected_photo',text:'Synthetic image',attachments:['11111111-2222-4333-8444-555555555555']};
+ await assert.rejects(hub.admitQueue(photo),error=>error.code==='native_queue_conflict');assert.deepEqual(new Set(probes),new Set(['old','new']));assert.deepEqual(admissions,[]);
+ newOwns=false;await assert.rejects(hub.admitQueue(photo),error=>error.code==='native_queue_unsupported');assert.deepEqual(admissions,[]);
+ await assert.rejects(hub.request(queuePath,'admit',photo),error=>error.code==='native_queue_unsupported');assert.deepEqual(admissions,[]);
+ await hub.admitQueue({...photo,attachments:[]});assert.deepEqual(admissions,['old']);
+ oldOwns=false;newOwns=true;await hub.admitQueue(photo);assert.deepEqual(admissions,['old','new']);
+});
+
 test('older admission capabilities fall back before selecting or mutating the native queue',async t=>{
  const {hub,url}=await fixture(t);let calls=0;
  const native={snapshot:async()=>({queueEditingVersion:2,serverQueueVersion:1,nativeAdmissionVersion:1,revision,ids:[],count:0}),serverQueueInfo:async()=>{calls++;return {serverQueueVersion:1,ownsThread:true,observed:false};},observeServerQueue:async()=>{},admit:async()=>{calls++;throw Error('Legacy readiness contract must not be used');}};

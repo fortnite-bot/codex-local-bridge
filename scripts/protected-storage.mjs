@@ -16,12 +16,19 @@ export async function readPassphrase() {
     throw Error(
       'Provide the recovery passphrase through redirected standard input, not a command argument.'
     );
-  let value = '';
+  const chunks = [];
+  let bytes = 0;
   for await (const chunk of process.stdin) {
-    value += chunk;
-    if (Buffer.byteLength(value) > 1026) throw Error('Recovery passphrase is too long.');
+    const buffer = Buffer.from(chunk);
+    bytes += buffer.length;
+    if (bytes > 1026) throw Error('Recovery passphrase is too long.');
+    chunks.push(buffer);
   }
-  return value.replace(/\r?\n$/, '');
+  // Pipe boundaries can split a UTF-8 character. Decode only after the bounded
+  // byte stream is complete, so export and recovery derive the same key.
+  return Buffer.concat(chunks, bytes)
+    .toString('utf8')
+    .replace(/\r?\n$/, '');
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {

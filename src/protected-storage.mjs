@@ -179,12 +179,36 @@ export function recoverStorageCipher(bytes, passphrase) {
   }
 }
 export function installRecoveredKey(runtime, cipher, { protect = windowsProtect } = {}) {
+  let authenticated = false;
+  const keyFile = path.join(runtime, 'storage-key.dpapi');
+  if (fs.existsSync(keyFile)) {
+    const stat = fs.lstatSync(keyFile);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 16384)
+      throw Error('Invalid protected storage key file.');
+    let original;
+    try {
+      original = protect(fs.readFileSync(keyFile), { decrypt: true });
+    } catch {
+      // Another Windows profile cannot unwrap this file. Authenticate the
+      // recovered key against the existing protected data before replacing it.
+    }
+    if (original) {
+      try {
+        if (!new StorageCipher(original).keyId.equals(cipher.keyId))
+          throw Error('Recovery key does not match this installation.');
+        authenticated = true;
+      } finally {
+        original.fill(0);
+      }
+    }
+  }
   const policyFile = path.join(runtime, 'storage-policy.json');
   if (
     fs.existsSync(policyFile) &&
     JSON.parse(fs.readFileSync(policyFile, 'utf8')).keyId !== cipher.keyId.toString('hex')
   )
     throw Error('Recovery key does not match this installation.');
+  if (fs.existsSync(policyFile)) authenticated = true;
   const schedule = path.join(runtime, 'schedules.json');
   if (fs.existsSync(schedule) && isProtected(fs.readFileSync(schedule)))
     readProtectedFile(schedule, cipher);
@@ -196,15 +220,75 @@ export function installRecoveredKey(runtime, cipher, { protect = windowsProtect 
       const size = bytes.readUInt32BE(8);
       if (size < 8 || 12 + size > bytes.length) throw invalid();
       cipher.open(bytes.subarray(12, 12 + size), 'receipts:0:' + '0'.repeat(64));
-    } else if (isProtected(bytes)) readProtectedFile(receipts, cipher);
+      authenticated = true;
+    } else if (isProtected(bytes)) {
+      readProtectedFile(receipts, cipher);
+      authenticated = true;
+    }
   }
   const uploads = path.join(runtime, 'uploads');
   if (fs.existsSync(uploads))
     for (const name of fs.readdirSync(uploads)) {
       const file = path.join(uploads, name);
-      if (fs.lstatSync(file).isFile() && isProtected(fs.readFileSync(file)))
+      if (fs.lstatSync(file).isFile() && isProtected(fs.readFileSync(file))) {
         readProtectedFile(file, cipher);
+        authenticated = true;
+      }
     }
+  for (const entry of fs.readdirSync(runtime, { withFileTypes: true })) {
+    if (!entry.isFile() || entry.isSymbolicLink() || entry.name === 'storage-key.dpapi') continue;
+    const candidate = path.join(runtime, entry.name),
+      fd = fs.openSync(candidate, 'r'),
+      header = Buffer.alloc(8);
+    try {
+      fs.readSync(fd, header, 0, 8, 0);
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (isProtected(header)) {
+      if (fs.statSync(candidate).size > maxProtectedBytes + 1024) throw invalid();
+      readProtectedFile(candidate, cipher);
+      authenticated = true;
+    } else if (header.equals(Buffer.from('CBLOG001'))) {
+      // No logging-module import here: protected logging itself depends on
+      // this module. Verify every framed record before changing key authority.
+      const handle = fs.openSync(candidate, 'r');
+      try {
+        let position = 8;
+        const size = fs.fstatSync(handle).size;
+        const exact = (length) => {
+          const bytes = Buffer.alloc(length);
+          let received = 0;
+          while (received < length) {
+            const count = fs.readSync(
+              handle,
+              bytes,
+              received,
+              length - received,
+              position + received
+            );
+            if (!count) throw invalid();
+            received += count;
+          }
+          position += length;
+          return bytes;
+        };
+        while (position < size) {
+          const length = exact(4).readUInt32BE();
+          if (length < 8 || length > maxProtectedBytes + 1024 || position + length > size)
+            throw invalid();
+          cipher.open(exact(length), 'log:' + entry.name);
+          authenticated = true;
+        }
+      } finally {
+        fs.closeSync(handle);
+      }
+    }
+  }
+  if (!authenticated)
+    throw Error(
+      'Recovery key cannot be authenticated against this installation. No storage key was changed.'
+    );
   const file = path.join(runtime, 'storage-key.dpapi'),
     temporary = file + '.' + crypto.randomUUID() + '.tmp',
     wrapped = cipher.wrapKey(protect),
@@ -238,7 +322,7 @@ export function windowsProtect(bytes, { decrypt = false } = {}) {
       input: bytes,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
-      timeout: 15000,
+      timeout: 45000,
       maxBuffer: 16384
     });
   } catch {
@@ -253,6 +337,8 @@ export function loadStorageCipher(runtime, { create = false, protect = windowsPr
   if (!fs.existsSync(file)) {
     if (!create) throw Error('The original protected storage key is missing.');
     const candidates = ['schedules.json', 'receipts.jsonl', 'schedules.json.unsigned-backup'];
+    for (const entry of fs.readdirSync(runtime, { withFileTypes: true }))
+      if (entry.isFile() && !entry.isSymbolicLink()) candidates.push(entry.name);
     if (fs.existsSync(path.join(runtime, 'storage-policy.json')))
       throw Error('The original protected storage key is missing.');
     if (fs.existsSync(path.join(runtime, 'uploads')))
@@ -268,7 +354,11 @@ export function loadStorageCipher(runtime, { create = false, protect = windowsPr
       } finally {
         fs.closeSync(fd);
       }
-      if (isProtected(header) || isProtectedJournal(header))
+      if (
+        isProtected(header) ||
+        isProtectedJournal(header) ||
+        header.equals(Buffer.from('CBLOG001'))
+      )
         throw Error('Encrypted data exists but its original storage key is missing.');
     }
     const key = crypto.randomBytes(32),
