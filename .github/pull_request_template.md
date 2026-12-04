@@ -1,7 +1,13 @@
-## What changed
+## Problem and result
 
-Describe the user-visible result and why it is needed.
+Explain the problem, why it matters, and the observable behavior after this change.
+
+## Compatibility and operational impact
+
+Note relevant native Codex/VS Code contracts, configuration changes, migration needs, and known limitations. State when none apply.
 
 ## Validation
 
-List relevant checks and any remaining limits. Confirm that no runtime data, personal chat fixtures, credentials, or bundled upstream binaries are included.
+List the checks actually run and their outcomes, including relevant regression or browser checks. Explain omitted checks. Never run live smoke tests, installers, or real prompts merely to fill this section.
+
+Confirm that the diff contains no runtime data, personal chat fixtures, credentials, or bundled upstream binaries. Update affected documentation and the maturity checklist when the change alters its evidence.

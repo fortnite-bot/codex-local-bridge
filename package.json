@@ -3,7 +3,15 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "One local Codex backend shared by VS Code and a phone browser",
+  "description": "Private phone browser access to local Codex sessions, with VS Code as the primary editor",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fortnite-bot/codex-local-bridge.git"
+  },
+  "homepage": "https://github.com/fortnite-bot/codex-local-bridge#readme",
+  "bugs": {
+    "url": "https://github.com/fortnite-bot/codex-local-bridge/issues"
+  },
   "engines": {
     "node": ">=22.13"
   },
@@ -11,6 +19,10 @@
     "setup": "node scripts/setup.mjs",
     "start": "node src/server.mjs",
     "test": "node --test test/*.test.mjs",
+    "check": "npm run check:release && npm run check:syntax && npm run check:docs && npm test",
+    "check:syntax": "node scripts/check-syntax.mjs",
+    "check:docs": "node scripts/check-docs.mjs",
+    "check:package": "python scripts/check-package.py",
     "smoke": "node scripts/smoke.mjs",
     "build:wire": "esbuild src/wire.mjs --bundle --platform=browser --format=esm --minify --outfile=public/wire.js",
     "build:crypto": "esbuild src/channel-crypto.mjs --bundle --platform=browser --format=esm --minify --outfile=public/channel-crypto.js",
