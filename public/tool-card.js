@@ -54,7 +54,7 @@ export function toolCard(item,load,mediaUrl) {
         const raw=await load(item.id);
         const info=raw.display || describeCall(item.tool,raw.input);
         input=info.title==='Shell' && info.command ? '$ '+info.command : raw.input;
-        full=raw.output==null ? null : describeOutput(raw.output).output;
+        full=typeof raw.display?.output==='string' ? raw.display.output : raw.output==null ? null : describeOutput(raw.output).output;
       }
       content.replaceChildren(element('strong','','Tool input'),element('pre','',input || '(empty input)'));
       if(full || full==null && outcome(item)==='Running…')content.append(element('strong','','Output'),element('pre','tool-full-output',full || 'Waiting for output…'));

@@ -94,6 +94,8 @@ Live native events feed the conversation directly. Filesystem notifications cove
 
 For older native history projections, user submission IDs and confirmed saved assistant identities reconcile live events with history so a delivered message does not appear twice. Assistant IDs are replaced only when the saved ordinal, turn, phase, and exact content agree. A file-commit notification refreshes those identities if persistence follows the native event. Unmatched records are retained rather than merged by similar text.
 
+Some older backends omit tools even from their full turn history. For completed turns, Bridge can restore public tool cards from the local saved records after verifying every projected message against its ordinal, turn, phase and full content. Restored commands participate in normal history pagination and can load their saved output. Active turns continue to use native events; unmatched or incomplete saved records leave native history unchanged. A reconnected view replaces old native cards from the recovered turn rather than showing both copies.
+
 When a backend explicitly rejects `thread/items/list` as unimplemented, the website and shared editor connector can page full native turns instead. The adapter preserves item identities, outputs, photos, and forward/reverse cursors. Working native item endpoints pass through unchanged; support is checked again after reconnection. Connector changes apply to new editor connections without restarting running engines.
 
 A running relay keeps its loaded code. Relay updates take effect when the editor next starts that connector process; installing the Bridge does not reload active editor work.

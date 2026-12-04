@@ -36,7 +36,8 @@ try{
           await page.locator('[data-item="live-new"]').waitFor();
           result={items:[{item:{id:'hidden-record',type:'contextCompaction'}}],nextCursor:'second',historyView:'full'};
         }else{assert.equal(cursor,'second');result={items:[{item:{id:'earlier',type:'agentMessage',text:'Actual earlier message'}}],nextCursor:null,historyView:'full'};}
-      }else if(url.pathname==='/api/threads/fixture')result=detail();
+      }else if(url.pathname==='/api/threads/fixture/tools/saved-row-9')result={input:'echo recovered',output:'Recovered full command output',display:{title:'Shell',command:'echo recovered'}};
+      else if(url.pathname==='/api/threads/fixture')result=detail();
       else result={data:url.pathname==='/api/threads'?[thread]:[]};
       await send({id:frame.id,result});
     });
@@ -54,8 +55,20 @@ try{
   extraItems=[{item:{...agent('native-agent').item,bridgeLegacyId:'item-51'}},{item:{...user('bridge-user-stable').item,bridgeIdentity:true}}];await push();
   await page.waitForFunction(()=>[...document.querySelectorAll('.message.user .body')].filter(node=>node.textContent==='Identity fixture prompt').length===1);
   assert.equal(await page.getByText('Identity fixture reply',{exact:true}).count(),1);
+  extraItems=[agent('recovery-final'),{item:{id:'old-native-command',type:'commandExecution',bridgeTurnId:'completed-turn',command:'echo recovered',aggregatedOutput:'Native output',status:'completed'}},agent('recovery-before')];await push();
+  await page.locator('[data-item="old-native-command"]').waitFor();
+  extraItems=[agent('recovery-final'),{item:{id:'saved-row-9',type:'savedToolCall',bridgeRecoveredTurn:'completed-turn',toolTitle:'Shell',commandPreview:'echo recovered',outputPreview:'Recovered command output',status:'Finished'}},agent('recovery-before')];
+  await send({event:{method:'bridge/threadSnapshot',streamId:'restarted-fixture',revision:1,params:{threadId:'fixture',detail:detail()}}});
+  const restored=page.locator('[data-item="saved-row-9"]');await restored.waitFor();
+  assert.equal(await page.locator('[data-item="old-native-command"]').count(),0);
+  assert.equal(await restored.locator('.tool-command').textContent(),'$ echo recovered');
+  const order=await page.locator('#message-items > [data-item]').evaluateAll(nodes=>nodes.map(node=>node.dataset.item));
+  assert.ok(order.indexOf('recovery-before')<order.indexOf('saved-row-9')&&order.indexOf('saved-row-9')<order.indexOf('recovery-final'));
+  await restored.locator('summary').click();
+  await restored.locator('.tool-full-output').getByText('Recovered full command output',{exact:true}).waitFor();
   assert.equal(await page.locator('[data-item="earlier"]').count(),1);assert.equal(requests.length,reads);assert.equal(sockets,1);assert.deepEqual(errors,[]);
   console.log('PASS Concurrent live output cannot stop history on an invisible page; the next older page renders and a later snapshot cannot reopen exhausted history.');
   console.log('PASS iPhone 13 Pro history uses one encrypted socket, zero HTTP checks and no page reopening.');
   console.log('PASS Confirmed native message identities remove old projected duplicates from an already-open conversation.');
+  console.log('PASS A restarted stream restores a completed shell card between its message anchors, replaces the prior native card once, and expands saved output over the same encrypted socket.');
 }finally{await browser.close();}

@@ -127,3 +127,22 @@ test('saved conversation cursors stay stable when a live tool is appended',async
   assert.equal(previous.items.length,3);assert.equal(previous.nextCursor,null);
   assert.equal(previous.items.at(-1).item.text,'Message 0');
 });
+
+test('expanded saved shell output formats each polling receipt before joining and preserves printed JSON',async t=>{
+  const record=payload=>({type:'response_item',payload});
+  for(const [suffix,first,last,expected]of [
+    ['empty','Script running with cell ID cell:1\nWall time 1 seconds\nOutput:\n','Script completed\nWall time 2 seconds\nOutput:\n',''],
+    ['json',JSON.stringify({chunk_id:'first',session_id:1,output:'{}\n',exit_code:null}),JSON.stringify({chunk_id:'last',exit_code:0,output:'{}'}),'{}\n\n{}']
+  ]){
+    const {thread}=await fixture(t,[
+      record({type:'custom_tool_call',call_id:'exec_'+suffix,name:'exec',input:'text(await tools.exec_command({cmd:"echo json"}))'}),
+      record({type:'custom_tool_call_output',call_id:'exec_'+suffix,output:[{type:'text',text:first}]}),
+      record({type:'function_call',call_id:'wait_'+suffix,name:'wait',arguments:JSON.stringify(suffix==='empty'?{cell_id:'cell:1'}:{session_id:1})}),
+      record({type:'function_call_output',call_id:'wait_'+suffix,output:[{type:'text',text:last}]})
+    ]);
+    const reader=new SavedQuestions();await reader.read(thread,{timeline:true});
+    const timeline=reader.files.get(thread.id).timeline,row=timeline.rows.find(entry=>entry.item.toolTitle==='Shell');
+    const details=await timeline.details(thread.path,row.item.id);
+    assert.equal(details.display.output,expected);assert.ok(details.output.length>0,'Raw receipts remain available');
+  }
+});

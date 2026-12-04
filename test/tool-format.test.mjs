@@ -16,3 +16,12 @@ test('empty tool wrappers are hidden and actual shell JSON output is preserved',
   assert.equal(describeOutput([{type:'input_text',text:'{}'},{type:'input_text',text:'{}'}]).output,'');
   assert.equal(describeOutput({chunk_id:'shell',exit_code:0,output:'{}\n{}'}).output,'{}\n{}');
 });
+test('saved wrapper headers may have leading blank lines without becoming visible command output',()=>{
+  for(const newline of ['\n','\r\n']){
+    const header=['','Script completed','Wall time: 1.0 seconds','Output:',''].join(newline);
+    assert.equal(describeOutput([{type:'text',text:header}]).output,'');
+    assert.equal(describeOutput(header+'actual stdout').output,'actual stdout');
+  }
+  const stdout='\nScript completed\nThis text is printed by the command';
+  assert.equal(describeOutput({chunk_id:'shell',exit_code:0,output:stdout}).output,stdout);
+});
