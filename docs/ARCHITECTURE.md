@@ -1,0 +1,68 @@
+# Architecture
+
+This map describes the maintained source Git checkout. Source and test links refer to that checkout; a managed runtime installation does not include the Git history or test tree. Public-facing behavior and upstream compatibility limits are in [Compatibility](COMPATIBILITY.md); security assumptions are in the [security model](SECURITY-MODEL.md).
+
+## Ownership and transport
+
+A normal VS Code session keeps its native Codex process. The companion selects the executable belonging to the installed official extension and starts a stdio relay for future native connections. The relay forwards native input/output and branches events and narrowly routed controls to Bridge. A separate local app-server backend supports explicit phone fallback and the isolated Bridge editor.
+
+```mermaid
+flowchart TD
+  Phone["Phone browser"] -->|"Private HTTPS and WSS"| Serve["Tailscale Serve"]
+  Serve -->|"Loopback HTTP and WebSocket"| Web["Bridge web service"]
+  Web <-->|"Owner-routed requests and events"| Relay["Native stdio relay"]
+  Editor["VS Code and official extension"] <-->|"Native stdio"| Relay
+  Relay <-->|"Native stdio"| Native["Editor-owned Codex process"]
+  Web <-->|"Authenticated local RPC"| Shared["Shared fallback backend"]
+  Web -->|"Receipts and schedules"| Runtime["Private runtime directory"]
+```
+
+The diagram shows logical relationships. `OwnerHub` and `RoutedRpc` run within the web service. Reading a chat does not resume an unloaded thread or take its writer lock. The shared-editor adapter can route a returning editor to an already-loaded fallback without replacing every native session with a single backend.
+
+A separate queue-control companion uses the authenticated local `/api/editor-host` channel to access a compatible native coordinator. Its capability and revision checks are independent of merely observing a native owner. Experimental queue features remain disabled unless explicitly enabled in [configuration](CONFIGURATION.md#native-queue-options).
+
+## Components and verification
+
+| Responsibility | Implementation | Representative verification |
+| --- | --- | --- |
+| HTTP routing, login, host/origin rules, wiring | [`src/server.mjs`](../src/server.mjs) | [`test/bridge.test.mjs`](../test/bridge.test.mjs), [`test/input-security.test.mjs`](../test/input-security.test.mjs) |
+| Authenticated browser transport and input bounds | [`src/live-socket.mjs`](../src/live-socket.mjs), [`src/input-security.mjs`](../src/input-security.mjs) | [`test/streaming.test.mjs`](../test/streaming.test.mjs), [`test/input-security.test.mjs`](../test/input-security.test.mjs) |
+| Binary framing and additional channel encryption | [`src/wire.mjs`](../src/wire.mjs), [`src/channel-crypto.mjs`](../src/channel-crypto.mjs) | [`test/wire.test.mjs`](../test/wire.test.mjs), [`test/channel-crypto.test.mjs`](../test/channel-crypto.test.mjs) |
+| Chat operations, queue controls, ownership rules | [`src/service.mjs`](../src/service.mjs) | [`test/queue.test.mjs`](../test/queue.test.mjs), [`test/native-queue-service.test.mjs`](../test/native-queue-service.test.mjs), [`test/queue-recovery.test.mjs`](../test/queue-recovery.test.mjs) |
+| Native ownership and stdio relay | [`src/owner-hub.mjs`](../src/owner-hub.mjs), [`src/owner-proxy.mjs`](../src/owner-proxy.mjs), [`src/shared-editor.mjs`](../src/shared-editor.mjs) | [`test/owner-hub.test.mjs`](../test/owner-hub.test.mjs), [`test/owner-replay-process.test.mjs`](../test/owner-replay-process.test.mjs), [`test/shared-editor.test.mjs`](../test/shared-editor.test.mjs) |
+| Editor companion and native queue adapter | [`editor-owner/`](../editor-owner/), [`src/editor-host-hub.mjs`](../src/editor-host-hub.mjs) | [`test/editor-host-channel.test.mjs`](../test/editor-host-channel.test.mjs), [`test/native-admission.test.mjs`](../test/native-admission.test.mjs), [`test/native-server-queue.test.mjs`](../test/native-server-queue.test.mjs) |
+| Persisted queues, drafts, saved progress | [`src/editor-queue.mjs`](../src/editor-queue.mjs), [`src/editor-drafts.mjs`](../src/editor-drafts.mjs), [`src/saved-timeline.mjs`](../src/saved-timeline.mjs) | [`test/editor-queue.test.mjs`](../test/editor-queue.test.mjs), [`test/editor-drafts.test.mjs`](../test/editor-drafts.test.mjs), [`test/projected-tools.test.mjs`](../test/projected-tools.test.mjs) |
+| Request receipts and scheduled delivery | [`src/journal.mjs`](../src/journal.mjs), [`src/scheduler.mjs`](../src/scheduler.mjs) | [`test/bridge.test.mjs`](../test/bridge.test.mjs), [`test/scheduler.test.mjs`](../test/scheduler.test.mjs) |
+| Backend connection and recovery | [`src/backend.mjs`](../src/backend.mjs), [`src/rpc.mjs`](../src/rpc.mjs), [`src/recovery.mjs`](../src/recovery.mjs) | [`test/recovery.test.mjs`](../test/recovery.test.mjs), [`test/bridge.test.mjs`](../test/bridge.test.mjs) |
+| Browser state and controls | [`public/app.js`](../public/app.js), [`public/live-state.js`](../public/live-state.js), [`public/queue.js`](../public/queue.js), [`public/requests.js`](../public/requests.js) | The four browser checks documented in [Contributing](../CONTRIBUTING.md) |
+| Static build identity and caching | [`src/assets.mjs`](../src/assets.mjs), [`public/sw.js`](../public/sw.js) | Bundle parity checks in [CI](../.github/workflows/ci.yml) and browser fixtures |
+| Windows install and supervised recovery | [`Install-Reliable-Bridge.ps1`](../Install-Reliable-Bridge.ps1), [`src/supervisor.mjs`](../src/supervisor.mjs) | Source review plus a separate Windows installation check; automated cross-platform tests are not proof of a real installation |
+
+## A phone action
+
+1. Pairing exchanges the private access code for a signed browser cookie. The browser opens `/api/live` with the required encrypted subprotocol; the server checks host, origin, session, and resource limits.
+2. The browser sends a framed request with a transport ID and a named API path. State-changing operations also carry a durable request identity. Input validation happens before service dispatch.
+3. The journal stores a fingerprint and pending receipt before invoking the action. Reusing the identity with different input is rejected. A confirmed duplicate returns the recorded result; an uncertain prior attempt requires reconciliation.
+4. The service routes the operation to the current native owner or the appropriate shared backend. Native queue operations also check the available capability, source group, queue revision, and relevant turn state.
+5. Native events and saved-state notifications update subscribed views. The browser uses stream identity and revisions to reconcile snapshots and deltas. Reconnection does not automatically repeat an uncertain mutation.
+
+The internal HTTP and WebSocket interfaces support this application and are not promised as a stable external SDK. `HttpError` carries an HTTP status, message, and code. Delivery uncertainty is a distinct outcome (`delivery_unknown`), not a successful empty result.
+
+## State and recovery
+
+`runtime/` belongs to the local installation and is never source material. It contains credentials/configuration, delivery receipts, schedules, uploads, process records, cached static builds, and diagnostics. Native Codex and VS Code also retain their own storage outside this directory. See the [data inventory](OPERATIONS.md#local-data-and-retention).
+
+The service restores acknowledged Stop/resume intent before advancing queues. An interrupted or uncertain send stays unresolved until the relevant history/receipt establishes its outcome. Scheduled messages use the journal to distinguish confirmed delivery from an ambiguous interrupted dispatch.
+
+Web recovery and native engine lifetime are deliberately separate. Restarting the web service is designed to leave a detached engine alive; it still interrupts browser channels and must not be used as evidence that every active workflow is unaffected. Existing relays retain their loaded code until their next native connection.
+
+## Design decisions to preserve
+
+- **Native editor ownership:** observing a chat must not change its execution ownership or permissions.
+- **No uncertain replay:** reconnection favors preserving delivery uncertainty over silently risking a duplicate agent action.
+- **Private control surface:** the supported deployment is one trusted Windows user behind private HTTPS, with loopback local transports.
+- **Capability-based native integration:** upstream private interfaces can change; unsupported or ambiguous state disables affected controls.
+- **Explicit experimental paths:** server-queue display, queued dispatch, and new-input admission have independent opt-ins and capability checks.
+- **Versioned static assets:** content-derived build IDs keep a browser's assets consistent; chat/API responses remain uncached.
+
+These record the current design, not retrospective claims about when a decision was made. Add or update a focused decision explanation when a future change alters one of these contracts.

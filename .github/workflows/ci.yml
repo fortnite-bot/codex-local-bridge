@@ -11,6 +11,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   test:
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -26,8 +27,8 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci
-      - run: npm test
-      - run: npm run check:release
+      - run: npm run check
+      - run: python scripts/check-package.py
       - run: npm audit --audit-level=moderate
       - run: npm run build:wire
       - run: npm run build:crypto
@@ -51,6 +52,7 @@ jobs:
       - run: node scripts/queue-browser-check.mjs --webkit
   secrets:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

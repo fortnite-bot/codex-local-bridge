@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {ROOT} from '../src/config.mjs';
 import {chromium,webkit} from 'playwright';
 import {SecureChannel} from '../public/channel-crypto.js';
 import {assets,assetContents,buildId} from '../src/assets.mjs';
@@ -11,7 +14,7 @@ try{
   const thread={id:'fixture',name:'Native queue fixture',cwd:'fixture'},nativeRevision='a'.repeat(64);
   let rows=[{id:'editor-one',clientUserMessageId:'one',source:'editor',nativeControls:true,nativeRevision,input:[{type:'text',text:'Caption with photo'},{type:'image',url:'/api/threads/fixture/media/photo'}]},{id:'editor-two',source:'editor',nativeControls:true,nativeRevision,input:[{type:'text',text:'Second'}]},{id:'external',input:[{type:'text',text:'Bridge message'}]}];
   let activeTurn=null;
-  const detail=()=>({thread,controlled:false,activeTurn,goal:null,items:[],approvals:[],turns:[],queue:{data:rows,nextCursor:null}});
+  const detail=()=>({thread,controlled:false,activeTurn,goal:null,items:[{item:{id:'demo-preview',type:'agentMessage',text:'Synthetic preview: queued messages remain visible while the native owner is unavailable.'}}],approvals:[],turns:[],queue:{data:rows,nextCursor:null}});
   const push=()=>send({event:{method:'bridge/threadSnapshot',streamId:'fixture',revision:++revision,params:{threadId:'fixture',detail:detail()}}});
   await page.route(origin+'/**',async route=>{
     const p=new URL(route.request().url()).pathname;if(p.startsWith('/api/'))requests.push(p);
@@ -41,11 +44,31 @@ try{
   await page.goto(origin+'/?chat=fixture');await page.locator('#message').waitFor();assert.equal(await page.locator('#archive-chat').isDisabled(),true,'Archive must wait for the selected chat snapshot');
   holdLoading=false;for(const frame of loadingFrames){if(frame.subscribe){await push();await send({id:frame.id,result:{threadId:frame.subscribe}});}else await send({id:frame.id,result:detail()});}
   const card=page.locator('[data-queued-id="editor-one"]');await card.waitFor();assert.equal(await page.locator('#archive-chat').isDisabled(),false);
+  if(process.argv.includes('--screenshot')){
+    fs.mkdirSync(path.join(ROOT,'runtime'),{recursive:true});
+    await page.setViewportSize({width:1040,height:740});
+    await page.screenshot({path:path.join(ROOT,'runtime','queue-fixture.png'),scale:'css'});
+    await page.setViewportSize({width:390,height:844});
+    console.log('Saved runtime/queue-fixture.png: real UI with synthetic fixture data only.');
+  }
+  await page.locator('#message').focus();
+  await page.keyboard.press('Tab');
+  assert.equal(await page.evaluate(()=>document.activeElement.id),'composer-more','Composer actions must be reachable by keyboard');
+  await page.keyboard.press('Enter');
+  await page.getByRole('button',{name:'Add photos',exact:true}).waitFor();
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('#composer-options').isHidden(),true);
+  assert.equal(await page.evaluate(()=>document.activeElement.id),'composer-more','Escape returns focus to the menu trigger');
   assert.equal(await card.locator('img').count(),1);await card.locator('img').evaluate(async image=>{await image.decode();if(image.naturalWidth!==1)throw Error('Queued photo was not decoded');});assert.equal(await card.getByRole('button',{name:'Send now',exact:true}).count(),0);
   await card.getByRole('spinbutton').fill('2');await card.getByRole('button',{name:'Move',exact:true}).click();
   await page.waitForFunction(()=>document.querySelector('[data-queued-id="editor-one"] button')?.disabled===false);
   assert.equal(actions[0].action,'reorder');assert.equal(actions[0].nativeRevision,nativeRevision);assert.deepEqual(actions[0].expectedOrder,['editor-one','editor-two']);assert.equal(actions[0].position,2);
-  await card.locator('.queued-more summary').click();await card.getByRole('button',{name:'Edit message',exact:true}).click();await page.locator('#queue-edit-text').fill('New caption');
+  await card.locator('.queued-more summary').click();await card.getByRole('button',{name:'Edit message',exact:true}).focus();await page.keyboard.press('Enter');
+  assert.equal(await page.locator('#queue-edit').evaluate(dialog=>dialog.contains(document.activeElement)),true,'Edit dialog must receive focus');
+  await page.keyboard.press('Escape');
+  await page.locator('#queue-edit').waitFor({state:'hidden'});
+  assert.equal(await card.getByRole('button',{name:'Edit message',exact:true}).evaluate(button=>button===document.activeElement),true,'Dismissed dialog returns focus to its invoker');
+  await card.getByRole('button',{name:'Edit message',exact:true}).click();await page.locator('#queue-edit-text').fill('New caption');
   await page.locator('#queue-edit-form').getByRole('button',{name:'Save',exact:true}).click();await page.locator('#queue-edit').waitFor({state:'hidden'});
   assert.equal(actions[1].action,'edit');assert.equal(actions[1].text,'New caption');assert.equal(actions[1].nativeRevision,nativeRevision);assert.equal(actions[1].expectedText,'Caption with photo');assert.equal(await card.locator('img').count(),1);
   rows=[rows[2],rows[0],rows[1]];await push();await page.waitForFunction(()=>document.querySelector('[data-queued-id="editor-one"] input')?.value==='2');

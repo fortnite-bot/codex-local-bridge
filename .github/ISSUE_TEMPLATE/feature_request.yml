@@ -1,0 +1,20 @@
+name: Feature request
+description: Describe a concrete workflow or limitation to improve.
+body:
+  - type: markdown
+    attributes:
+      value: Use synthetic examples. Do not share private chats, runtime configuration, credentials, or device details.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or workflow
+      description: Explain who needs this and what is currently difficult or unsupported.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Desired behavior and alternatives
+      description: Describe the observable result and any workaround you have considered. Mention effects on existing sessions or permissions when relevant.
+    validations:
+      required: true

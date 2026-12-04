@@ -1,11 +1,85 @@
 # Contributing
 
-Keep changes focused and explain the observable behavior, relevant tradeoffs, and validation in pull requests. Add regression tests for security boundaries and delivery ordering; avoid tests that simply repeat implementation details.
+Use the repository's `.editorconfig` for new edits and preserve existing local style. It matches Git's LF defaults and CRLF Windows scripts; this is not a request to reformat unrelated files. Review shared validation/queue rules before adding a second implementation. The maintained maturity register records audit results and support limits; the temporary execution checklist has been retired.
 
-Use Node.js 22 or later and run `npm ci`, `npm test`, `npm audit`, and `npm run check:release`. Rebuild browser bundles when their source changes. The workflow tests Windows and Linux; the application and installer are supported on Windows only.
+The repository owner maintains the current default branch. Use issues for reproducible bugs and focused proposals, and pull requests for reviewable changes. There is no guaranteed response time or separately supported release line. Report security issues through [SECURITY.md](SECURITY.md).
 
-Use synthetic chat IDs, reserved example domains, and temporary directories in tests. Never commit your runtime directory, account exports, local configuration, screenshots containing conversations, personal device names, or tokens. Do not include production evidence in fixtures.
+Start with the [architecture map](docs/ARCHITECTURE.md), [configuration reference](docs/CONFIGURATION.md), and [compatibility boundaries](docs/COMPATIBILITY.md). The [maturity checklist](docs/PROJECT-MATURITY.md) records evidence and outstanding work; use its stable item IDs when a change resolves a finding.
 
-Do not reload editors, stop backends, change permissions, or submit prompts as a side effect of a read-only operation. Native VS Code remains the primary interface. Capability detection must fail with an actionable error when an upstream feature is missing.
+## Account-free development setup
 
-Report security issues privately as described in SECURITY.md.
+Work in a source Git checkout obtained with the README clone instructions. The managed installation is for running the application; it lacks the Git history, test tree, and full development dependencies required by these commands. Source/test links in the documentation refer to this checkout.
+
+Use Node.js 22.13 or later. CI covers Node 22 and 24 on Windows and Linux; the actual application and installation are supported on Windows only.
+
+```sh
+npm ci
+npm run check
+```
+
+`check` runs the source/privacy allowlist, JavaScript syntax validation, local Markdown target checks, and automated tests. It does not configure an installation, sign in, launch the real Codex engine, or submit prompts. Tests use synthetic identities, temporary directories, and local fixtures.
+
+| Command | Purpose |
+| --- | --- |
+| `node scripts/setup.mjs --help` | Inspect setup options without configuring or starting anything; works on all development platforms. |
+| `npm test` | Run the automated Node test suite. |
+| `npm run check:syntax` | Parse maintained JavaScript sources, scripts, companions, and tests. |
+| `npm run check:docs` | Check local Markdown file/directory targets; external URLs and anchor destinations still need manual review. |
+| `npm run check:release` | Check tracked and nonignored new source files against the source/privacy policy. It is not a full secret detector. |
+| `npm audit --audit-level=moderate` | Query dependency advisories; needs registry access and does not replace code review. |
+
+Investigate a failing check before changing its expectation. Add regression coverage when a change addresses behavior that could recur, especially security boundaries, native ownership, delivery ordering, Stop recovery, and duplicate prevention. Match tests to observable outcomes; avoid duplicating the implementation as the sole oracle.
+
+## Browser fixtures
+
+Install Playwright WebKit, then run all four maintained checks:
+
+```sh
+npx playwright install webkit
+node scripts/draft-browser-check.mjs --webkit
+node scripts/approval-browser-check.mjs --webkit
+node scripts/history-browser-check.mjs --webkit
+node scripts/queue-browser-check.mjs --webkit
+```
+
+On Linux, WebKit also needs system dependencies; CI uses `npx playwright install --with-deps webkit`. Without `--webkit`, the scripts use an installed Google Chrome browser. The fixtures exercise the application UI and encrypted channel with synthetic data at the iPhone 13 Pro viewport. They do not establish exhaustive accessibility, physical-device, Windows installation, or upstream native compatibility.
+
+## Companion package verification
+
+With Python 3 available as `python` on PATH, run the separate package check from the source checkout:
+
+```sh
+npm run check:package
+```
+
+It builds both real VSIX packages in an isolated temporary source copy, checks their contents and metadata, and does not install extensions or access an account. Python is not required for `npm run check`, which remains the Node-only source verification command. A package check does not establish that the companions activate correctly in a real VS Code installation.
+
+## Generated browser bundles
+
+Edit the source in `src/wire.mjs` and `src/channel-crypto.mjs`, then regenerate the checked-in browser bundles:
+
+```sh
+npm run build:wire
+npm run build:crypto
+git diff -- public/wire.js public/channel-crypto.js
+```
+
+Include expected generated changes in the same contribution. From the committed revision, CI rebuilds both bundles and requires `git diff --exit-code -- public/wire.js public/channel-crypto.js` to succeed. Update [third-party notices](docs/THIRD-PARTY-NOTICES.md) if bundled third-party content changes.
+
+## Changes and evidence
+
+Keep changes focused. Explain the problem, resulting behavior, relevant tradeoffs, and what was checked. Identify tests that were not run and meaningful remaining uncertainty. Preserve the existing style in touched code; a large unrelated formatting rewrite makes behavior changes harder to review.
+
+A native integration change should state its capability and upstream assumptions. Record exact versions and a synthetic scenario for any live compatibility claim. Historical reports in [Compatibility](docs/COMPATIBILITY.md) are not evidence that a new upstream version or modified implementation was exercised.
+
+Use synthetic chat IDs, reserved example domains, and temporary directories. Do not commit runtime files, account exports, local configuration, logs, personal device names, pairing links, or conversation screenshots. Public bug reports should contain the smallest sanitized reproduction and an account-free test when possible. Scan source and history with redacted Gitleaks output as described in the [release checklist](docs/RELEASE.md).
+
+AI-assisted work follows the same requirements: verify APIs and dependencies, read the resulting changes, test intended behavior, and provide evidence for completion claims. Use [AGENTS.md](AGENTS.md) as the repository entry point for agents; avoid pasting private chat logs or unverified generated reports into documentation.
+
+## Live operations are a separate task
+
+`npm run smoke` is an optional live integration check. It starts real Codex work and may consume usage. Run it only when the task calls for live integration and the selected local installation can safely be used. It is excluded from normal checks and CI.
+
+Do not reload editors, stop backends, change permissions, or submit prompts as a side effect of inspecting the repository. Native VS Code remains the primary interface. Capability detection should report unsupported features without changing native files or treating unknown delivery as safe to repeat.
+
+Main requires pull requests and the six strict CI contexts for administrators too. This solo project requires no independent approval; do not describe an automated pass or maintainer self-review as independent review. Changes to protection settings need an observed readback, not just documentation.

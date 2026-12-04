@@ -8,6 +8,8 @@ The Bridge is an agent-control surface. Prompt injection in repository content o
 
 ## Controls and verification
 
+Live-test descriptions below are historical maintainer reports already present in the [baseline source revision](https://github.com/fortnite-bot/codex-local-bridge/commit/9684819e4d89611a2480c9400338e3e12913d359). They are preserved with their original limits; they do not establish that a current Windows installation or a newer upstream extension was exercised by the repository audit. Current executed checks and remaining verification are recorded in the [maturity checklist](PROJECT-MATURITY.md), with detailed native behavior in [Compatibility](COMPATIBILITY.md).
+
 | Boundary | Control | Evidence / limit |
 | --- | --- | --- |
 | Network | Loopback by default; private Tailscale Serve HTTPS; configured Host and exact Origin checks | Origin rejection exercised at the actual WebSocket upgrade boundary. Correct tailnet policy and proxy configuration remain operator responsibilities. |
@@ -26,6 +28,17 @@ The Bridge is an agent-control surface. Prompt injection in repository content o
 ## Framework mapping
 
 Review criteria come from [OWASP ASVS 5.0](https://asvs.owasp.org/), the [WebSocket Security Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/WebSocket_Security_Cheat_Sheet.html), [Input Validation](https://cheatsheetseries.owasp.org/cheatsheets/Input_Validation_Cheat_Sheet.html), and [File Upload](https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html). These inform the controls above; this project does **not** claim ASVS certification, a completed penetration test, or exhaustive coverage of the standard.
+
+Selected requirements from the **5.0.0** release are mapped below. These are review pointers with explicit boundaries, not a passing ASVS assessment.
+
+| Requirement | Implementation / repeatable evidence | Boundary |
+| --- | --- | --- |
+| [2.1.1–2.1.3: documented input and contextual limits](https://github.com/OWASP/ASVS/blob/v5.0.0/5.0/en/0x11-V2-Validation-and-Business-Logic.md) | [Configuration](CONFIGURATION.md), queue revisions/ownership in [Architecture](ARCHITECTURE.md), and bounds above | Internal API only; no stable public SDK schema is promised. |
+| [2.2.1–2.2.3: trusted validation and related values](https://github.com/OWASP/ASVS/blob/v5.0.0/5.0/en/0x11-V2-Validation-and-Business-Logic.md) | [Input security](../src/input-security.mjs), [service](../src/service.mjs), [input tests](../test/input-security.test.mjs), [queue priority tests](../test/queue-priority.test.mjs) | Browser validation is convenience; server/native checks remain authoritative. |
+| [2.3.4: concurrent business operations](https://github.com/OWASP/ASVS/blob/v5.0.0/5.0/en/0x11-V2-Validation-and-Business-Logic.md) | Journal fingerprints, serialized queue operations and native send locks; [receipt](../test/bridge.test.mjs), [native queue](../test/native-queue-host.test.mjs) and [restore](../test/storage-restore.test.mjs) tests | Local agent delivery is not a distributed transaction. Uncertain actions require reconciliation. |
+| [4.4.1: encrypted WebSocket transport](https://github.com/OWASP/ASVS/blob/v5.0.0/5.0/en/0x13-V4-API-and-Web-Service.md) | Private Tailscale HTTPS/WSS; [connection helper](../Connect-Phone.ps1) | Local loopback transports use WS. This is explicitly not a claim that every internal connection satisfies the all-WSS requirement. |
+| [4.4.2: handshake origin checking](https://github.com/OWASP/ASVS/blob/v5.0.0/5.0/en/0x13-V4-API-and-Web-Service.md) | [Live socket](../src/live-socket.mjs) and [upgrade-boundary tests](../test/streaming.test.mjs) | Requires the documented trusted private proxy configuration. |
+| [4.4.3–4.4.4: session continuity](https://github.com/OWASP/ASVS/blob/v5.0.0/5.0/en/0x13-V4-API-and-Web-Service.md) | Browser socket reuses authenticated cookie validation; local companions separately prove their backend token | No additional browser socket token is invented; all paired browsers retain broad single-user privileges. |
 
 ## Native queue control channel (experimental)
 
