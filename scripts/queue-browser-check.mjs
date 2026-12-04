@@ -31,7 +31,7 @@ try{
       if(!channel.ready){socket.send(Buffer.from(await channel.handshake(raw)));return;}
       const frame=await channel.open(raw);
       if(holdLoading&&(frame.subscribe||frame.path==='/api/threads/fixture')){loadingFrames.push(frame);return;}
-      if(frame.subscribe){await push();return send({id:frame.id,result:{threadId:frame.subscribe}});}
+      if(frame.subscribe!==undefined){if(frame.subscribe)await push();return send({id:frame.id,result:{threadId:frame.subscribe}});}
       if(frame.path==='/api/threads/fixture/send'){
         rows=[...rows,{id:'editor-'+frame.body.requestId,clientUserMessageId:frame.body.requestId,source:'editor',input:[{type:'text',text:frame.body.text}]}];
         await push();return send({id:frame.id,result:{status:'queued',queuedId:frame.body.requestId,source:'native'}});

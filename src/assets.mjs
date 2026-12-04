@@ -3,6 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import {ROOT,RUNTIME} from './config.mjs';
 export const assets={
+  '/attention.js':['attention.js','text/javascript'],
   '/schedule-time.js':['schedule-time.js','text/javascript'],
   '/channel-crypto.js':['channel-crypto.js','text/javascript'],
   '/permission-profile.js':['permission-profile.js','text/javascript'],

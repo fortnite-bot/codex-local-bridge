@@ -25,6 +25,7 @@ import {NativeQueueFallback} from './native-queue-fallback.mjs';
 import {EditorDrafts} from './editor-drafts.mjs';
 import {ScheduledEditor} from './scheduled-editor.mjs';
 import {ScheduleStore} from './schedule-integrity.mjs';
+import {AttentionIndex} from './attention.mjs';
 
 const config = loadConfig();
 const { version } = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
@@ -71,6 +72,9 @@ function refreshPublicConfig() {
   }
 }
 let service, rpc, backendState, backendError = 'Connecting to the local Codex backend…';
+const attention=new AttentionIndex({service:()=>service});
+attention.on('changed',value=>publish({method:'bridge/attention',params:value}));
+attention.on('unavailable',()=>publish({method:'bridge/attentionUnavailable',params:{}}));
 const nativeFallback=new NativeQueueFallback({editorQueue,journal,service:()=>service,onError:(id,error)=>{console.error('A native queue fallback needs reconciliation; it was not automatically retried.');publish({method:'bridge/queueDeferred',params:{threadId:id,message:String(error.message).slice(0,1000)}});}});
 let scheduler, schedulerError = null;
 let recovery, shuttingDown=false;
@@ -131,6 +135,7 @@ async function body(req) {
   catch { throw new HttpError(400, 'Invalid JSON body.'); }
 }
 function publish(event) {
+  if(/^(?:bridge\/(?:approval|requestResolved|ownerChanged)|serverRequest\/resolved|thread\/(?:status|name)\/)/.test(event.method))attention.invalidate();
   const stamped = { ...event, streamId, revision: nextRevision() };
   const threadId = event.params?.threadId || event.params?.thread?.id;
   if(event.method==='bridge/ownerMutation' && threadId){
@@ -212,6 +217,7 @@ async function dispatch(req, method, url, getBody) {
     return await journal.run(b.requestId, operation, b, action, clientSurface(req));
   }
   requireBackend();
+  if(url.pathname==='/api/attention'&&method==='GET')return attention.snapshot();
   if(url.pathname==='/api/uploads' && method==='POST') {
     const value=await getBody();return uploadImage(value.binary);
   }
@@ -369,7 +375,7 @@ export const server = http.createServer(async (req, res) => {
 });
 
 const ownerHub=new OwnerHub(server,backendToken,{statusFile:path.join(RUNTIME,'native-owners.json')});
-ownerHub.on('routeChanged',()=>scheduler?.arm());
+ownerHub.on('routeChanged',()=>{scheduler?.arm();attention.invalidate();});
 const editorHosts=new EditorHostHub(server,backendToken,{allowedQueueFiles:editorQueueFiles,serverQueues:config.nativeServerQueue===true});
 editorHosts.on('serverQueueObserved',id=>threadStreams.queueChanged(id));
 if(config.nativeServerQueue===true)editorHosts.restoreServerQueues(journal.entries.values());
@@ -407,6 +413,7 @@ server.listen(config.webPort, config.webHost, async () => {
       service?.dispose();rpc?.dispose();
       backendState=state;rpc=new RoutedRpc(state.rpc,ownerHub);service=new BridgeService(rpc,config,{editorQueue,editorDrafts,editorHosts,journal,savedQuestions:new SavedQuestions({receipts:journal,redact:text=>text.replaceAll(accessToken,'[access code]').replaceAll(backendToken,'[access code]')}),requestScope:state.pid&&state.startedAt?JSON.stringify([state.pid,state.startedAt]):crypto.randomUUID()});
       service.on('event',event=>{publish(event);if(event.method==='bridge/queueResumed')nativeFallback.changed(event.params.threadId).catch(()=>{});});backendError=null;threadStreams.reset();scheduler?.arm();
+      attention.invalidate();
       service.recoverQueues(journal.entries.values()).then(()=>nativeFallback.recover()).catch(e=>console.error('Could not restore a queue observer: '+e.message));
       console.log('Connected to the shared local Codex backend.');publish({method:'bridge/connected',params:{}});
     },
@@ -418,6 +425,7 @@ server.listen(config.webPort, config.webHost, async () => {
 // A bridge restart does not terminate the detached Codex backend or active jobs.
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => {
   shuttingDown=true;service?.dispose();recovery?.stop();
+  attention.close();
   scheduler?.stop();
   threadStreams.stop();
   stopSavedStateWatch();

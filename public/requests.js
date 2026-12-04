@@ -10,8 +10,8 @@ const el = (tag, cls, text) => {
 // Reconcile individual cards: new questions and streaming snapshots must not
 // replace inputs the user is editing. Answers live in this tab's DOM only.
 export class PendingRequestsView {
-  constructor(container, { send, refresh, notice, requestId }) {
-    Object.assign(this, { container, send, refresh, notice, requestId });
+  constructor(container, { send, refresh, notice, requestId,dismissals,changed=()=>{} }) {
+    Object.assign(this, { container, send, refresh, notice, requestId,dismissals,changed });
     this.cards = new Map(); this.resolved = new Set();
   }
   clear() { this.cards.clear(); this.resolved.clear(); this.container.replaceChildren(); }
@@ -32,6 +32,7 @@ export class PendingRequestsView {
         this.cards.set(a.id, card); this.container.append(card.node);
       }
       card.request = a;
+      card.collapse?.(this.isDismissed(a));
       if (!card.busy && a.status && a.status !== 'pending') {
         card.controls.disabled = true;
         card.offline=a.status==='offline';
@@ -45,14 +46,19 @@ export class PendingRequestsView {
     const node = el('form', 'approval'), controls = el('fieldset', 'request-controls');
     node.dataset.requestId = a.id;
     const question = a.method === 'item/tool/requestUserInput';
-    node.append(el('h3', '', question ? 'Question from Codex' : 'Codex needs your attention'));
+    const header=el('div','request-heading'),title=el('h3','',question?'Question from Codex':'Codex needs your attention'),close=el('button','request-dismiss','×'),restore=el('button','subtle',question?'Open question':'Open request'),body=el('div','request-body');
+    close.type=restore.type='button';close.setAttribute('aria-label','Dismiss this request');restore.setAttribute('aria-label','Open dismissed request');
+    header.append(title,restore,close);node.append(header,body);
     const note = el('p', 'request-note', question
       ? a.delivery === 'queue' ? 'Saved question from this chat. Your answer will be queued back to Codex.' : a.params.isBlocking === false ? 'You can answer while Codex continues. Reply here or in VS Code.' : 'Waiting for your answer. Reply here or in VS Code.'
       : 'Respond here or in VS Code.');
-    node.append(note, controls);
+    body.append(note, controls);
     if (question && a.params.questions?.length > 1) controls.append(el('p', 'request-note', `${a.params.questions.length} questions — scroll to answer each, then tap Send answers.`));
-    const status = el('p', 'request-status'); status.setAttribute('role', 'status'); node.append(status);
+    const status = el('p', 'request-status'); status.setAttribute('role', 'status'); body.append(status);
     const card = { node, controls, status, busy:false, request:a };
+    card.collapse=value=>{body.hidden=value;node.classList.toggle('request-collapsed',value);close.hidden=value;restore.hidden=!value;title.textContent=value?'Saved for later':question?'Question from Codex':'Codex needs your attention';restore.setAttribute('aria-expanded',String(!value));};
+    close.onclick=()=>{this.dismissals?.set(a.params.threadId,a.id,true);card.collapse(true);this.changed();restore.focus({preventScroll:true});};
+    restore.onclick=()=>{this.dismissals?.set(a.params.threadId,a.id,false);card.collapse(false);this.changed();controls.querySelector('input,textarea,button')?.focus();};
     const submit = async body => {
       if (card.busy || card.controls.disabled) return;
       card.busy = true; controls.disabled = true; status.classList.remove('request-error'); status.textContent = 'Sending answer…';
@@ -151,4 +157,5 @@ export class PendingRequestsView {
     } else controls.append(el('p', '', 'Handle this tool request in its originating VS Code window.'));
     return card;
   }
+  isDismissed(request){return this.dismissals?.has(request.params?.threadId,request.id)||false;}
 }

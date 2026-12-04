@@ -1,5 +1,7 @@
 # Changelog
 
+- The home screen highlights chats waiting for an answer or approval, and opens a single newly actionable chat automatically. Questions can be dismissed with × in either view and reopened later; dismissal is local to the browser and never sends or declines an answer.
+
 - Confirmed native queue fallbacks resume observation after web recovery, including native owners outside the shared loaded list. Unchanged failed copies are retired through the native coordinator after confirmed handoff, and idle status can recover a missed completion event. Automatic recovery starts queued work only when idle; it does not steer a running turn.
 
 - Scheduled messages now have content hashes and signed revision history, authenticated edits retain their audit trail, and Schedules can export an independently verifiable audit. Unexpected storage changes disable scheduled delivery; unsigned history is explicitly imported as a new baseline.
