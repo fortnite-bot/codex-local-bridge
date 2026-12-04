@@ -54,7 +54,7 @@ export function describeOutput(raw) {
       return;
     }
     let text=String(v);
-    text=text.replace(/^(?:Script completed|Script running with cell ID[^\r\n]*)\r?\nWall time:?[^\r\n]*\r?\nOutput:[ \t]*(?:\r?\n|$)/,'');
+    text=text.replace(/^(?:[ \t]*\r?\n)*[ \t]*(?:Script completed|Script running with cell ID[^\r\n]*)\r?\nWall time:?[^\r\n]*\r?\nOutput:[ \t]*(?:\r?\n|$)/,'');
     const parsed=/^\s*[\[{]/.test(text) && readJson(text);
     if (parsed && !Array.isArray(parsed) && !Object.keys(parsed).length) return;
     if (parsed && (Array.isArray(parsed) || 'chunk_id' in parsed || 'exit_code' in parsed || parsed.type==='input_text')) append(parsed,depth+1);

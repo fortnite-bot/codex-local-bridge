@@ -193,8 +193,11 @@ export class SavedTimeline {
     try {
       const [input,outputs] = await Promise.all([read(ranges.input,false),Promise.all((ranges.outputs || (ranges.output?[{range:ranges.output,callId:ranges.callId}]:[])).map(entry=>read(entry.range,true,entry.callId,entry.filter)))]);
       const output=outputs.length?outputs.join('\n'):null;
+      // Format each saved receipt before joining. Otherwise two empty polling
+      // wrappers become one string and only its first header can be recognized.
+      const displayOutput=outputs.map(value=>describeOutput(value).output).filter(Boolean).join('\n');
       const row=this.rows.find(r=>r.item.id===id)?.item;
-      return {input,output,...(row && row.toolTitle!=='Tool call'?{display:{title:row.toolTitle,command:row.commandPreview}}:{})};
+      return {input,output,...(row && row.toolTitle!=='Tool call'?{display:{title:row.toolTitle,command:row.commandPreview,output:displayOutput}}:{})};
     } finally { await file.close(); }
   }
   async image(path,id,index) {
