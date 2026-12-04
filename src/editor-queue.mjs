@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
-import {watch,readdirSync} from 'node:fs';
+import {watch,readdirSync,existsSync} from 'node:fs';
+import {createHash} from 'node:crypto';
 import path from 'node:path';
 import {EventEmitter} from 'node:events';
 
@@ -8,15 +9,29 @@ import {EventEmitter} from 'node:events';
 // can be handed to the app-server queue by NativeQueueFallback.
 export class EditorQueue extends EventEmitter {
   constructor(files=[]){
-    super();this.files=new Map();this.raw=new Map();this.watchers=[];this.pending=new Map();this.errors=new Map();this.closed=false;
-    this.ready=Promise.allSettled(files.map(async file=>{
-      try{
-        const watcher=watch(path.dirname(file),{persistent:false},(_event,name)=>{
-          if(String(name)===path.basename(file))this.load(file).catch(()=>{});
-        });watcher.on('error',()=>{});this.watchers.push(watcher);
-      }catch{}
-      await this.load(file);
-    }));
+    super();this.files=new Map();this.raw=new Map();this.watchers=new Map();this.revisions=new Map();this.pending=new Map();this.errors=new Map();this.closed=false;
+    this.ready=Promise.allSettled(files.map(file=>this.add(file)));
+  }
+  async add(file){
+    file=path.resolve(file);if(this.closed)return;
+    this.watchFile(file);await this.load(file);
+  }
+  watchFile(file){
+    if(this.closed)return;
+    let directory=path.dirname(file);
+    while(!existsSync(directory)&&path.dirname(directory)!==directory)directory=path.dirname(directory);
+    if(this.watchers.get(file)?.directory===directory)return;
+    this.watchers.get(file)?.watcher.close();this.watchers.delete(file);
+    try{
+      const segment=path.relative(directory,file).split(path.sep)[0];
+      const watcher=watch(directory,{persistent:false},(_event,name)=>{
+        if(name!==null&&String(name)!==segment&&String(name)!==path.basename(directory))return;
+        // Follow newly created profile directories without periodic checks.
+        this.watchFile(file);this.load(file).catch(()=>{});
+      });
+      watcher.on('error',()=>{watcher.close();if(this.watchers.get(file)?.watcher===watcher)this.watchers.delete(file);});
+      this.watchers.set(file,{directory,watcher});
+    }catch{}
   }
   async load(file){
     const previous=this.pending.get(file) || Promise.resolve();
@@ -24,10 +39,11 @@ export class EditorQueue extends EventEmitter {
       let data;
       try{data=JSON.parse(await fs.readFile(file,'utf8'));}catch(error){if(error.code!=='ENOENT')throw error;data={};}
       if(!data || typeof data!=='object' || Array.isArray(data))throw Error('Unsupported native composer queue format');
-      const before=this.files.get(file) || new Map(),next=new Map();
+      const before=this.revisions.get(file) || new Map(),next=new Map(),revisions=new Map();
       for(const [threadId,rows]of Object.entries(data)){
         if(!/^[\w-]{1,120}$/.test(threadId) || !Array.isArray(rows))continue;
         if(rows.some(q=>!q || typeof q.id!=='string' || typeof q.text!=='string'))throw Error('Unsupported native composer queue item format');
+        if(rows.length)revisions.set(threadId,createHash('sha256').update(JSON.stringify(rows)).digest('hex'));
         const items=rows.filter(q=>typeof q.id==='string' && typeof q.text==='string').map(q=>({
           id:'editor-'+q.id,clientUserMessageId:q.id,source:'editor',createdAt:q.createdAt,
           input:[...(q.text?[{type:'text',text:q.text}]:[]),...(q.context?.imageAttachments || []).filter(i=>typeof i.src==='string' && /^data:image\//.test(i.src)).map(i=>({type:'image',url:i.src}))]
@@ -36,15 +52,25 @@ export class EditorQueue extends EventEmitter {
       }
       this.files.set(file,next);
       this.raw.set(file,data);
+      this.revisions.set(file,revisions);
       this.errors.delete(file);
-      if(!this.closed)for(const id of new Set([...before.keys(),...next.keys()]))this.emit('changed',id);
+      if(!this.closed)for(const id of new Set([...before.keys(),...revisions.keys()]))if(before.get(id)!==revisions.get(id))this.emit('changed',id);
     });this.pending.set(file,task);
     try{await task;}catch(error){this.errors.set(file,error.message);throw error;}finally{if(this.pending.get(file)===task)this.pending.delete(file);}
   }
   async read(id){await this.ready;return [...this.files.values()].flatMap(f=>f.get(id) || []);}
+  async scope(id){
+    await this.ready;
+    const matches=[...this.raw].filter(([,data])=>Array.isArray(data[id])&&data[id].length);
+    // An unreadable profile could hold another copy of this chat. Keep writes
+    // disabled until all watched native stores can be disambiguated again.
+    if(matches.length!==1||this.errors.size)return null;
+    const [file,data]=matches[0];
+    return {file,revision:this.revisions.get(file)?.get(id),ids:data[id].map(row=>row.id)};
+  }
   async failed(id){await this.ready;return [...this.raw.values()].flatMap(data=>data[id] || []).filter(q=>typeof q.pausedReason==='string' && q.pausedReason.trim());}
   async failedThreads(){await this.ready;return [...new Set([...this.raw.values()].flatMap(data=>Object.entries(data).filter(([,rows])=>Array.isArray(rows)&&rows.some(q=>q.pausedReason)).map(([id])=>id)))];}
-  close(){this.closed=true;for(const watcher of this.watchers)watcher.close();this.watchers=[];}
+  close(){this.closed=true;for(const {watcher} of this.watchers.values())watcher.close();this.watchers.clear();}
 }
 
 export function defaultEditorQueues(userRoot=process.env.APPDATA?path.join(process.env.APPDATA,'Code/User'):null){
