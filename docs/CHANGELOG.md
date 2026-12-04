@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.5.0-alpha.1
+
+Experimental Windows application. Executables are unsigned; clean-machine, reboot and physical-phone acceptance remain unverified. Existing source-managed installations are not automatically migrated by graphical setup.
+
+- Bundle Node, web assets, launchers and generic companions in a graphical installer. Setup discovers VS Code/Codex, selects a workspace and guides private Tailscale/browser-key pairing.
+- Add local Start, Stop, settings, phone revocation, health, repair and uninstall. Verified versioned updates and rollback preserve persistent work and native sessions.
+- Add explicit supervision with real worker chats, native-style Plan/Implement transitions, saved child-output streaming, complete prompt-boundary history and stable running-chat positions.
+- Save protected browser drafts, import supported native text drafts once and preserve newer edits. Native composer write-back remains unavailable without a revision-safe upstream interface.
+- Preserve per-message scheduling zones, bound disposable logs/static-cache generations, and include prepared encrypted requests in guarded backups.
+
 - Refuse damaged/missing established credentials before startup/setup, retain supported legacy encodings, preserve active upgrade settings and provide focused executable-path repair.
 - Refuse unreviewed native fallback input shapes without submitting them.
 - Add manifest-verified versioned payloads, authenticated owned web lifecycle, native WinForms setup with discovery/folder selection/Tailscale pairing, and local settings/health/removal. Release CI builds an unsigned installer candidate with a bundled runtime; public distribution and human Windows/phone acceptance remain separate.
