@@ -1,10 +1,11 @@
+import {once} from 'node:events';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import {spawnSync} from 'node:child_process';
+import {spawn,spawnSync} from 'node:child_process';
 import {ROOT,runtimeDirectory} from '../src/config.mjs';
 import {createInstallation,verifyPayload,stagePayload,activatePayload,rollbackPayload,recoverActivation,readInstallation} from '../src/installation-payload.mjs';
 const hash = data => crypto.createHash('sha256').update(data).digest('hex');
@@ -125,4 +126,16 @@ test('candidate readiness is bounded and first-install failure never activates p
   await assert.rejects(activatePayload(f.root,first,f.host,{readinessTimeout:20}),/readiness timed out/);
   const state=await readInstallation(f.root);assert.equal(state.active,null);assert.equal(state.transaction,null);
   assert.deepEqual(await fs.readFile(path.join(f.data,'pending.cbp')),f.saved);
+});
+
+
+test('Windows metadata replacement waits for a transient native read lock without deleting prior state',{skip:process.platform!=='win32'},async t=>{
+const f=await fixture(t),one=await f.bundle('1.0.0'),script=path.join(f.directory,'hold-read.ps1');
+await fs.writeFile(script,"param([string]$File)\n$handle=[IO.File]::Open($File,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)\ntry{[Console]::Out.WriteLine('LOCKED');[Console]::Out.Flush();[Console]::In.ReadLine()|Out-Null}finally{$handle.Dispose()}\n");
+const child=spawn('powershell.exe',['-NoProfile','-NonInteractive','-File',script,path.join(f.root,'installation.json')],{windowsHide:true,stdio:['pipe','pipe','pipe']});
+t.after(async()=>{if(child.exitCode===null){const exited=once(child,'exit');child.stdin.end('release\n');await exited;}});
+let observed='';await new Promise((resolve,reject)=>{const timeout=setTimeout(()=>reject(Error('Read lock fixture did not start')),10000);child.stdout.on('data',bytes=>{observed+=bytes;if(observed.includes('LOCKED')){clearTimeout(timeout);resolve();}});child.once('error',reject);});
+const before=await fs.readFile(path.join(f.root,'installation.json'));let done=false;const pending=stagePayload(f.root,one.bundle,one.sha256).then(value=>{done=true;return value;});
+await new Promise(resolve=>setTimeout(resolve,150));assert.equal(done,false);assert.deepEqual(await fs.readFile(path.join(f.root,'installation.json')),before);
+child.stdin.end('release\n');await pending;assert.equal((await readInstallation(f.root)).staged.length,1);
 });

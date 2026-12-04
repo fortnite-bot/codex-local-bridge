@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { atomicJson } from './install-files.mjs';
 
 const digest = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
 const fail = (message) => {
@@ -125,21 +126,9 @@ export async function verifyPayload(bundle, expectedManifest) {
 }
 
 async function writeState(root, value) {
-  const target = path.join(root, 'installation.json');
-  const temporary = target + '.' + crypto.randomUUID() + '.tmp';
-  try {
-    const handle = await fs.open(temporary, 'wx', 0o600);
-    try {
-      await handle.writeFile(JSON.stringify(value, null, 2) + '\n');
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
-    await fs.rename(temporary, target);
-  } finally {
-    await fs.rm(temporary, { force: true });
-  }
+  await atomicJson(path.join(root, 'installation.json'), value);
 }
+
 function validRecord(record) {
   return record && identifier(record.id) && hex(record.manifest);
 }
