@@ -576,6 +576,7 @@ function receiveEvent(m) {
     streamConnected = false; renderHeader(); return;
   }
   if (!state.threadId || (p.threadId || p.thread?.id) !== state.threadId) return;
+  if(m.method==='bridge/queueDeferred'){notice(p.message||'Queue recovery needs attention. Your message was kept.',true);return;}
   live.envelope(m);
   if (m.method === 'bridge/queueSnapshot') {
     pushedQueue = {streamId:m.streamId,revision:m.revision,queue:p.queue};

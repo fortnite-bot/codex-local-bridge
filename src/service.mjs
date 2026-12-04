@@ -27,11 +27,12 @@ export function limitOutput(value) {
 }
 
 export class BridgeService extends EventEmitter {
-  constructor(rpc, config, { savedQuestions = new SavedQuestions(), requestScope=crypto.randomUUID(), queueIdleMs=60000,editorQueue,editorDrafts,editorHosts } = {}) {
+  constructor(rpc, config, { savedQuestions = new SavedQuestions(), requestScope=crypto.randomUUID(), queueIdleMs=60000,editorQueue,editorDrafts,editorHosts,journal } = {}) {
     super();this.disposed=false;this.rpcListeners=[];const listen=(event,listener)=>{rpc.on(event,listener);this.rpcListeners.push([event,listener]);}; this.rpc = rpc; this.config = config; this.subscribed = new Map();
     this.savedQuestions = savedQuestions;
     this.editorQueue=editorQueue;
     this.editorHosts=editorHosts;
+    this.journal=journal;
     this.editorDrafts=editorDrafts;
     this.nativeFallbackIds=new Set();
     this.nativeFallbackThreads=new Set();
@@ -58,7 +59,10 @@ export class BridgeService extends EventEmitter {
       if(m.method==='thread/queue/changed' && p.threadId && !this.pausedQueues.has(p.threadId)){
         this.waitingQueues.add(p.threadId);this.advanceQueue(p.threadId);
       }
-      if (m.method === 'thread/status/changed' && ['idle','notLoaded'].includes(p.status?.type)) this.active.delete(p.threadId);
+      if (m.method === 'thread/status/changed' && ['idle','notLoaded'].includes(p.status?.type)) {
+        this.active.delete(p.threadId);
+        if(p.status.type==='idle'&&this.waitingQueues.has(p.threadId))this.advanceQueue(p.threadId);
+      }
       if (m.method === 'turn/started' && p.threadId) this.active.set(p.threadId, p.turn);
       if (m.method === 'turn/completed' && p.threadId && this.active.get(p.threadId)?.id === p.turn?.id) this.active.delete(p.threadId);
       if (m.method === 'turn/completed' && p.threadId) {
@@ -326,6 +330,7 @@ export class BridgeService extends EventEmitter {
   async queue(id, cursor) {
     checkId(id);
     const result = await this.rpc.request('thread/queue/list', { threadId:id, limit:50, ...(cursor ? {cursor} : {}) });
+    if(!cursor&&!result.data.length&&!result.nextCursor)this.nativeFallbackThreads.delete(id);
     const native=!cursor && this.editorQueue?await this.editorQueue.read(id):[];
     const scope=this.config.nativeQueueControls!==false&&native.length&&this.editorHosts?await this.editorQueue.scope(id):null;
     const nativeControls=this.config.nativeQueueControls!==false&&!!scope&&this.editorHosts.status(scope.file).writable&&!(await this.editorQueue.failed(id)).length&&!this.nativeFallbackThreads.has(id);
@@ -357,6 +362,25 @@ export class BridgeService extends EventEmitter {
 
   async fallbackNative(id,row){
     return this.withQueue(id,()=>this.fallbackNativeLocked(id,row));
+  }
+
+  async reconcileNativeFallback(id,row,result){
+    if(!['queued','already_delivered'].includes(result?.status)||!this.editorQueue||!this.editorHosts||this.config.nativeQueueControls===false)return;
+    return this.withQueue(id,async()=>{
+      if(this.disposed)return;
+      const current=(await this.editorQueue.failed(id)).find(value=>value.id===row.id);
+      if(!current)return;
+      if(JSON.stringify(current)!==JSON.stringify(row))throw new HttpError(409,'The native message changed after handoff. Its edited copy was kept.','native_queue_conflict');
+      const scope=await this.editorQueue.scope(id);
+      if(!scope||!scope.ids.includes(row.id)||!this.editorHosts.status(scope.file).writable)return;
+      const remove=()=>this.editorHosts.request(scope.file,'mutate',{threadId:id,expectedRevision:scope.revision,kind:'remove',id:row.id});
+      if(this.journal){
+        const requestId='native_cleanup_'+crypto.createHash('sha256').update(JSON.stringify([id,row.id,scope.revision])).digest('hex');
+        await this.journal.run(requestId,'native-cleanup:'+id,{id:row.id,revision:scope.revision},remove,{surface:'native_queue_reconciliation'});
+      }else await remove();
+      await this.editorQueue.load(scope.file);
+      this.emit('event',{method:'bridge/queueChanged',params:{threadId:id}});
+    });
   }
 
   async fallbackNativeLocked(id,row){
@@ -409,6 +433,8 @@ export class BridgeService extends EventEmitter {
       if(this.config.nativeQueueAdmission===true&&typeof this.editorHosts?.admitQueue==='function'){
         try{
           const result=await this.editorHosts.admitQueue({threadId:id,id:requestId,text,attachments});
+          this.acceptedQueueThreads.add(id);
+          if(!this.pausedQueues.has(id)||(this.queueIntentVersions.get(id)||0)===queueIntentVersion)this.resumeQueue(id);
           this.emit('event',{method:'bridge/queueChanged',params:{threadId:id}});
           return {threadId:id,queuedId:result.messageId,status:'queued',source:'native'};
         }catch(error){
@@ -486,7 +512,7 @@ export class BridgeService extends EventEmitter {
       if (await this.activeTurn(id)) {this.cancelQueueDeadline(id);return;}
       const {data}=await this.rpc.request('thread/queue/list',{threadId:id,limit:1});
       if(!this.queueCanAdvance(id))return;
-      if (!data.length) {this.waitingQueues.delete(id);this.acceptedQueueThreads.delete(id);this.cancelQueueDeadline(id);return;}
+      if (!data.length) {this.waitingQueues.delete(id);this.acceptedQueueThreads.delete(id);this.nativeFallbackThreads.delete(id);this.cancelQueueDeadline(id);return;}
       if(this.nativeFallbackIds.has(data[0].clientUserMessageId) || this.nativeFallbackThreads.has(id)){
         this.cancelQueueDeadline(id);
         await this.rpc.request('thread/queue/start',{threadId:id,queuedSubmissionId:data[0].id});
@@ -580,7 +606,19 @@ export class BridgeService extends EventEmitter {
     }while(cursor);
     // Native failure rows can outlive an editor window. Read their latest
     // saved turn passively; never attach a new writer merely to recover them.
-    for(const id of nativeFailures)if(!inspected.has(id)){if(this.disposed)return;await inspect(id,false);}
+    for(const id of new Set([...nativeFailures,...accepted.keys()]))if(!inspected.has(id)){
+      if(this.disposed)return;
+      let observeQueue=false;
+      if(accepted.has(id)){
+        try{const queue=await this.rpc.request('thread/queue/list',{threadId:id,limit:50});observeQueue=queue.data.some(row=>accepted.get(id).has(row.id));}
+        catch{this.pauseQueue(id);continue;}
+      }
+      if(!observeQueue&&!nativeFailures.has(id))continue;
+      // Native-owned queues may be absent from the shared loaded-thread list.
+      // Verify their latest turn passively; no new writer is acquired here.
+      await inspect(id,false);
+      if(observeQueue&&!this.pausedQueues.has(id)){this.waitingQueues.add(id);this.advanceQueue(id);}
+    }
   }
 
   async findQueued(id,queuedId) {

@@ -71,7 +71,7 @@ test('Stop-paused native messages remain readable and never become fallback send
   t.after(async()=>{const real=await fs.realpath(dir);if(path.dirname(real)!==await fs.realpath(os.tmpdir())||!path.basename(real).startsWith('bridge-editor-queue-'))throw Error('Unexpected cleanup path');await fs.rm(real,{recursive:true,force:true});});
   const original=JSON.stringify({paused:[{id:'paused',text:'Keep waiting',pausedReason:'Interrupted before the steer was accepted.'}],failed:[{id:'failed',text:'Retry real failure',pausedReason:'This queued message could not be sent.'}],unknown:[{id:'unknown',text:'Unknown format',pausedReason:{type:'future'}}]});await fs.writeFile(file,original);
   const entries=new Map(),calls=[],service={nativeFallbackIds:new Set(),nativeFallbackThreads:new Set(),async fallbackNative(id){calls.push(id);return {status:'already_delivered'};}};
-  const journal={entries,async run(id,_operation,_input,action){const result=await action();entries.set(id,{state:'complete',result});return result;}};
+  const journal={entries,async run(id,operation,input,action){const result=await action();entries.set(id,{state:'complete',fingerprint:createHash('sha256').update(JSON.stringify([operation,input])).digest('hex'),result});return result;}};
   for(let restart=0;restart<2;restart++){
     const queue=new EditorQueue([file]);try{
       assert.equal((await queue.read('paused')).length,1);assert.deepEqual(await queue.failed('paused'),[]);assert.deepEqual(await queue.failedThreads(),['failed']);

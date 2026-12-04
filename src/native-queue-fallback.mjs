@@ -26,12 +26,24 @@ export class NativeQueueFallback {
       const requestId='native_fallback_'+crypto.createHash('sha256').update(JSON.stringify([id,row.id])).digest('hex');
       const signature=crypto.createHash('sha256').update(JSON.stringify(row)).digest('hex');
       const previous=this.journal.entries.get(requestId);
-      if(previous?.state==='complete'){this.accepted.add(row.id);service.nativeFallbackIds.add(row.id);if(previous.result?.status==='queued')service.nativeFallbackThreads.add(id);continue;}
+      if(previous?.state==='complete'){
+        const fingerprint=crypto.createHash('sha256').update(JSON.stringify(['native-fallback:'+id,{signature}])).digest('hex');
+        if(previous.fingerprint!==fingerprint){this.onError(id,Error('A previously recovered native message changed. Its edited copy was not resent or removed.'));continue;}
+        await this.accept(id,row,previous.result,service);continue;
+      }
       if(service.pausedQueues?.has(id))continue;
       if(previous)continue;
       const result=await this.journal.run(requestId,'native-fallback:'+id,{signature},()=>service.fallbackNative(id,row),{surface:'native_queue_failure'});
-      this.accepted.add(row.id);service.nativeFallbackIds.add(row.id);
-      if(result.status==='queued'){service.nativeFallbackThreads.add(id);service.advanceQueue(id);}
+      await this.accept(id,row,result,service);
     }
+  }
+  async accept(id,row,result,service){
+    this.accepted.add(row.id);service.nativeFallbackIds.add(row.id);
+    if(result?.status==='queued'){
+      service.nativeFallbackThreads.add(id);service.waitingQueues?.add(id);service.acceptedQueueThreads?.add(id);service.advanceQueue(id);
+    }
+    // A confirmed handoff must also retire the stale failed native copy through
+    // its coordinator. Cleanup is separate from delivery and never resends it.
+    await service.reconcileNativeFallback?.(id,row,result);
   }
 }

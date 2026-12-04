@@ -27,6 +27,25 @@ async function fixture(t){
   return {service,queue,hosts,file,calls,mutations,state:()=>state};
 }
 
+test('confirmed fallback removes only its unchanged failed copy through the native coordinator',async t=>{
+  const f=await fixture(t);t.after(()=>f.service.dispose());
+  f.state().thread[0].pausedReason='Native send failed';await fs.writeFile(f.file,JSON.stringify(f.state()));await f.queue.load(f.file);
+  const row=structuredClone(f.state().thread[0]);await f.service.reconcileNativeFallback('thread',row,{status:'queued',queuedId:'accepted'});
+  assert.deepEqual(f.state().thread.map(row=>row.id),['two']);assert.equal(f.state().other[0].id,'other');
+  assert.equal(f.mutations[0].kind,'remove');assert.equal(f.calls.length,0);
+});
+
+test('fallback cleanup keeps a concurrently edited native copy and never starts or steers it',async t=>{
+  const f=await fixture(t);t.after(()=>f.service.dispose());f.state().thread[0].pausedReason='failed';
+  const original=structuredClone(f.state().thread[0]);f.state().thread[0].text='Changed';await fs.writeFile(f.file,JSON.stringify(f.state()));await f.queue.load(f.file);
+  await assert.rejects(f.service.reconcileNativeFallback('thread',original,{status:'queued'}),error=>error.code==='native_queue_conflict');assert.equal(f.mutations.length,0);assert.equal(f.calls.length,0);
+});
+
+test('drained fallback queues restore controls for remaining native messages during an active turn',async t=>{
+  const f=await fixture(t);t.after(()=>f.service.dispose());f.service.nativeFallbackThreads.add('thread');f.service.nativeFallbackIds.add('already-retired');
+  const view=await f.service.queue('thread');assert.equal(view.data[0].nativeControls,true);assert.equal(f.service.nativeFallbackThreads.has('thread'),false);
+});
+
 test('experimental native storage mutations preserve photos and other chats without claiming the editor writer',async t=>{
   const f=await fixture(t);let view=await f.service.queue('thread'),row=view.data[0];
   assert.equal(row.nativeControls,true);assert.equal(JSON.stringify(view).includes(f.file),false);
