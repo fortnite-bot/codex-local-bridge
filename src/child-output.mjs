@@ -2,6 +2,9 @@ const bounded = (value) => (typeof value === 'string' ? value.slice(0, 18000) : 
 export function visibleChildItem(item, project = (value) => value) {
   if (
     !item ||
+    /(?:^|[.\/])(?:request_user_input(?:_async)?|requestUserInput|request_approval|requestApproval)$/.test(
+      item.tool || item.name || ''
+    ) ||
     typeof item.id !== 'string' ||
     item.hidden ||
     !publicPhase(item.channel) ||

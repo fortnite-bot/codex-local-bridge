@@ -649,7 +649,8 @@ function receiveEvent(m) {
   }
   if (!state.threadId || (p.threadId || p.thread?.id) !== state.threadId) return;
   if(m.method==='bridge/supervisorChanged'){supervisorUI.receive(p.group);return;}
-  if(m.method==='bridge/agentOutput'||m.method==='bridge/supervisorActivity'){childChats.event(m);return;}
+  if(m.method==='bridge/childStreamLimit'){notice('Some child outputs exceed the live subscription limit.',true);return;}
+  if(m.method==='bridge/agentOutput'||m.method==='bridge/supervisorActivity'||m.method==='bridge/childTranscript'){childChats.event(m);return;}
   if(m.method==='bridge/queueDeferred'){notice(p.message||'Queue recovery needs attention. Your message was kept.',true);return;}
   live.envelope(m);
   if (m.method === 'bridge/queueSnapshot') {

@@ -519,14 +519,21 @@ export class BridgeService extends EventEmitter {
   }
 
   rememberAgents(parentThreadId, item) {
+    let changed = false;
     for (const child of nativeAgentLinks(item)) {
       if (child === parentThreadId) continue;
       let links = this.agentLinks.get(child);
       if (!links) this.agentLinks.set(child, (links = new Map()));
+      if (!links.has(parentThreadId)) changed = true;
       links.set(parentThreadId, { parentThreadId, itemId: item.id });
       while (links.size > 12) links.delete(links.keys().next().value);
     }
     while (this.agentLinks.size > 100) this.agentLinks.delete(this.agentLinks.keys().next().value);
+    if (changed)
+      this.emit('event', {
+        method: 'bridge/childLinksChanged',
+        params: { threadId: parentThreadId }
+      });
   }
   async transcript(id, cursor) {
     checkId(id);

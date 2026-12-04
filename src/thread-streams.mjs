@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import { watch as watchFile } from 'node:fs';
+import path from 'node:path';
 import { checkId } from './validation.mjs';
 
 const MAX_TAIL = 512 * 1024;
@@ -51,11 +52,12 @@ export class RolloutActivity {
 // A shared backend already pushes deltas. A separately owned chat needs
 // filesystem notifications to learn when its saved transcript changes.
 export class ThreadStreams {
-  constructor({read, readSaved, readQueue, revision, interval = 35, reconcileMs = 12000}) {
+  constructor({read, readSaved, readQueue, revision, interval = 35, reconcileMs = 12000, retryOnError=true, watchDirectory=false, includeActivity=true}) {
     this.read = read; this.readSaved = readSaved; this.readQueue = readQueue;
     this.revision = revision;
     this.debounceMs = interval;
     this.retryMs = reconcileMs;
+    Object.assign(this,{retryOnError,watchDirectory,includeActivity});
     this.watches = new Map();
   }
   subscribe(id, send) {
@@ -118,9 +120,11 @@ export class ThreadStreams {
     if (!file) return;
     const lost = () => {
       w.watcher?.close(); w.watcher = null;
-      this.invalidate(w.id,this.retryMs);
+      if(this.retryOnError)this.invalidate(w.id,this.retryMs);
+      else for(const send of w.listeners)send({method:'bridge/streamError',params:{threadId:w.id}});
     };
-    w.watcher = watchFile(file, {persistent:false}, event => {
+    w.watcher = watchFile(this.watchDirectory?path.dirname(file):file, {persistent:false}, (event,name) => {
+      if(this.watchDirectory){if(name==null||String(name)===path.basename(file))this.invalidate(w.id);return;}
       if (event === 'rename') lost();
       else this.invalidate(w.id);
     });
@@ -143,9 +147,10 @@ export class ThreadStreams {
       const file = detail.controlled&&!detail.nativeIdentityRefresh ? null : detail.thread?.path;
       try {
         this.observe(w,file);
-        if (file&&!detail.controlled) detail.observed = {...await w.activity.read(file, await fs.stat(file))};
+        if (this.includeActivity&&file&&!detail.controlled) detail.observed = {...await w.activity.read(file, await fs.stat(file))};
         if (!detail.controlled && !w.watcher) retry = true;
       } catch { retry = true; }
+      if(retry&&!this.retryOnError)detail.childState='stale';
       if (w.queueUpdate?.revision > revision) {
         detail.queue = w.queueUpdate.queue;
         detail.queueRevision = w.queueUpdate.revision;
@@ -167,12 +172,12 @@ export class ThreadStreams {
       for (const send of w.listeners) send({method:'bridge/streamError',params:{threadId:w.id,error:'Chat updates are reconnecting.'}});
     } finally {
       w.busy = false;
-      if (w.listeners.size && (w.dirty || retry)) this.invalidate(w.id,w.dirty ? this.debounceMs : this.retryMs);
+      if (w.listeners.size && (w.dirty || (retry&&this.retryOnError))) this.invalidate(w.id,w.dirty ? this.debounceMs : this.retryMs);
       w.dirty = false;
     }
   }
   dispose(w) {
-    clearTimeout(w.timer); w.watcher?.close(); w.listeners.clear(); this.watches.delete(w.id);
+    clearTimeout(w.timer); w.timer=null; w.watcher?.close(); w.watcher=null; w.listeners.clear(); this.watches.delete(w.id);
   }
   stop() { for (const w of this.watches.values()) this.dispose(w); }
 }

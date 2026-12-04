@@ -9,6 +9,7 @@ import { BridgeService, checkId, limitOutput } from './service.mjs';
 import { HttpError, Journal } from './journal.mjs';
 import { MessageScheduler, DEFAULT_TIME_ZONE } from './scheduler.mjs';
 import { ThreadStreams } from './thread-streams.mjs';
+import {ChildStreams} from './child-streams.mjs';
 import {watchSavedState} from './saved-state-watch.mjs';
 import {OwnerHub,RoutedRpc} from './owner-hub.mjs';
 import {EditorHostHub} from './editor-host-hub.mjs';
@@ -50,7 +51,7 @@ let activeMaintenanceMutation;
 const streamId = crypto.randomUUID();
 let streamRevision = 0;
 const nextRevision = () => ++streamRevision;
-const threadStreams = new ThreadStreams({
+const threadStreams = new ChildStreams({parents:new ThreadStreams({
   read: async (id, options) => {
     requireBackend();
     const detail = await service.read(id, undefined, options);
@@ -65,7 +66,10 @@ const threadStreams = new ThreadStreams({
   },
   readQueue: id => { requireBackend(); return service.queue(id); },
   revision: nextRevision
-});
+}),service:()=>service,revision:nextRevision,related:parent=>[
+  ...[...(service?.agentLinks||[])].filter(([,links])=>links.has(parent)).map(([id])=>({kind:'native',threadId:id})),
+  ...(supervisor?.groups||[]).filter(group=>!group.closed&&group.parentThreadId===parent).flatMap(group=>group.workers.filter(worker=>worker.threadId).map(worker=>({kind:'bridge',threadId:worker.threadId})))
+]});
 const editorQueueFiles=()=>[...new Set([...defaultEditorQueues(),...defaultEditorQueues(path.join(RUNTIME,'vscode-data','User'))])];
 const editorQueue=new EditorQueue(editorQueueFiles());
 const editorDrafts=new EditorDrafts();
@@ -129,6 +133,8 @@ const stopPhoneAccessWatch=phoneAccess?.watch(()=>{for(const client of clients)c
 const boundary=createBrowserBoundary({config,accessToken,allowedHosts,available:()=>phoneAccess?.available()??true});
 const {sessionCodec,requestCookie,loopback,origin,authorized,checkOrigin}=boundary;
 function publish(event) {
+  threadStreams.event(event);
+  if(event.method==='bridge/childLinksChanged')return;
   try{supervisor?.observe(event);}catch{console.error('Supervisor status could not be saved; existing chats were kept.');}
   if(/^(?:bridge\/(?:approval|requestResolved|ownerChanged)|serverRequest\/resolved|thread\/(?:status|name)\/)/.test(event.method))attention.invalidate();
   const stamped = { ...event, streamId, revision: nextRevision() };

@@ -47,6 +47,7 @@ node scripts/approval-browser-check.mjs --webkit
 node scripts/history-browser-check.mjs --webkit
 node scripts/plan-browser-check.mjs --webkit
 node scripts/live-ui-browser-check.mjs --webkit
+node scripts/child-stream-browser-check.mjs --webkit
 node scripts/queue-browser-check.mjs --webkit
 node scripts/device-browser-check.mjs --webkit
 ```

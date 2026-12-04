@@ -43,6 +43,9 @@ export class ChildChats {
       details.open = true;
       details.append(summary, body, more);
       card.append(heading, details);
+      const status = node('p', 'muted child-stream-state', 'Loading visible output…');
+      status.setAttribute('role', 'status');
+      card.insertBefore(status, details);
       entry = {
         kind,
         itemId,
@@ -51,6 +54,7 @@ export class ChildChats {
         heading,
         body,
         more,
+        status,
         live: new LiveState(),
         loading: false
       };
@@ -163,8 +167,23 @@ export class ChildChats {
     entry.more.hidden = !entry.cursor && !entry.backlog?.length;
   }
   event(message) {
-    const p = message.params || {},
-      kind = message.method === 'bridge/agentOutput' ? 'native' : 'bridge';
+    const p = message.params || {};
+    if (message.method === 'bridge/childTranscript') {
+      for (const entry of this.entries.values())
+        if (entry.kind === p.kind && entry.threadId === p.childThreadId) {
+          entry.live.envelope(message);
+          entry.live.snapshot((p.items || []).slice().reverse(), message.revision);
+          entry.status.textContent =
+            p.state === 'watching'
+              ? 'Watching saved output'
+              : p.state === 'native'
+                ? 'Native output'
+                : 'Saved output stale · reconnecting';
+          this.draw(entry);
+        }
+      return;
+    }
+    const kind = message.method === 'bridge/agentOutput' ? 'native' : 'bridge';
     if (!p.output) return;
     for (const entry of this.entries.values())
       if (entry.kind === kind && entry.threadId === p.childThreadId) {
