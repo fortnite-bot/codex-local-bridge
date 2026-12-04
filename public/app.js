@@ -1,4 +1,5 @@
 import {imageDrafts} from './attachments.js';
+import {localScheduleValue,scheduleMaximum,creditsResetTime} from './schedule-time.js';
 import {sessionControls} from './session-controls.js';
 import {mobileLayout,fitPhoneViewport} from './viewport.js';
 import {toolCard} from './tool-card.js';
@@ -411,11 +412,6 @@ $('create-form').addEventListener('submit', async e => {
   } finally { busy = false; $('create').disabled = false; renderHeader(); }
 });
 
-function localScheduleValue(date, timeZone) {
-  const parts = new Intl.DateTimeFormat('sv-SE', { timeZone, year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hourCycle:'h23' }).formatToParts(date);
-  const p = Object.fromEntries(parts.map(part => [part.type,part.value]));
-  return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`;
-}
 function scheduleTimeLabel(job) {
   return new Intl.DateTimeFormat('en-GB', { timeZone:job.timeZone, dateStyle:'medium', timeStyle:'short' }).format(new Date(job.dueAt)) + ` · ${job.timeZone}`;
 }
@@ -424,7 +420,9 @@ function scheduleExplanation() {
     ? 'Queue at this time. The message runs when the chat is ready. If the PC is offline, it waits until it reconnects.'
     : 'Steer the response running at delivery time. It is not sent if the chat is idle, live control is unavailable, or the PC is over a minute late.';
 }
+let scheduleResetVersion=0;
 function openSchedule(job = null) {
+  scheduleResetVersion++;
   const threadId = job?.threadId || state.threadId;
   if (!threadId) return;
   if ($('schedules-dialog').open) $('schedules-dialog').close();
@@ -436,22 +434,47 @@ function openSchedule(job = null) {
   $('schedule-message').value = job?.text || $('message').value;
   $('schedule-time').value = job?.dueLocal || localScheduleValue(new Date(now.getTime()+5*60000),timeZone);
   $('schedule-time').min = localScheduleValue(now,timeZone);
+  $('schedule-time').max = scheduleMaximum(now,timeZone);
+  $('schedule-time').setCustomValidity('');
+  $('schedule-when').value='custom';$('schedule-time').disabled=false;$('schedule-time').required=true;
+  $('schedule-shortcut-note').textContent='Choose a time within one month.';
   $('schedule-mode').value = job?.mode || 'queue';
   $('schedule-zone').textContent = `Time zone: ${timeZone}`;
   $('save-schedule').textContent = job ? 'Save changes' : 'Schedule';
+  $('save-schedule').disabled=false;
   $('schedule-error').hidden = true; scheduleExplanation();
   $('schedule-dialog').showModal(); $('schedule-message').focus();
 }
 $('schedule').onclick = () => openSchedule();
 $('schedule-mode').onchange = scheduleExplanation;
+$('schedule-when').onchange=async()=>{
+  const version=++scheduleResetVersion,draft=scheduleDraft,choice=$('schedule-when').value;if(!draft)return;
+  $('save-schedule').disabled=scheduleSaving;
+  const immediate=choice==='now';$('schedule-time').disabled=immediate;$('schedule-time').required=!immediate;
+  $('schedule-time').setCustomValidity('');
+  $('schedule-shortcut-note').textContent=immediate?'Send as soon as the PC and chat are ready.':'Choose a time within one month.';
+  if(choice!=='reset')return;
+  $('save-schedule').disabled=true;$('schedule-shortcut-note').textContent='Checking credits reset…';
+  try{
+    const {windows}=await api('/api/usage');if(scheduleDraft!==draft||version!==scheduleResetVersion||$('schedule-when').value!=='reset')return;
+    const reset=creditsResetTime(windows,Date.now()+(state.clockOffset||0));
+    if(!reset)throw Error('Credits reset time is unavailable. Choose a custom date and time.');
+    const value=localScheduleValue(new Date(reset),draft.timeZone);
+    if(value>$('schedule-time').max)throw Error('Credits reset is more than one month away. Choose a custom date and time.');
+    $('schedule-time').value=value;$('schedule-shortcut-note').textContent='One minute after the next reset, or after all exhausted limits reset.';
+  }catch(e){if(scheduleDraft===draft&&version===scheduleResetVersion&&$('schedule-when').value==='reset'){$('schedule-when').value='custom';$('schedule-shortcut-note').textContent=e.message;}}
+  finally{if(version===scheduleResetVersion&&!scheduleSaving)$('save-schedule').disabled=false;}
+};
+$('schedule-time').oninput=()=>{scheduleResetVersion++;$('save-schedule').disabled=scheduleSaving;$('schedule-when').value='custom';$('schedule-shortcut-note').textContent='Choose a time within one month.';const field=$('schedule-time');field.setCustomValidity(field.value>field.max?'Schedule messages no more than one month ahead.':'');};
 $('cancel-schedule-dialog').onclick = () => { if (!scheduleSaving) $('schedule-dialog').close(); };
 $('schedule-form').addEventListener('submit', async e => {
   e.preventDefault(); if (scheduleSaving || !scheduleDraft) return;
   scheduleSaving = true; $('save-schedule').disabled = true; $('cancel-schedule-dialog').disabled = true; $('schedule-error').hidden = true;
   const draft = { ...scheduleDraft };
   try {
+    if($('schedule-when').value!=='now'&&$('schedule-time').value>$('schedule-time').max)throw Error('Schedule messages no more than one month ahead.');
     const endpoint = draft.id ? `/api/schedules/${draft.id}/update` : '/api/schedules';
-    await api(endpoint, { requestId:id(), threadId:draft.threadId, text:$('schedule-message').value, mode:$('schedule-mode').value, dueLocal:$('schedule-time').value, timeZone:draft.timeZone });
+    await api(endpoint, { requestId:id(), threadId:draft.threadId, text:$('schedule-message').value, mode:$('schedule-mode').value, dueLocal:$('schedule-time').value, timeZone:draft.timeZone, timing:$('schedule-when').value==='now'?'now':'custom' });
     $('schedule-dialog').close();
     if (!draft.id && draft.threadId === state.threadId && $('message').value === draft.composerText) {
       $('message').value = ''; renderHeader();

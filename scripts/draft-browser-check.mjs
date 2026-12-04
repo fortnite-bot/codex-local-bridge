@@ -17,7 +17,8 @@ write('Native draft one');const mirror=new EditorDrafts({userRoot:null,files:[fi
 const browser=process.argv.includes('--webkit')?await webkit.launch():await chromium.launch({channel:'chrome',headless:true}),origin='http://127.0.0.1:38919';
 try{
   const context=await browser.newContext({viewport:{width:390,height:844},deviceScaleFactor:3,isMobile:true,hasTouch:true,serviceWorkers:'block'});
-  const page=await context.newPage(),errors=[],requests=[];let send,sockets=0,revision=0,activeTurn=null;
+  const page=await context.newPage(),errors=[],requests=[],scheduled=[];let send,sockets=0,revision=0,activeTurn=null;
+  let reset=Math.floor(Date.now()/1000)+3600,usageAvailable=true;
   page.on('pageerror',error=>errors.push(error.message));
   const thread={id:'fixture',name:'Draft integration fixture',cwd:'fixture'},detail=()=>({thread,controlled:true,activeTurn,goal:null,items:[],approvals:[],turns:[],queue:{data:[],nextCursor:null},nativeDraft:mirror.read('fixture')});
   const push=()=>send?.({event:{method:'bridge/threadSnapshot',streamId:'fixture',revision:++revision,params:{threadId:'fixture',detail:detail()}}});
@@ -39,6 +40,8 @@ try{
       if(!channel.ready){socket.send(Buffer.from(await channel.handshake(raw)));return;}
       const frame=await channel.open(raw);
       if(frame.subscribe){push();return send({id:frame.id,result:{threadId:frame.subscribe}});}
+      if(frame.path==='/api/usage')return send({id:frame.id,result:{windows:usageAvailable?[{remainingPercent:0,resetsAt:reset}]:[]}});
+      if(frame.path==='/api/schedules'&&frame.body){scheduled.push(frame.body);return send({id:frame.id,result:{status:'scheduled'}});}
       if(frame.path.startsWith('/api/threads/fixture'))return send({id:frame.id,result:detail()});
       return send({id:frame.id,result:{data:frame.path.startsWith('/api/threads?')?[thread]:[]}});
     });
@@ -61,6 +64,24 @@ try{
   write('');await page.locator('#native-draft').waitFor({state:'hidden'});
   assert.equal(requests.length,reads);assert.equal(sockets,1);assert.deepEqual(errors,[]);
   assert.equal(await page.locator('#owner-note').count(),0);assert.equal(await page.locator('#composer-usage').count(),0);
+  await page.locator('#composer-more').click();await page.locator('#schedule').click();
+  const maximum=await page.locator('#schedule-time').getAttribute('max');assert.ok(maximum);
+  await page.locator('#schedule-when').selectOption('reset');await page.waitForFunction(()=>!document.getElementById('save-schedule').disabled);
+  const resetValue=await page.locator('#schedule-time').inputValue();assert.ok(resetValue);
+  const zone=await page.locator('#schedule-zone').textContent();assert.ok(zone.includes('Europe/Amsterdam'));
+  const {localScheduleValue}=await import('../public/schedule-time.js');
+  assert.equal(resetValue,localScheduleValue(new Date((reset+60)*1000),'Europe/Amsterdam'));
+  await page.locator('#schedule-when').selectOption('now');assert.equal(await page.locator('#schedule-time').isDisabled(),true);
+  await page.locator('#save-schedule').click();await page.locator('#schedule-dialog').waitFor({state:'hidden'});
+  assert.equal(scheduled.length,1);assert.equal(scheduled[0].timing,'now');
+  await page.locator('#composer-more').click();await page.locator('#schedule').click();
+  usageAvailable=false;await page.locator('#schedule-when').selectOption('reset');
+  await page.waitForFunction(()=>document.getElementById('schedule-when').value==='custom');
+  assert.match(await page.locator('#schedule-shortcut-note').textContent(),/unavailable/);
+  await page.locator('#schedule-time').fill('2099-01-01T12:00');
+  assert.equal(await page.locator('#schedule-time').evaluate(node=>node.validity.customError),true);
+  await page.locator('#cancel-schedule-dialog').click();
+  console.log('PASS Schedule shortcuts use live credits reset + 60 seconds, submit Now through the encrypted socket, retain Custom and reject dates beyond one month.');
   await page.locator('#message').fill('');activeTurn={id:'fixture-running'};push();await page.locator('#stop').waitFor({state:'visible'});
   for(const size of [{width:390,height:844},{width:390,height:440},{width:844,height:390}]){
     await page.setViewportSize(size);
