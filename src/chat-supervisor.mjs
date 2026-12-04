@@ -5,7 +5,20 @@ import { HttpError } from './journal.mjs';
 import { checkId, checkText } from './validation.mjs';
 import { readProtectedFile, writeProtectedFile } from './protected-storage.mjs';
 
-const clone = (value) => structuredClone(value);
+export const publicSupervisorGroup = (group) => ({
+  parentThreadId: group.parentThreadId,
+  workspace: group.workspace,
+  createdAt: group.createdAt,
+  closed: group.closed,
+  workers: group.workers.map(({ slot, title, state, threadId, turnId, previousState }) => ({
+    slot,
+    title,
+    state,
+    threadId,
+    turnId,
+    ...(previousState ? { previousState } : {})
+  }))
+});
 const uncertain = () =>
   new HttpError(
     409,
@@ -74,9 +87,9 @@ export class BridgeSupervisor {
   list(parentThreadId) {
     if (parentThreadId !== undefined) checkId(parentThreadId);
     return {
-      data: clone(
-        this.groups.filter((g) => !parentThreadId || g.parentThreadId === parentThreadId)
-      ),
+      data: this.groups
+        .filter((g) => !parentThreadId || g.parentThreadId === parentThreadId)
+        .map(publicSupervisorGroup),
       memory: this.memory()
     };
   }
@@ -102,7 +115,7 @@ export class BridgeSupervisor {
     else this.save();
     this.emit({
       method: 'bridge/supervisorChanged',
-      params: { threadId: group.parentThreadId, group: clone(group) }
+      params: { threadId: group.parentThreadId, group: publicSupervisorGroup(group) }
     });
   }
   flush() {
@@ -208,7 +221,7 @@ export class BridgeSupervisor {
           throw uncertain(error);
         }
       }
-      return clone(group);
+      return publicSupervisorGroup(group);
     });
   }
   prompt(parentThreadId, body) {
@@ -260,7 +273,7 @@ export class BridgeSupervisor {
       group.closed = true;
       for (const worker of group.workers) delete worker.taskText;
       this.changed(group);
-      return clone(group);
+      return publicSupervisorGroup(group);
     });
   }
   stop(parentThreadId, body) {

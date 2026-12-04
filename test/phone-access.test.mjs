@@ -34,6 +34,12 @@ test('damaged protected access policy stays disabled without silently repairing 
  const f=fixture(t);f.policy.disable();const file=path.join(f.runtime,'phone-access.cbe'),bytes=fs.readFileSync(file);bytes[bytes.length-3]^=1;fs.writeFileSync(file,bytes);
  assert.equal(f.policy.available(),false);assert.throws(()=>f.policy.enable({operation:'re-pair'}),/damaged/);assert.deepEqual(fs.readFileSync(file),bytes);assert.equal(fs.readFileSync(path.join(f.runtime,'access-token'),'utf8'),f.token);
 });
+test('a failed browser-credential replacement leaves persistent disable in force',t=>{
+ const f=fixture(t),target=path.join(f.runtime,'access-token');fs.unlinkSync(target);fs.mkdirSync(target);
+ assert.throws(()=>f.policy.enable({operation:'re-pair'}));
+ assert.equal(new PhoneAccessPolicy(f).available(),false);assert.equal(fs.readFileSync(path.join(f.runtime,'backend-token'),'utf8'),'unchanged_backend_credential');
+ assert.deepEqual(fs.readdirSync(f.runtime).filter(name=>name.startsWith('access-token.')&&name.endsWith('.tmp')),[]);
+});
 test('a signed guarded restoration retains the encrypted disabled policy',async t=>{
  const f=fixture(t);fs.writeFileSync(path.join(f.runtime,'config.json'),'{}');
  const journal=new Journal(path.join(f.runtime,'receipts.jsonl'),{cipher:f.cipher,autoCompact:false});await journal.run('preserved_fixture_receipt','send:fixture',{},async()=>({status:'queued'}));

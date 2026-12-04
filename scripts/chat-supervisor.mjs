@@ -4,15 +4,21 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 import { localDeviceRequest, localDeviceRead } from './device-control.mjs';
-import { loadStorageCipher, readProtectedFile } from '../src/protected-storage.mjs';
+import {
+  loadStorageCipher,
+  readProtectedFile,
+  writeProtectedFile
+} from '../src/protected-storage.mjs';
+import { validateInput } from '../src/input-security.mjs';
+import { checkId } from '../src/validation.mjs';
 import { SecureChannel, encryptedProtocol } from '../src/channel-crypto.mjs';
 
 export async function supervisorMain(args = process.argv.slice(2)) {
   const [action, ...rest] = args,
     options = {};
-  if (!['list', 'start', 'prompt', 'stop', 'close', 'watch'].includes(action))
+  if (!['prepare', 'list', 'start', 'prompt', 'stop', 'close', 'watch'].includes(action))
     throw Error(
-      'Use chat-supervisor.mjs list|start|prompt|stop|close|watch --runtime <directory> [--parent <main-chat>] [--input <encrypted-request-file>].'
+      'Use chat-supervisor.mjs prepare|list|start|prompt|stop|close|watch --runtime <directory> [--parent <main-chat>] [--input <encrypted-request-file>]. Prepare reads JSON from stdin and saves encrypted input without sending it.'
     );
   for (let i = 0; i < rest.length; i += 2) {
     if (!['--runtime', '--parent', '--input'].includes(rest[i]) || !rest[i + 1] || options[rest[i]])
@@ -23,6 +29,24 @@ export async function supervisorMain(args = process.argv.slice(2)) {
   const runtime = fs.realpathSync(options['--runtime']),
     parent = options['--parent'];
   if (parent && !/^[a-zA-Z0-9_-]{1,120}$/.test(parent)) throw Error('Invalid main chat.');
+  if (action === 'prepare') {
+    if (options['--input'])
+      throw Error('Prepare creates a new encrypted file; do not supply --input.');
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of process.stdin) {
+      size += Buffer.byteLength(chunk);
+      if (size > 220000) throw Error('Supervisor request is too large.');
+      chunks.push(Buffer.from(chunk));
+    }
+    const result = prepareSupervisorRequest(
+      runtime,
+      JSON.parse(Buffer.concat(chunks).toString('utf8')),
+      { parentThreadId: parent || process.env.CODEX_THREAD_ID }
+    );
+    console.log(JSON.stringify(result));
+    return result;
+  }
   if (action === 'list') {
     const result = await localDeviceRead(
       runtime,
@@ -121,8 +145,39 @@ export async function supervisorMain(args = process.argv.slice(2)) {
   value.requestId ??= crypto.randomUUID();
   const endpoint = action === 'start' ? '/api/supervisors' : `/api/supervisors/${parent}/${action}`;
   const result = await localDeviceRequest(runtime, endpoint, value);
-  if (result.workers) for (const w of result.workers) delete w.taskText;
+  if (result.workers)
+    for (const w of result.workers) {
+      delete w.taskText;
+      delete w.pendingTask;
+    }
   console.log(JSON.stringify(result, null, 2));
+}
+
+export function prepareSupervisorRequest(
+  runtime,
+  body,
+  { cipher, parentThreadId = process.env.CODEX_THREAD_ID } = {}
+) {
+  validateInput(body);
+  const value = structuredClone(body);
+  value.requestId ??= crypto.randomUUID();
+  if (typeof value.requestId !== 'string' || !/^[a-zA-Z0-9_-]{16,100}$/.test(value.requestId))
+    throw Error('Retain a valid original supervisor requestId.');
+  if (value.activation === 'bridge-supervisor') {
+    value.parentThreadId ??= parentThreadId;
+    checkId(value.parentThreadId);
+  }
+  const file = path.join(
+    fs.realpathSync(runtime),
+    'supervisor-request-' + crypto.randomUUID() + '.cbe'
+  );
+  writeProtectedFile(
+    file,
+    Buffer.from(JSON.stringify(value)),
+    cipher || loadStorageCipher(runtime),
+    { exclusive: true }
+  );
+  return { requestId: value.requestId, input: file };
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url))
   supervisorMain().catch((e) => {

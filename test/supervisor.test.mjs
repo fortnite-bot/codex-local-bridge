@@ -54,6 +54,9 @@ test('only explicit supervisor activation starts real chats and storage is encry
   await assert.rejects(f.manager.create({ ...f.body, activation: undefined }), /Explicit/);
   assert.equal(f.calls.length, 0);
   const g = await f.manager.create(f.body);
+  assert.equal(JSON.stringify(g).includes('Research first task'),false);
+  assert.equal(JSON.stringify(f.manager.list()).includes('Research first task'),false);
+  assert.equal(JSON.stringify(f.events).includes('Research first task'),false);
   assert.equal(g.workers.length, 2);
   assert.equal(f.calls.filter((c) => c.method === 'create').length, 2);
   assert.equal(
