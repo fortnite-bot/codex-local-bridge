@@ -42,6 +42,14 @@ The background supervisor maintains a local health stream, attempts web recovery
 | Browser reports an unavailable app build | Refresh to load the currently available static assets. Capture the old/new build identifiers only if needed for a sanitized report. |
 | A schedule time is rejected | Check the schedule's displayed time zone. Invalid or ambiguous local times at clock changes are rejected. The default zone is Europe/Amsterdam. |
 
+## Scheduled work while the PC is off
+
+Scheduled Queue messages remain stored if the laptop is off or disconnected. Once Windows is running, you are signed in, and Bridge's background recovery starts, overdue Queue messages catch up in due-time order. Bridge opens Microsoft VS Code and requests the scheduled conversation before submitting the message. An existing native owner is reused, and an editor-start failure leaves the message pending with a visible explanation.
+
+The PC cannot execute work while powered off, and a graphical VS Code session requires a Windows sign-in. Keep the managed background/startup installation enabled for unattended catch-up. Codex sign-in, approval requests and workspace access can still require attention. Missed Steer messages retain their one-minute cutoff rather than targeting a different response later; use Queue for work that should run after the laptop returns.
+
+Starting an editor is separate from sending a message. Requests with uncertain delivery are not automatically repeated after a restart. Canceling a schedule while the editor opens prevents its message from being sent.
+
 ## Upgrading an installation
 
 1. Record the source revision with `git rev-parse HEAD`, current companion versions, and the official extension version. Read changes and compatibility notes before updating.

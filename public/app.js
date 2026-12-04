@@ -471,10 +471,11 @@ function renderSchedules(container, jobs, global = false) {
     const card = el('article','schedule-card'); card.dataset.scheduleId = job.id;
     card.append(el('h3','', `${job.mode === 'queue' ? 'Queue' : 'Steer'} · ${scheduleTimeLabel(job)}`));
     if (global) card.append(el('p','',job.threadTitle));
-    const label = job.waitingForPc ? 'Waiting for PC' : ({ scheduled:'Scheduled', dispatching:'Delivering…', delivered:job.mode === 'queue' ? 'Queued' : 'Steered', failed:'Not delivered', unknown:'Delivery uncertain', cancelled:'Cancelled' }[job.status] || job.status);
+    const label = job.waitingForEditor ? 'Waiting for VS Code…' : job.waitingForPc ? 'Waiting for PC' : ({ scheduled:'Scheduled', dispatching:'Delivering…', delivered:job.mode === 'queue' ? 'Queued' : 'Steered', failed:'Not delivered', unknown:'Delivery uncertain', cancelled:'Cancelled' }[job.status] || job.status);
     card.append(el('p','schedule-status',label),el('p','',job.text.length > 200 ? job.text.slice(0,200)+'…' : job.text));
     if (job.text.length > 200) { const details = el('details'); details.append(el('summary','','Full message'),el('pre','',job.text)); card.append(details); }
     if (job.error) card.append(el('p','schedule-error',job.error));
+    if (job.preparationError) card.append(el('p','schedule-error',job.preparationError));
     const buttons = el('div','schedule-buttons');
     if (job.status === 'scheduled') {
       const edit = el('button','subtle','Edit'), cancel = el('button','subtle','Cancel');
