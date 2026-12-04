@@ -6,6 +6,7 @@ import path from 'node:path';
 import {once} from 'node:events';
 import {createHash} from 'node:crypto';
 import {EditorQueue,defaultEditorQueues} from '../src/editor-queue.mjs';
+import {NativeQueueFallback} from '../src/native-queue-fallback.mjs';
 
 test('native composer text and photos mirror on atomic saves without changing native permissions or files',async t=>{
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'bridge-editor-queue-')),file=path.join(dir,'queued-follow-ups.json');
@@ -63,4 +64,19 @@ test('a queue whose profile directory is created after startup is discovered fro
   await fs.mkdir(path.dirname(file),{recursive:true});await fs.writeFile(file,JSON.stringify({thread:[{id:'new',text:'Created later'}]}));
   assert.deepEqual(await changed,['thread']);assert.equal((await queue.read('thread'))[0].input[0].text,'Created later');
   assert.equal(queue.watchers.get(file).directory,path.dirname(file));
+});
+
+test('Stop-paused native messages remain readable and never become fallback sends after recovery',async t=>{
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'bridge-editor-queue-')),file=path.join(dir,'queued-follow-ups.json');
+  t.after(async()=>{const real=await fs.realpath(dir);if(path.dirname(real)!==await fs.realpath(os.tmpdir())||!path.basename(real).startsWith('bridge-editor-queue-'))throw Error('Unexpected cleanup path');await fs.rm(real,{recursive:true,force:true});});
+  const original=JSON.stringify({paused:[{id:'paused',text:'Keep waiting',pausedReason:'Interrupted before the steer was accepted.'}],failed:[{id:'failed',text:'Retry real failure',pausedReason:'This queued message could not be sent.'}],unknown:[{id:'unknown',text:'Unknown format',pausedReason:{type:'future'}}]});await fs.writeFile(file,original);
+  const entries=new Map(),calls=[],service={nativeFallbackIds:new Set(),nativeFallbackThreads:new Set(),async fallbackNative(id){calls.push(id);return {status:'already_delivered'};}};
+  const journal={entries,async run(id,_operation,_input,action){const result=await action();entries.set(id,{state:'complete',result});return result;}};
+  for(let restart=0;restart<2;restart++){
+    const queue=new EditorQueue([file]);try{
+      assert.equal((await queue.read('paused')).length,1);assert.deepEqual(await queue.failed('paused'),[]);assert.deepEqual(await queue.failedThreads(),['failed']);
+      const fallback=new NativeQueueFallback({editorQueue:queue,journal,service:()=>service,onError:(_id,error)=>{throw error;}});await fallback.recover();await fallback.changed('paused');
+    }finally{queue.close();}
+  }
+  assert.deepEqual(calls,['failed']);assert.equal(entries.size,1);assert.equal(await fs.readFile(file,'utf8'),original);
 });

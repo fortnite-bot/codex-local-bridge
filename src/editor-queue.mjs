@@ -4,6 +4,10 @@ import {createHash} from 'node:crypto';
 import path from 'node:path';
 import {EventEmitter} from 'node:events';
 
+// Codex marks queued work as interrupted when Stop pauses a response. That is
+// paused work, not permission to retry it through another sending path.
+const nativeSendFailure=row=>typeof row?.pausedReason==='string'&&!!row.pausedReason.trim()&&!/\binterrupted\b/i.test(row.pausedReason);
+
 // Codex's composer queue is distinct from app-server's external input queue.
 // Mirror public submissions without writing native storage. Confirmed failures
 // can be handed to the app-server queue by NativeQueueFallback.
@@ -71,8 +75,8 @@ export class EditorQueue extends EventEmitter {
     const [file,data]=matches[0];
     return {file,revision:this.revisions.get(file)?.get(id),ids:data[id].map(row=>row.id)};
   }
-  async failed(id){await this.ready;return [...this.raw.values()].flatMap(data=>data[id] || []).filter(q=>typeof q.pausedReason==='string' && q.pausedReason.trim());}
-  async failedThreads(){await this.ready;return [...new Set([...this.raw.values()].flatMap(data=>Object.entries(data).filter(([,rows])=>Array.isArray(rows)&&rows.some(q=>q.pausedReason)).map(([id])=>id)))];}
+  async failed(id){await this.ready;return [...this.raw.values()].flatMap(data=>data[id] || []).filter(nativeSendFailure);}
+  async failedThreads(){await this.ready;return [...new Set([...this.raw.values()].flatMap(data=>Object.entries(data).filter(([,rows])=>Array.isArray(rows)&&rows.some(nativeSendFailure)).map(([id])=>id)))];}
   close(){this.closed=true;for(const {watcher} of this.watchers.values())watcher.close();this.watchers.clear();}
 }
 
