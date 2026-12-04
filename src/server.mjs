@@ -32,6 +32,7 @@ import {createBridgeServer,createBrowserBoundary} from './http-server.mjs';
 import {BridgeSupervisor} from './chat-supervisor.mjs';
 import {installProtectedLogging,appendProtectedLog} from './protected-logging.mjs';
 import {runtimeStorageUsage} from './runtime-storage.mjs';
+import {PhoneAccessPolicy} from './phone-access.mjs';
 
 const config = loadConfig();
 const restoreBlocked=config.restoreReviewRequired===true||fs.existsSync(path.join(RUNTIME,'restore-review.json'));
@@ -120,7 +121,9 @@ if(!restoreBlocked&&scheduler){
 }
 const automaticMaintenance=new AutomaticMaintenance(maintenance,{enabled:config.automaticBackups!==false});
 if(!restoreBlocked)supervisor=new BridgeSupervisor({runtime:RUNTIME,cipher:storageCipher,service:()=>service,emit:event=>publish(event),isMaintenance:()=>maintenance.busy});
-const boundary=createBrowserBoundary({config,accessToken,allowedHosts});
+const phoneAccess=storageCipher?new PhoneAccessPolicy({runtime:RUNTIME,token:accessToken,cipher:storageCipher}):null;
+const stopPhoneAccessWatch=phoneAccess?.watch(()=>{for(const client of clients)client.close?.();});
+const boundary=createBrowserBoundary({config,accessToken,allowedHosts,available:()=>phoneAccess?.available()??true});
 const {sessionCodec,requestCookie,loopback,origin,authorized,checkOrigin}=boundary;
 function publish(event) {
   try{supervisor?.observe(event);}catch{console.error('Supervisor status could not be saved; existing chats were kept.');}
@@ -384,6 +387,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => {
   scheduler?.stop();
   threadStreams.stop();
   stopSavedStateWatch();
+  stopPhoneAccessWatch?.();
   editorQueue.close();
   editorDrafts.close();
   ownerHub.close();

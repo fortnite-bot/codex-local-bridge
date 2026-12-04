@@ -39,6 +39,7 @@ export function installLiveSocket(server,{validate,authorized,clients,threadStre
     };
     let savedHead, savedFields, patches=false;
     const client = {threadId:null,close:()=>ws.close(1008,'Device controls revoked'),send(event) {
+      if(!authorized(req))return client.close();
       if (event.method === 'bridge/threadSnapshot') {
         const detail = event.params.detail;
         if (detail.historyView === 'saved') {

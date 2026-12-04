@@ -7,6 +7,7 @@ if((Test-Path -LiteralPath $bridgeTarget) -and -not (Test-Path -LiteralPath (Joi
 $bridgeRuntime=Join-Path $bridgeTarget 'runtime'
 $bridgeStateRoot=if(Test-Path -LiteralPath (Join-Path $bridgeRuntime 'bridge.json')){$bridgeTarget}else{$bridgeSource}
 $bridgeDurableFiles=@('access-token','backend-token','backend.json','receipts.jsonl','schedules.json','storage-key.dpapi','storage-policy.json','schedule-signing-key.pem','schedules.json.unsigned-backup','restore-review.json','restored-manifest.json','phone-read-events.jsonl','native-owners.json','scheduled-editor-starts.json','server-private.cblog','devices.json','device-audit.jsonl','local-action-key.pem','local-action-device.json','supervisors.json')
+$bridgeDurableFiles+=@('phone-access.cbe')
 $bridgeDurableDirectories=@('uploads','backups')
 # Keep this preflight before installation writes. A partially migrated target
 # needs reconciliation, not a merge that could pair prompts with a foreign key.

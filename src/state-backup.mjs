@@ -29,7 +29,8 @@ const stateFiles = new Set([
   'device-audit.jsonl',
   'local-action-key.pem',
   'local-action-device.json',
-  'supervisors.json'
+  'supervisors.json',
+  'phone-access.cbe'
 ]);
 const allowed = (name) =>
   stateFiles.has(name) || /^uploads\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(name);

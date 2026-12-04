@@ -9,6 +9,7 @@ Development build; no published installer is implied.
 - Add explicit Bridge supervision using real chats, with one main chat, at most three subchats, memory checks, encrypted task state and queued follow-ups. Normal Codex agents remain a separate feature.
 - Preserve supervisor identities through restart and leave uncertain creation or delivery for reconciliation instead of automatically repeating work. Local PC controls use the existing signed-action route.
 - Choose Plan mode from the composer menu; its chip is shown while enabled. Completed plans offer an explicit Implement action, which checks that the plan is still current and starts a normal turn. Switching mode retains the current model and reasoning effort.
+- Add persistent local phone-access disable and explicit re-pairing. Disabled browsers lose their streams; re-pairing replaces only the browser credential and requires an owned web restart, preserving native work and backend credentials.
 
 ## 0.4.0-alpha.2
 

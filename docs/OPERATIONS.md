@@ -135,6 +135,10 @@ Also reconcile restored browser approvals and revocations against the latest ret
 
 ## Removing phone access or uninstalling
 
+To disable browser access from the local PC without stopping native work, use the active installation's bundled Node with `scripts/phone-access.mjs disable --runtime <absolute-active-runtime-directory>`. The protected policy is saved before connected browsers are closed. Bridge and its recovery process cannot silently re-enable it.
+
+The explicit local `re-pair` action on the same script creates a new browser access code and requires restarting only the owned Bridge web process. Existing browser cookies and the old link then stop working; use Connect phone to obtain the replacement link. Backend credentials, native sessions, queue identities and stored prompts are preserved. Do not edit or delete the protected policy to bypass re-pairing. These are local operator commands for a source installation.
+
 Disable the configured Serve route, using the port chosen during phone setup:
 
 ```powershell

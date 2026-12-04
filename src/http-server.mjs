@@ -14,6 +14,7 @@ export function createBrowserBoundary({
   config,
   accessToken,
   allowedHosts,
+  available = () => true,
   now = Date.now,
   sessionSeconds = 365 * 86400
 }) {
@@ -63,6 +64,7 @@ export function createBrowserBoundary({
     return `${loopback(req) && req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http'}://${req.headers.host}`;
   }
   function authorized(req) {
+    if (!available()) return null;
     if (equal(req.headers.authorization, `Bearer ${accessToken}`)) return 'bearer';
     const value = requestCookie(req);
     return validCookie(value) ? 'cookie' : null;
@@ -113,7 +115,8 @@ export function createBrowserBoundary({
     authorized,
     json,
     body,
-    checkOrigin
+    checkOrigin,
+    available
   };
 }
 
@@ -144,7 +147,8 @@ export function createBridgeServer({
     authorized,
     json,
     body,
-    checkOrigin
+    checkOrigin,
+    available
   } = boundary;
   const attempts = new Map();
   const server = http.createServer(async (req, res) => {
@@ -165,6 +169,11 @@ export function createBridgeServer({
         `default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' ${socketOrigin}; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`
       );
       const url = new URL(req.url, origin(req));
+      if (url.pathname.startsWith('/api/') && !available())
+        throw new HttpError(
+          503,
+          'Phone access is disabled on this PC. Use the local app to re-pair.'
+        );
       if (restoreBlocked && url.pathname.startsWith('/api/') && url.pathname !== '/api/status')
         throw new HttpError(
           503,
@@ -266,6 +275,7 @@ export function createBridgeServer({
           threadId,
           close: () => res.end(),
           send: (event) => {
+            if (!authorized(req)) return res.end();
             if (res.destroyed || res.writableEnded) return;
             if (res.writableLength > 1024 * 1024) {
               res.end();
@@ -327,6 +337,7 @@ export function createBridgeServer({
   installLiveSocket(server, {
     localUpgradePaths: ['/api/owner', '/api/editor-host'],
     validate(req) {
+      if (!available()) throw new HttpError(503, 'Phone access is disabled on this PC.');
       if (restoreBlocked)
         throw new HttpError(503, 'Restored state requires delivery reconciliation.');
       refreshPublicConfig();
