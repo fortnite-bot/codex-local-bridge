@@ -57,6 +57,9 @@ export class BridgeService extends EventEmitter {
     this.rpc = rpc;
     this.config = config;
     this.subscribed = new Map();
+    // The upstream state index can lag a successful creation. Retain only
+    // bounded metadata until it appears there; never store the prompt here.
+    this.recentCreations = new Map();
     this.savedQuestions = savedQuestions;
     this.editorQueue = editorQueue;
     this.editorHosts = editorHosts;
@@ -117,6 +120,10 @@ export class BridgeService extends EventEmitter {
       // Legacy mirrors duplicate native item events, sometimes with a full tool result.
       if (m.method.startsWith('codex/event/')) return;
       const p = m.params || {};
+      if (m.method === 'thread/archived') this.recentCreations.delete(p.threadId);
+      if (m.method === 'thread/name/updated' && this.recentCreations.has(p.threadId))
+        this.recentCreations.get(p.threadId).name =
+          typeof p.threadName === 'string' ? p.threadName : 'New chat';
       if (m.method === 'thread/settings/updated' && p.threadId)
         this.settings.set(p.threadId, p.threadSettings);
       if (m.method === 'turn/started' && p.threadId) this.queues.started(p.threadId, p.turn?.id);
@@ -280,7 +287,15 @@ export class BridgeService extends EventEmitter {
       useStateDbOnly: true,
       ...(search ? { searchTerm: search.slice(0, 200) } : {})
     });
-    const data = await this.threadStatuses.rows(result.data);
+    for (const row of result.data) this.recentCreations.delete(row.id);
+    const recent = cursor
+      ? []
+      : [...this.recentCreations.values()]
+          .reverse()
+          .filter(
+            (row) => !search || row.name.toLowerCase().includes(search.slice(0, 200).toLowerCase())
+          );
+    const data = await this.threadStatuses.rows([...recent, ...result.data]);
     return {
       ...result,
       data: data.map((t) => ({
@@ -862,6 +877,16 @@ export class BridgeService extends EventEmitter {
         input: textInput(text),
         ...(collaborationMode ? { collaborationMode } : {})
       });
+      this.recentCreations.set(id, {
+        id,
+        name: title?.trim().slice(0, 160) || 'New chat',
+        cwd,
+        status: { type: 'active' },
+        updatedAt: Math.floor(Date.now() / 1000)
+      });
+      while (this.recentCreations.size > 100)
+        this.recentCreations.delete(this.recentCreations.keys().next().value);
+      this.emit('event', { method: 'bridge/threadsChanged', params: {} });
       return { threadId: id, turnId: result.turn.id, status: result.turn.status };
     } catch (e) {
       e.threadId = id;
@@ -1126,6 +1151,7 @@ export class BridgeService extends EventEmitter {
     this.disposed = true;
     for (const [event, listener] of this.rpcListeners) this.rpc.off(event, listener);
     this.rpcListeners = [];
+    this.recentCreations.clear();
     this.requests.dispose();
     this.queues.dispose();
     this.removeAllListeners();
@@ -1529,6 +1555,7 @@ export class BridgeService extends EventEmitter {
   async archive(id) {
     checkId(id);
     await this.rpc.request('thread/archive', { threadId: id });
+    this.recentCreations.delete(id);
     this.cancelQueueDeadline(id);
     this.waitingQueues.delete(id);
     this.acceptedQueueThreads.delete(id);

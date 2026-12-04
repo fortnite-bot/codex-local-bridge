@@ -220,3 +220,27 @@ test('same-size rollout replacement and mtime changes reset the incremental acti
   assert.equal((await reader.read(file, fs.statSync(file))).activeTurn.id, 'two');
   assert.equal(JSON.stringify(reader.value).includes('synthetic ignored line'), false);
 });
+
+
+test('four newly created active chats remain visible while the upstream index catches up, without duplicate rows or archived resurrection',async()=>{
+ let sequence=0,index=[];const rpc=new EventEmitter();rpc.epoch=1;
+ rpc.request=async(method,body)=>{
+ if(method==='thread/start')return {thread:{id:'new_'+(++sequence)}};
+ if(method==='turn/start')return {turn:{id:'turn_'+body.threadId,status:'inProgress'}};
+ if(method==='thread/name/set'||method==='thread/archive')return {};
+ if(method==='thread/list')return {data:index,nextCursor:null};
+ if(method==='thread/read')return {thread:{id:body.threadId,status:{type:'active'}}};
+ throw Error('Unexpected request '+method);
+ };
+ const service=new BridgeService(rpc,{workspaces:[process.cwd()]});
+ try{
+ for(let i=0;i<4;i++)await service.create({workspace:process.cwd(),title:'Fixture '+i,text:'Synthetic fixture'});
+ let result=await service.list();assert.equal(result.data.length,4);assert.ok(result.data.every(row=>row.status.type==='active'&&row.statusKnown));
+ assert.equal((await service.list(null,'Fixture 1')).data.length,1);
+ index=[{id:'new_1',name:'Indexed fixture',status:{type:'active'}}];result=await service.list();assert.equal(result.data.length,4);assert.equal(result.data.filter(row=>row.id==='new_1').length,1);assert.equal(service.recentCreations.has('new_1'),false);
+ await service.archive('new_2');assert.equal((await service.list()).data.some(row=>row.id==='new_2'),false);
+ rpc.emit('notification',{method:'thread/archived',params:{threadId:'new_3'}});assert.equal((await service.list()).data.some(row=>row.id==='new_3'),false);
+ assert.equal((await service.list('next-page')).data.length,1);
+ assert.equal(JSON.stringify([...service.recentCreations.values()]).includes('Synthetic fixture'),false);
+ }finally{service.dispose();}assert.equal(service.recentCreations.size,0);
+});
