@@ -19,6 +19,13 @@ test('native failed submission falls back with the original identity, exact text
   assert.deepEqual(add.params.input.slice(1).map(i=>i.url),row.context.imageAttachments.map(i=>i.src));
   assert.deepEqual(add.params.responsesapiClientMetadata,row.responsesapiClientMetadata);
 });
+
+test('native admission using server permission defaults can fall back but captured custom selections cannot',async t=>{
+ const {row,rpc,service}=fixture();t.after(()=>service.dispose());row.submissionOptions={executionHostId:'local',usePermissionSelection:true,permissionSelection:{kind:'server-default'}};
+ assert.equal((await service.fallbackNative('thread',row)).status,'queued');assert.equal(rpc.calls.filter(call=>call.method==='thread/queue/add').length,1);
+ for(const selection of [{usePermissionSelection:true},{usePermissionSelection:true,permissionSelection:{kind:'custom'}},{usePermissionSelection:true,permissionSelection:{kind:'server-default'},permissionProfileId:'captured-profile'},{shouldSendPermissionOverrides:true,permissionSelection:{kind:'server-default'}}])await assert.rejects(service.fallbackNative('thread',{...row,submissionOptions:selection}),/preserve its permission selection/);
+ assert.equal(rpc.calls.filter(call=>call.method==='thread/queue/add').length,1);
+});
 test('already delivered identities are not enqueued again',async()=>{
   const {row,rpc,service}=fixture(),base=rpc.request;
   rpc.request=async(m,p)=>m==='thread/turns/list'?{data:[{items:[{type:'userMessage',clientId:row.id}]}]}:base(m,p);

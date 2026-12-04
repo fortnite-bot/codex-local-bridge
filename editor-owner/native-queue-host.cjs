@@ -1,6 +1,7 @@
 const path=require('node:path'),crypto=require('node:crypto'),{Session}=require('node:inspector');
 const {applyQueueOperation,validateQueueRequest,validateDispatchRequest,queueEditingVersion}=require('./queue-operations.cjs');
 const {NativeServerQueue}=require('./native-server-queue.cjs');
+const {validateAdmission,nativeMessage,nativeDefaults}=require('./native-admission.cjs');
 const error=(message,code='native_queue_unsupported',status=409)=>Object.assign(new Error(message),{code,status});
 const validId=value=>typeof value==='string'&&/^[a-zA-Z0-9_-]{1,120}$/.test(value)&&!['__proto__','constructor','prototype'].includes(value);
 const revision=json=>crypto.createHash('sha256').update(json).digest('hex');
@@ -10,9 +11,9 @@ const revision=json=>crypto.createHash('sha256').update(json).digest('hex');
 // same-process handoff retains only the verified native objects; inspector
 // handles and the full-heap query are released before any queue control runs.
 class NativeQueueHost {
-  constructor({queuePath,SessionClass=Session,timeoutMs=30000}){
+  constructor({queuePath,SessionClass=Session,timeoutMs=30000,loadImages}){
     if(typeof queuePath!=='string'||!path.isAbsolute(queuePath)||path.basename(queuePath)!=='queued-follow-ups.json')throw error('Invalid native queue profile.');
-    this.queuePath=path.resolve(queuePath).replaceAll('\\','/').toLowerCase();this.SessionClass=SessionClass;this.timeoutMs=timeoutMs;
+    this.queuePath=path.resolve(queuePath).replaceAll('\\','/').toLowerCase();this.SessionClass=SessionClass;this.timeoutMs=timeoutMs;this.loadImages=loadImages;this.admissionTail=null;
   }
   close(){this.detachServerQueue();this.closed=true;this.nativePromise=null;this.native=null;this.cancelDiscovery?.();}
   serverInterface(native){
@@ -156,7 +157,7 @@ class NativeQueueHost {
   }
   async snapshot(threadId){
     if(!validId(threadId))throw error('Invalid chat ID.','invalid_native_queue_operation',400);
-    return this.withNative(async native=>{await native.coordinator.executionReady;const json=await this.readRows(native,threadId),rows=JSON.parse(json);if(rows.some(row=>!row||!validId(row.id)||typeof row.text!=='string')||new Set(rows.map(row=>row.id)).size!==rows.length)throw error('The native queue format changed.');return {queueEditingVersion,...(this.serverInterface(native)?{serverQueueVersion:1}:{}),...(this.dispatchInterface(native)?{nativeDispatchVersion:1}:{}),revision:revision(json),ids:rows.map(row=>row.id),count:rows.length};});
+    return this.withNative(async native=>{await native.coordinator.executionReady;const json=await this.readRows(native,threadId),rows=JSON.parse(json);if(rows.some(row=>!row||!validId(row.id)||typeof row.text!=='string')||new Set(rows.map(row=>row.id)).size!==rows.length)throw error('The native queue format changed.');return {queueEditingVersion,...(this.serverInterface(native)?{serverQueueVersion:1}:{}),...(this.dispatchInterface(native)?{nativeDispatchVersion:1}:{}),...(this.admissionInterface(native)?{nativeAdmissionVersion:1}:{}),revision:revision(json),ids:rows.map(row=>row.id),count:rows.length};});
   }
   dispatchInterface(native){
     this.validate(native);const {manager,coordinator}=native,execution=coordinator.execution;
@@ -164,6 +165,76 @@ class NativeQueueHost {
     if(Object.values(current).some(method=>typeof method!=='function'))return null;
     if(native.dispatchMethods&&(native.dispatchMethods.execution!==execution||Object.keys(current).some(key=>native.dispatchMethods[key]!==current[key])))throw error('The native dispatch interface changed.');
     return native.dispatchMethods??={...current,execution};
+  }
+  admissionInterface(native){
+    const dispatch=this.dispatchInterface(native);if(!dispatch)return null;
+    const {manager,coordinator}=native,current={restore:coordinator.restoreQueuedMessage,cwd:manager.getConversationCwd};
+    if(Object.values(current).some(method=>typeof method!=='function'))return null;
+    if(native.admissionMethods&&(native.admissionMethods.dispatch!==dispatch||Object.keys(current).some(key=>native.admissionMethods[key]!==current[key])))throw error('The native admission interface changed.');
+    return native.admissionMethods??={...current,dispatch};
+  }
+  async admit(request){
+    request=validateAdmission(request);
+    // Bound image preparation to one admission per extension host. Other native
+    // work keeps running; only our incoming phone admissions are serialized.
+    const previous=this.admissionTail||Promise.resolve();
+    let nativeWork;
+    const operation=previous.catch(()=>{}).then(()=>this.withNative(native=>{nativeWork=this.admitNative(native,request);return nativeWork;},{mutating:true}));
+    // A transport timeout does not cancel native work. Keep later admissions
+    // behind the actual completion, rather than starting another image load.
+    const tail=operation.catch(()=>{}).then(()=>nativeWork).catch(()=>{});
+    this.admissionTail=tail;
+    tail.then(()=>{if(this.admissionTail===tail)this.admissionTail=null;});
+    return operation;
+  }
+  async admitNative(native,request){
+      await native.coordinator.executionReady;
+      const methods=this.admissionInterface(native);if(!methods)throw error('Native queue admission is unavailable.');
+      const {manager,coordinator,locks}=native;
+      const owner=()=>{
+        if(this.admissionInterface(native)!==methods||!methods.dispatch.subscription.call(manager,request.threadId))throw error('Open this chat in its original VS Code window.','native_queue_unavailable',503);
+        try{methods.dispatch.attached.call(manager,request.threadId);}catch{throw error('The original editor no longer owns this chat.','native_queue_unavailable',503);}
+        if(coordinator.serverQueue&&coordinator.serverQueue!==this.serverAttachment?.adapter)throw error('The native queue has another admission adapter.');
+        return nativeDefaults(methods.dispatch.conversation.call(manager,request.threadId),methods.cwd.call(manager,request.threadId));
+      };
+      owner();
+      let rows=JSON.parse(await this.readRows(native,request.threadId));
+      const existing=rows.find(row=>row?.id===request.id);
+      if(existing){
+        if(existing.context?.prompt!==request.text||JSON.stringify((existing.context.imageAttachments||[]).map(image=>image.id))!==JSON.stringify(request.attachments))throw error('That message identity is already in use.','native_queue_conflict');
+        return {status:'queued',messageId:request.id,revision:revision(JSON.stringify(rows))};
+      }
+      if(request.attachments.length&&typeof this.loadImages!=='function')throw error('Native image admission is unavailable.');
+      const images=request.attachments.length?await this.loadImages(request.attachments):[];
+      let held=false,deferral,committing=false;
+      const lock={conversationId:request.threadId,messageId:request.id,lockId:crypto.randomUUID()};
+      try{
+        owner();held=(await native.methods.acquire.call(locks,lock))?.acquired===true;
+        if(!held)throw error('A native message is being sent. Wait before queueing.','native_queue_busy');
+        const defaults=owner();deferral=native.methods.defer.call(coordinator,request.threadId);
+        if(typeof deferral?.[Symbol.dispose]!=='function')throw error('Native queue admission deferral is unavailable.');
+        rows=JSON.parse(await this.readRows(native,request.threadId));
+        if(rows.some(row=>row?.id===request.id))throw error('The native queue changed. Refresh before queueing.','native_queue_conflict');
+        const message=nativeMessage(request,{...defaults,images});
+        if(rows.length>=1000||JSON.stringify([...rows,message]).length>64*1024*1024)throw error('The native queue is full.');
+        owner();committing=true;
+        // Native restore uses its serialized updater, cache and notifications.
+        // Append at execution time, after any concurrent native admissions.
+        const restored=await methods.restore.call(coordinator,request.threadId,{index:Number.MAX_SAFE_INTEGER,message});
+        this.validate(native);
+        if(restored!==request.id)throw error('Native queue admission could not be confirmed.','delivery_unknown',502);
+        const json=await this.readRows(native,request.threadId);
+        if(!JSON.parse(json).some(row=>row?.id===request.id))throw error('Native queue admission could not be confirmed.','delivery_unknown',502);
+        return {status:'queued',messageId:request.id,revision:revision(json)};
+      }catch(failure){
+        if(committing)throw error('Native queue admission could not be confirmed. Refresh before retrying.','delivery_unknown',502);
+        throw failure;
+      }finally{
+        let failed=false;
+        try{if(held)await native.methods.release.call(locks,{...lock,sent:false});}catch{failed=true;}
+        try{if(typeof deferral?.[Symbol.dispose]==='function')deferral[Symbol.dispose]();}catch{failed=true;}
+        if(failed)throw error('Native queue admission could not be confirmed. Refresh before retrying.','delivery_unknown',502);
+      }
   }
   async dispatch(request){
     validateDispatchRequest(request);
