@@ -21,6 +21,15 @@ const operational = new Set([
   'installation.json',
   'installed-location.json',
   'maintenance.json',
+  'backend.log',
+  'supervisor.log',
+  'guardian.log',
+  'web.log',
+  'web.log.1',
+  'web.log.previous',
+  'bridge.log',
+  'bridge.log.1',
+  'bridge.log.previous',
   'restore-review.json',
   'storage-policy.json'
 ]);
@@ -52,7 +61,7 @@ export function protectDiagnostics(runtime, cipher) {
   for (const entry of fs.readdirSync(runtime, { withFileTypes: true })) {
     if (!entry.isFile() || entry.isSymbolicLink() || operational.has(entry.name)) continue;
     if (
-      !/\.(?:json|jsonl|txt|png|jpe?g|webp|mjs|cjs|ps1|py)$|^(?:schedules\.|receipts\.).*\.(?:tmp|compact)$/.test(
+      !/\.(?:json|jsonl|txt|md|log|png|jpe?g|webp|mjs|cjs|ps1|py)$|^(?:schedules\.|receipts\.).*\.(?:tmp|compact)$/.test(
         entry.name
       )
     )

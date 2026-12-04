@@ -4,6 +4,54 @@ $bridgeTarget=Join-Path $env:LOCALAPPDATA 'CodexBridge'
 $bridgeConfig=Get-Content -LiteralPath (Join-Path $bridgeSource 'runtime\config.json') -Raw|ConvertFrom-Json
 if($bridgeSource -eq $bridgeTarget){throw 'Run the installer from the source project.'}
 if((Test-Path -LiteralPath $bridgeTarget) -and -not (Test-Path -LiteralPath (Join-Path $bridgeTarget 'runtime\installation.json'))){throw 'The installation folder already exists but is not a managed Bridge installation.'}
+$bridgeRuntime=Join-Path $bridgeTarget 'runtime'
+$bridgeStateRoot=if(Test-Path -LiteralPath (Join-Path $bridgeRuntime 'bridge.json')){$bridgeTarget}else{$bridgeSource}
+$bridgeDurableFiles=@('access-token','backend-token','backend.json','receipts.jsonl','schedules.json','storage-key.dpapi','storage-policy.json','schedule-signing-key.pem','schedules.json.unsigned-backup','restore-review.json','restored-manifest.json','phone-read-events.jsonl','native-owners.json','scheduled-editor-starts.json','server-private.cblog')
+$bridgeDurableDirectories=@('uploads','backups')
+# Keep this preflight before installation writes. A partially migrated target
+# needs reconciliation, not a merge that could pair prompts with a foreign key.
+function Assert-BridgeStateCopySafe([string]$From,[string]$To,[string[]]$Files,[string[]]$Directories){
+  $bridgeFromRoot=[IO.Path]::GetFullPath($From).TrimEnd([char[]]'\/')
+  $bridgeToRoot=[IO.Path]::GetFullPath($To).TrimEnd([char[]]'\/')
+  if([string]::Equals($bridgeFromRoot,$bridgeToRoot,[StringComparison]::OrdinalIgnoreCase)){return}
+  foreach($bridgeRoot in @($bridgeFromRoot,$bridgeToRoot)){
+    if(Test-Path -LiteralPath $bridgeRoot){
+      $bridgeRootItem=Get-Item -LiteralPath $bridgeRoot -Force
+      if(-not $bridgeRootItem.PSIsContainer -or ($bridgeRootItem.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'State migration requires ordinary runtime directories.'}
+    }
+  }
+  foreach($bridgeName in $Files){
+    $bridgeFromFile=Join-Path $bridgeFromRoot $bridgeName
+    $bridgeToFile=Join-Path $bridgeToRoot $bridgeName
+    $bridgeFromExists=Test-Path -LiteralPath $bridgeFromFile
+    $bridgeToExists=Test-Path -LiteralPath $bridgeToFile
+    foreach($bridgeCandidate in @($bridgeFromFile,$bridgeToFile)){
+      if(Test-Path -LiteralPath $bridgeCandidate){
+        $bridgeItem=Get-Item -LiteralPath $bridgeCandidate -Force
+        if($bridgeItem.PSIsContainer -or ($bridgeItem.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'State migration requires ordinary durable files.'}
+      }
+    }
+    if($bridgeToExists -and (-not $bridgeFromExists -or (Get-FileHash -LiteralPath $bridgeFromFile).Hash -ne (Get-FileHash -LiteralPath $bridgeToFile).Hash)){throw 'Destination contains conflicting Bridge state. Reconcile it before installing; no durable files were replaced.'}
+  }
+  foreach($bridgeName in $Directories){
+    $bridgeFromDirectory=Join-Path $bridgeFromRoot $bridgeName
+    $bridgeToDirectory=Join-Path $bridgeToRoot $bridgeName
+    foreach($bridgeCandidate in @($bridgeFromDirectory,$bridgeToDirectory)){
+      if(Test-Path -LiteralPath $bridgeCandidate){
+        $bridgeItem=Get-Item -LiteralPath $bridgeCandidate -Force
+        if(-not $bridgeItem.PSIsContainer -or ($bridgeItem.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'State migration requires ordinary data directories.'}
+      }
+    }
+    if((Test-Path -LiteralPath $bridgeToDirectory) -and @(Get-ChildItem -LiteralPath $bridgeToDirectory -Force).Count){throw 'Destination data directory is not empty. Refusing to merge uploads or backups.'}
+    if(Test-Path -LiteralPath $bridgeFromDirectory){
+      foreach($bridgeEntry in Get-ChildItem -LiteralPath $bridgeFromDirectory -Recurse -Force){
+        if($bridgeEntry.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'State migration cannot copy linked data entries.'}
+      }
+    }
+  }
+}
+# End state migration preflight helper.
+Assert-BridgeStateCopySafe (Join-Path $bridgeStateRoot 'runtime') $bridgeRuntime $bridgeDurableFiles $bridgeDurableDirectories
 function Copy-BridgeFolder([string]$From,[string]$To){
   New-Item -ItemType Directory -Path $To -Force|Out-Null
   $null=& robocopy.exe $From $To /E /COPY:DAT /DCOPY:DAT /R:2 /W:1 /NFL /NDL /NJH /NJS /NP /XJ
@@ -11,7 +59,6 @@ function Copy-BridgeFolder([string]$From,[string]$To){
 }
 function Write-BridgeJson([string]$File,$Value){[IO.File]::WriteAllText($File,($Value|ConvertTo-Json -Depth 20),(New-Object Text.UTF8Encoding($false)))}
 New-Item -ItemType Directory -Path (Join-Path $bridgeTarget 'runtime') -Force|Out-Null
-$bridgeRuntime=Join-Path $bridgeTarget 'runtime'
 $bridgeSid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 & icacls.exe $bridgeRuntime /inheritance:r /grant:r "*$($bridgeSid):(OI)(CI)F" '*S-1-5-18:(OI)(CI)F' | Out-Null
 if($LASTEXITCODE -ne 0){throw 'Could not protect the installation data.'}
@@ -48,7 +95,6 @@ if(-not (Test-Path -LiteralPath $bridgeAdapter)){
 }
 # Freeze only this app's web process before copying its durable state. The
 # detached Codex engine and every unrelated process keep running.
-$bridgeStateRoot=if(Test-Path -LiteralPath (Join-Path $bridgeRuntime 'bridge.json')){$bridgeTarget}else{$bridgeSource}
 $bridgeStateFile=Join-Path $bridgeStateRoot 'runtime\bridge.json'
 if(Test-Path -LiteralPath $bridgeStateFile){
   $bridgeState=Get-Content -LiteralPath $bridgeStateFile -Raw|ConvertFrom-Json
@@ -59,10 +105,18 @@ if(Test-Path -LiteralPath $bridgeStateFile){
     Wait-Process -Id $bridgeState.pid -Timeout 10 -ErrorAction SilentlyContinue
   }
 }
-foreach($bridgeFile in @('access-token','backend-token','backend.json','receipts.jsonl','schedules.json','storage-key.dpapi','storage-policy.json','schedule-signing-key.pem','schedules.json.unsigned-backup','restore-review.json','restored-manifest.json','phone-read-events.jsonl')){
+Assert-BridgeStateCopySafe (Join-Path $bridgeStateRoot 'runtime') $bridgeRuntime $bridgeDurableFiles $bridgeDurableDirectories
+foreach($bridgeFile in $bridgeDurableFiles){
   $bridgeFrom=Join-Path $bridgeStateRoot ('runtime\'+$bridgeFile)
   $bridgeTo=Join-Path $bridgeRuntime $bridgeFile
   if($bridgeFrom -ne $bridgeTo -and (Test-Path -LiteralPath $bridgeFrom)){Copy-Item -LiteralPath $bridgeFrom -Destination $bridgeTo -Force}
+}
+if(-not [string]::Equals([IO.Path]::GetFullPath($bridgeStateRoot),[IO.Path]::GetFullPath($bridgeTarget),[StringComparison]::OrdinalIgnoreCase)){
+  foreach($bridgeDirectory in $bridgeDurableDirectories){
+    $bridgeFrom=Join-Path $bridgeStateRoot ('runtime\'+$bridgeDirectory)
+    $bridgeTo=Join-Path $bridgeRuntime $bridgeDirectory
+    if(Test-Path -LiteralPath $bridgeFrom){Copy-BridgeFolder $bridgeFrom $bridgeTo}
+  }
 }
 $bridgeConfig.codexPath=$bridgePinnedEngine
 $bridgeConfig|Add-Member -NotePropertyName supervisorPort -NotePropertyValue 4864 -Force

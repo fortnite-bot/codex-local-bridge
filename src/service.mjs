@@ -7,7 +7,8 @@ import { QueueLifecycle } from './queue-lifecycle.mjs';
 import { RequestLifecycle } from './request-lifecycle.mjs';
 import { checkId, checkText } from './validation.mjs';
 export { checkId, checkText } from './validation.mjs';
-import { messageInput } from './uploads.mjs';
+import { messageInput, readUploadedImage } from './uploads.mjs';
+import { RUNTIME } from './config.mjs';
 import { ItemHistory } from './item-history.mjs';
 import { mergeHistory } from './merge-history.mjs';
 import { queueControls, inputRevision, editableQueueText } from './queue-controls.mjs';
@@ -487,6 +488,22 @@ export class BridgeService extends EventEmitter {
     const imagePath = item?.type === 'imageView' ? item.path : imageContent?.path;
     if (!imagePath) throw new HttpError(404, 'Image unavailable.');
     const fs = await import('node:fs/promises');
+    const actualPath = await fs.realpath(imagePath);
+    let uploadRoot;
+    try {
+      uploadRoot = await fs.realpath(path.join(RUNTIME, 'uploads'));
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    const normalize = (value) => (process.platform === 'win32' ? value.toLowerCase() : value);
+    // Historical native items can retain a Bridge upload's original localImage
+    // path. Only that canonical UUID namespace may use server-side decryption.
+    if (
+      uploadRoot &&
+      normalize(path.dirname(actualPath)) === normalize(uploadRoot) &&
+      /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(path.basename(actualPath))
+    )
+      return readUploadedImage(path.basename(actualPath));
     const bytes = await fs.readFile(imagePath);
     if (bytes.length > 32 * 1024 * 1024)
       throw new HttpError(413, 'This image is too large to display.');
