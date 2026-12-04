@@ -147,6 +147,26 @@ export async function supervisorMain(args = process.argv.slice(2)) {
           if (frame.id === 2 && frame.result) team(frame.result);
           if (frame.id === 3 && frame.result) attention(frame.result);
           if (e?.method === 'bridge/attention') attention(e.params);
+          if (
+            e?.params?.threadId === parent &&
+            [
+              'bridge/supervisorActivity',
+              'bridge/childTranscript',
+              'bridge/childStreamLimit'
+            ].includes(e.method)
+          )
+            console.log(
+              JSON.stringify({
+                method: e.method,
+                params: {
+                  threadId: parent,
+                  childThreadId: e.params.childThreadId,
+                  state: e.params.state,
+                  records: Array.isArray(e.params.items) ? e.params.items.length : undefined,
+                  activity: e.params.output?.method
+                }
+              })
+            );
           if (['bridge/supervisorChanged', 'bridge/supervisorFault'].includes(e?.method)) {
             const value = structuredClone(e);
             if (value.params.group) team(value.params.group);

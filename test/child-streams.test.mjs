@@ -376,6 +376,9 @@ test('a reconnecting viewer receives the latest public head after a flush larger
       frame.params.items.some((row) => row.item.text === 'Synthetic flush 79')
     )
   );
+  const page = await f.service.transcript('native_child');
+  assert.ok(page.nextCursor?.startsWith('saved:'));
+  assert.equal(page.items[0].item.text, 'Synthetic flush 79');
   const count = frames(first).length,
     second = [],
     offB = f.streams.subscribe('parent', (event) => second.push(event));

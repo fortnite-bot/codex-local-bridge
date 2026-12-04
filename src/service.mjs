@@ -549,6 +549,9 @@ export class BridgeService extends EventEmitter {
       if (!timeline || (cursor && !cursor.startsWith('saved:'))) throw error;
       history = timeline.page(cursor);
     }
+    const savedTimeline = this.savedQuestions.files?.get(id)?.timeline;
+    if (!cursor && !history.items.length && savedTimeline?.rows.length)
+      history = savedTimeline.page();
     const identify = (entry) =>
       entry.item
         ? { ...entry, item: this.identifyItem(id, entry.item, entry.turnId) }
