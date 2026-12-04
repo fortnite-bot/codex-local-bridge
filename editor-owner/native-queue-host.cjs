@@ -1,5 +1,6 @@
 const path=require('node:path'),crypto=require('node:crypto'),{Session}=require('node:inspector');
 const {applyQueueOperation,validateQueueRequest,queueEditingVersion}=require('./queue-operations.cjs');
+const {NativeServerQueue}=require('./native-server-queue.cjs');
 const error=(message,code='native_queue_unsupported',status=409)=>Object.assign(new Error(message),{code,status});
 const validId=value=>typeof value==='string'&&/^[a-zA-Z0-9_-]{1,120}$/.test(value)&&!['__proto__','constructor','prototype'].includes(value);
 const revision=json=>crypto.createHash('sha256').update(json).digest('hex');
@@ -13,7 +14,64 @@ class NativeQueueHost {
     if(typeof queuePath!=='string'||!path.isAbsolute(queuePath)||path.basename(queuePath)!=='queued-follow-ups.json')throw error('Invalid native queue profile.');
     this.queuePath=path.resolve(queuePath).replaceAll('\\','/').toLowerCase();this.SessionClass=SessionClass;this.timeoutMs=timeoutMs;
   }
-  close(){this.closed=true;this.nativePromise=null;this.native=null;this.cancelDiscovery?.();}
+  close(){this.detachServerQueue();this.closed=true;this.nativePromise=null;this.native=null;this.cancelDiscovery?.();}
+  serverInterface(native){
+    this.validate(native);const {manager,coordinator}=native;
+    const names=['hasLocalHistorySubscription','getConversation','getConversationCwd','isConversationStreaming','sendRequest','addNotificationCallback','assertHistoryAttached'];
+    if(!names.every(name=>typeof manager[name]==='function')||typeof coordinator.setServerQueue!=='function'||typeof coordinator.options?.onQueueChanged!=='function'||typeof coordinator.loadMessages!=='function'||!['serverQueue','stopServerQueue'].every(name=>Object.getOwnPropertyDescriptor(coordinator,name)?.writable===true))return null;
+    const current={...Object.fromEntries(names.map(name=>[name,manager[name]])),set:coordinator.setServerQueue,load:coordinator.loadMessages,changed:coordinator.options.onQueueChanged};
+    if(native.serverMethods&&Object.keys(current).some(name=>current[name]!==native.serverMethods[name]))throw error('The native server queue interface changed.');
+    native.serverMethods??=current;return current;
+  }
+  ownsThread(native,id){
+    const methods=this.serverInterface(native);if(!methods)return false;
+    const {manager}=native;
+    if(!methods.hasLocalHistorySubscription.call(manager,id)||!methods.getConversation.call(manager,id))return false;
+    try{methods.assertHistoryAttached.call(manager,id);return true;}catch{return false;}
+  }
+  async serverQueueInfo(threadId){
+    if(!validId(threadId))throw error('Invalid chat ID.','invalid_native_queue_operation',400);
+    return this.withNative(async native=>({serverQueueVersion:this.serverInterface(native)?1:0,ownsThread:this.ownsThread(native,threadId),observed:!!this.serverAttachment?.adapter.isEnabled(threadId)}));
+  }
+  detachServerQueue(){
+    const attachment=this.serverAttachment;if(!attachment)return;this.serverAttachment=null;
+    const {native,adapter,stop,methods}=attachment,{coordinator}=native,threads=[...adapter.threads];
+    // Only undo the exact connection we installed. An upstream replacement
+    // owns its own lifetime and must survive our helper/socket disposal.
+    const ours=coordinator.serverQueue===adapter&&coordinator.stopServerQueue===stop&&['serverQueue','stopServerQueue'].every(name=>Object.getOwnPropertyDescriptor(coordinator,name)?.writable===true);
+    if(ours){try{if(typeof stop==='function')stop();}catch{}coordinator.serverQueue=undefined;coordinator.stopServerQueue=undefined;}
+    adapter.dispose();
+    if(ours&&native.manager.disposed===false&&coordinator.options?.onQueueChanged===methods.changed)for(const id of threads)try{methods.changed.call(coordinator.options,id);}catch{}
+  }
+  async observeServerQueue(threadId){
+    if(!validId(threadId))throw error('Invalid chat ID.','invalid_native_queue_operation',400);
+    return this.withNative(async native=>{
+      const methods=this.serverInterface(native),info={serverQueueVersion:methods?1:0,ownsThread:this.ownsThread(native,threadId),observed:false};
+      if(!methods||!info.ownsThread)return info;
+      const {manager,coordinator}=native,existing=coordinator.serverQueue;
+      if(existing&&existing!==this.serverAttachment?.adapter){
+        // A future official adapter takes precedence; ask its native loader
+        // to refresh instead of replacing it or copying its submissions.
+        if(typeof existing.isEnabled!=='function'||typeof existing.read!=='function'||!existing.isEnabled(threadId))return info;
+        await methods.load.call(coordinator,threadId,true);this.serverInterface(native);
+        return {...info,observed:coordinator.serverQueue===existing&&Array.isArray(existing.read(threadId))};
+      }
+      if(!this.serverAttachment){
+        let adapter;
+        const admission=id=>{this.serverInterface(native);if(coordinator.serverQueue!==adapter||!this.ownsThread(native,id))throw error('The original native queue owner changed.','native_queue_unavailable',503);};
+        // setServerQueue subscribes the native coordinator to this adapter.
+        // Its callback already publishes the native view update exactly once.
+        adapter=new NativeServerQueue({manager,assertAdmission:admission});
+        const attachment=this.serverAttachment={native,adapter,methods,stop:null};
+        try{methods.set.call(coordinator,adapter);attachment.stop=coordinator.stopServerQueue;if(typeof attachment.stop!=='function')throw error('Native queue notification disposal is unavailable.');}
+        catch(failure){attachment.stop=coordinator.stopServerQueue;this.detachServerQueue();throw failure;}
+      }
+      const attachment=this.serverAttachment;
+      const observed=await attachment.adapter.observe(threadId);this.serverInterface(native);
+      if(this.serverAttachment!==attachment||coordinator.serverQueue!==attachment.adapter)throw error('The native server queue connection changed.','native_queue_unavailable',503);
+      return {...info,observed};
+    });
+  }
   validate(native){
     const {storage,provider,manager,view,queueStore,coordinator,locks,methods}=native;
     if(queueEditingVersion!==2||this.closed||!view||manager.disposed!==false||manager.hostId!=='local'||provider.globalState!==storage||manager.storage!==queueStore||manager.turnCoordinator!==coordinator||provider.queuedSendLocksService!==locks||typeof storage.queuedFollowUpsPath!=='string'||path.resolve(storage.queuedFollowUpsPath).replaceAll('\\','/').toLowerCase()!==this.queuePath||storage.getStored!==methods.getStored||queueStore.updateQueuedFollowUps!==methods.update||queueStore.loadQueuedFollowUps!==methods.load||coordinator.deferAutomaticTurns!==methods.defer||locks.acquire!==methods.acquire||locks.release!==methods.release||view.globalState!==storage||view.queuedSendLocks!==locks||view.codexMcpConnection!==provider.codexMcpConnection||view.broadcastToAllViews!==methods.refresh||typeof methods.refresh!=='function')throw error('The native queue interface changed. Reconnect before editing.');
@@ -98,7 +156,7 @@ class NativeQueueHost {
   }
   async snapshot(threadId){
     if(!validId(threadId))throw error('Invalid chat ID.','invalid_native_queue_operation',400);
-    return this.withNative(async native=>{const json=await this.readRows(native,threadId),rows=JSON.parse(json);if(rows.some(row=>!row||!validId(row.id)||typeof row.text!=='string')||new Set(rows.map(row=>row.id)).size!==rows.length)throw error('The native queue format changed.');return {queueEditingVersion,revision:revision(json),ids:rows.map(row=>row.id),count:rows.length};});
+    return this.withNative(async native=>{const json=await this.readRows(native,threadId),rows=JSON.parse(json);if(rows.some(row=>!row||!validId(row.id)||typeof row.text!=='string')||new Set(rows.map(row=>row.id)).size!==rows.length)throw error('The native queue format changed.');return {queueEditingVersion,...(this.serverInterface(native)?{serverQueueVersion:1}:{}),revision:revision(json),ids:rows.map(row=>row.id),count:rows.length};});
   }
   async mutate(request){
     validateQueueRequest(request);

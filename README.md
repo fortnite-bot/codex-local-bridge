@@ -61,13 +61,17 @@ Keep VS Code as your main workspace. With the PC powered on, the Bridge running,
 
 ### Queue synchronization and fallback
 
-The app-server sending queue is shared with Codex. Its controls, including priority changes, update the actual native queue and push the resulting order to connected browser views. Message IDs and payloads are preserved when reordering.
+The app-server queue belongs to the running Codex backend. Its controls, including priority changes, update that queue and push the resulting order to connected browser views. Message IDs and payloads are preserved when reordering. VS Code's separate composer queue does not automatically display these server entries.
 
 Approval cards show the command, reason, working directory, and requested access. Command choices follow the native request, including a session choice when Codex offers it. Additional permission requests can grant exactly the displayed access for the current turn or decline it. An unknown permission format can be declined here and reviewed in Codex; the browser cannot submit a broader custom grant.
 
 Updated native relays keep a bounded in-memory snapshot of unanswered requests and send it when reconnecting. The web service also restores callbacks if a relay connects before backend startup finishes. The phone keeps a typed answer in its card while the owner is offline, disables sending, and re-enables it after recovery. Requests answered in VS Code while disconnected are removed when the complete snapshot arrives. This recovers pending questions; it never repeats an action or an uncertain response.
 
 VS Code also has a separate composer queue. Its pending text and photos appear in the Bridge. With the corrected queue-control companion, supported caption edits, removal and within-source priority update the actual native queue and its input, preserving photos and metadata. Controls become available automatically after the matching helper connects; legacy or unsupported helpers remain read-only. Set `nativeQueueControls` to `false` in the private runtime configuration to disable these mutations. Native-only Send now/Steer and moving between the two queues are not yet supported.
+
+A native server-queue adapter is under verification and disabled by default. It connects the existing coordinator to original server submissions instead of copying them into composer storage. A private read-only experiment showed the original website entry and its live edits in VS Code. Source contracts also pass against the installed coordinator with fixture backend replies. Actual native card actions and delivery still need verification before this adapter is enabled; existing phone controls do not require it.
+
+Transport reconnects retain and revalidate the existing native binding instead of repeating discovery. Explicit reconnect commands and official extension changes still retire it. Pending sends are not replayed when a connection returns.
 
 Normally VS Code consumes those records. When a recorded native send failure appears, the Bridge can hand a supported text/photo message to the app-server queue using the same client message ID. It checks existing queued and delivered identities before adding it. A known native failure bypasses the normal idle grace period while preserving FIFO, including messages already ahead of it. Failed messages cannot be edited while fallback is being reconciled, and fallback shares the per-chat queue operation lock. An active response is not interrupted to make room.
 

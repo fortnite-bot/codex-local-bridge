@@ -13,9 +13,9 @@ const unavailable=mutating=>new HttpError(mutating?502:503,mutating?'Queue chang
 // Dedicated authenticated loopback channel. It carries named queue operations,
 // never arbitrary native methods or source code. The phone keeps its own WSS.
 export class EditorHostHub extends EventEmitter {
-  constructor(server,token,{allowedQueueFiles,requestTimeout=30000}={}){
+  constructor(server,token,{allowedQueueFiles,requestTimeout=30000,serverQueues=false}={}){
     if(typeof token!=='string'||!token)throw Error('An editor channel authentication key is required.');
-    super();this.token=token;this.allowedQueueFiles=allowedQueueFiles;this.requestTimeout=requestTimeout;this.hosts=new Map();this.nonces=new Map();this.sequence=0;
+    super();this.token=token;this.allowedQueueFiles=allowedQueueFiles;this.requestTimeout=requestTimeout;this.serverQueues=serverQueues;this.hosts=new Map();this.nonces=new Map();this.sequence=0;this.requestedServerQueues=new Set();this.serverObservers=new Map();this.serverDirty=new Set();this.closed=false;
     this.wss=new WebSocketServer({noServer:true,maxPayload:512*1024,perMessageDeflate:false,handleProtocols:protocols=>protocols.has(encryptedProtocol)?encryptedProtocol:false});
     server.on('upgrade',(req,socket,head)=>{
       if(req.url!==auth.endpoint)return;
@@ -42,10 +42,10 @@ export class EditorHostHub extends EventEmitter {
           if(frame.type!=='hello'||typeof frame.hostId!=='string'||!/^[a-f0-9-]{36}$/.test(frame.hostId)||!Number.isSafeInteger(frame.pid)||frame.pid<1||typeof frame.queuePath!=='string'||!path.isAbsolute(frame.queuePath)||typeof frame.writable!=='boolean'||typeof frame.version!=='string'||frame.version.length>100)throw Error('Invalid editor hello');
           const file=normalize(frame.queuePath),allowed=new Set((this.allowedQueueFiles?.()||[]).map(normalize));if(!allowed.has(file))throw Error('Wrong native queue profile');
           this.hosts.get(frame.hostId)?.ws.terminate();
-          host={id:frame.hostId,pid:frame.pid,file,writable:frame.writable&&frame.queueEditingVersion===2,queueEditingVersion:frame.queueEditingVersion===2?2:0,version:frame.version,ws,send,pending:new Map()};this.hosts.set(host.id,host);clearTimeout(ready);
-          await send({type:'helloAck'});this.emit('changed',file);return;
+          host={id:frame.hostId,pid:frame.pid,file,writable:frame.writable&&frame.queueEditingVersion===2,queueEditingVersion:frame.queueEditingVersion===2?2:0,serverQueueVersion:frame.serverQueueVersion===1&&frame.queueEditingVersion===2?1:0,version:frame.version,ws,send,pending:new Map()};this.hosts.set(host.id,host);clearTimeout(ready);
+          await send({type:'helloAck',serverQueueEnabled:this.serverQueues===true});this.emit('changed',file);return;
         }
-        if(frame.type==='capabilities'){if(typeof frame.writable!=='boolean')throw Error('Invalid editor capabilities');host.writable=frame.writable&&host.queueEditingVersion===2;this.emit('changed',host.file);return;}
+        if(frame.type==='capabilities'){if(typeof frame.writable!=='boolean')throw Error('Invalid editor capabilities');host.writable=frame.writable&&host.queueEditingVersion===2;if(!host.writable)host.serverQueueVersion=0;this.emit('changed',host.file);return;}
         if(frame.type!=='reply'||!Number.isSafeInteger(frame.id))throw Error('Invalid editor reply');
         const pending=host.pending.get(frame.id);if(!pending)return;
         host.pending.delete(frame.id);clearTimeout(pending.timer);
@@ -55,7 +55,7 @@ export class EditorHostHub extends EventEmitter {
         }
         const result=frame.result;
         const validRevision=typeof result?.revision==='string'&&/^[a-f0-9]{64}$/.test(result.revision);
-        const valid=pending.mutating?result?.status==='updated'&&validRevision:validRevision&&Array.isArray(result.ids)&&result.ids.length<=1000&&result.ids.every(validId)&&new Set(result.ids).size===result.ids.length&&result.count===result.ids.length;
+        const valid=pending.serverMethod?[0,1].includes(result?.serverQueueVersion)&&typeof result.ownsThread==='boolean'&&typeof result.observed==='boolean'&&(!result.observed||result.ownsThread&&result.serverQueueVersion===1):pending.mutating?result?.status==='updated'&&validRevision:validRevision&&Array.isArray(result.ids)&&result.ids.length<=1000&&result.ids.every(validId)&&new Set(result.ids).size===result.ids.length&&result.count===result.ids.length;
         valid?pending.resolve(result):pending.reject(unavailable(pending.mutating));
       }).catch(()=>ws.close(1008)).finally(()=>{decoding--;});
     });
@@ -67,17 +67,57 @@ export class EditorHostHub extends EventEmitter {
   }
   status(file){const hosts=[...this.hosts.values()].filter(host=>host.file===normalize(file)&&host.ws.readyState===WebSocket.OPEN);return {writable:hosts.length===1&&hosts[0].writable,reason:hosts.length>1?'native_queue_ambiguous':hosts.length===1&&!hosts[0].writable?'native_queue_unsupported':hosts.length===0?'native_queue_unavailable':null};}
   request(file,method,params){
-    if(!['snapshot','mutate'].includes(method))return Promise.reject(new HttpError(400,'Unknown native queue operation.'));
+    if(!['snapshot','mutate','serverQueueInfo','observeServerQueue'].includes(method))return Promise.reject(new HttpError(400,'Unknown native queue operation.'));
     try{validateInput(params);if(!validId(params.threadId))throw new HttpError(400,'Invalid chat ID.');if(method==='mutate')operations.validateQueueRequest(params);else if(Object.keys(params).length!==1)throw new HttpError(400,'Invalid native queue snapshot.');}catch(error){return Promise.reject(error);}
     const status=this.status(file);if(!status.writable)return Promise.reject(new HttpError(status.reason==='native_queue_unavailable'?503:409,status.reason==='native_queue_ambiguous'?'More than one editor host uses this native queue profile.':'Native queue controls are unavailable.',status.reason));
     const host=[...this.hosts.values()].find(host=>host.file===normalize(file)&&host.ws.readyState===WebSocket.OPEN),mutating=method==='mutate';
+    const serverMethod=['serverQueueInfo','observeServerQueue'].includes(method);
+    if(serverMethod&&host.serverQueueVersion!==1)return Promise.reject(new HttpError(409,'This companion cannot observe the server queue.','native_queue_unsupported'));
     if(host.pending.size>=16)return Promise.reject(new HttpError(429,'Too many native queue requests.'));
     const id=++this.sequence;
     return new Promise((resolve,reject)=>{
       const timer=setTimeout(()=>{host.pending.delete(id);reject(unavailable(mutating));},this.requestTimeout);timer.unref();
-      host.pending.set(id,{resolve,reject,timer,mutating});
+      host.pending.set(id,{resolve,reject,timer,mutating,serverMethod});
       host.send({type:'request',id,method,params}).catch(()=>{if(!host.pending.delete(id))return;clearTimeout(timer);reject(unavailable(mutating));});
     });
   }
-  close(){for(const host of this.hosts.values())host.ws.terminate();for(const ws of this.wss.clients)ws.terminate();this.wss.close();}
+  restoreServerQueues(entries){
+    for(const entry of entries)if(entry.state==='complete'&&/^send:[a-zA-Z0-9_-]{1,120}$/.test(entry.operation||'')&&entry.result?.status==='queued'&&validId(entry.result.threadId))this.rememberServerQueue(entry.result.threadId);
+  }
+  rememberServerQueue(id){
+    this.requestedServerQueues.delete(id);this.requestedServerQueues.add(id);
+    while(this.requestedServerQueues.size>1000)this.requestedServerQueues.delete(this.requestedServerQueues.values().next().value);
+  }
+  observeServerQueue(threadId){
+    if(!validId(threadId))return Promise.reject(new HttpError(400,'Invalid chat ID.'));
+    if(this.closed)return Promise.resolve({observed:false});
+    this.rememberServerQueue(threadId);
+    this.serverDirty.add(threadId);
+    if(this.serverObservers.has(threadId))return this.serverObservers.get(threadId);
+    const operation=Promise.resolve().then(async()=>{
+      let result={observed:false};
+      while(this.serverDirty.delete(threadId)&&!this.closed){
+        const files=[...new Set([...this.hosts.values()].filter(host=>host.serverQueueVersion===1&&this.status(host.file).writable).map(host=>host.file))];
+        const replies=await Promise.allSettled(files.map(async file=>({file,result:await this.request(file,'serverQueueInfo',{threadId})})));
+        const owners=replies.filter(reply=>reply.status==='fulfilled'&&reply.value.result.serverQueueVersion===1&&reply.value.result.ownsThread).map(reply=>reply.value);
+        result={observed:false};
+        if(!this.closed&&owners.length===1)try{result=await this.request(owners[0].file,'observeServerQueue',{threadId});}catch{}
+      }
+      return result;
+    }).finally(()=>{if(this.serverObservers.get(threadId)===operation)this.serverObservers.delete(threadId);});
+    this.serverObservers.set(threadId,operation);return operation;
+  }
+  replayServerQueues(){
+    if(this.closed)return Promise.resolve();this.serverReplayRequested=true;if(this.serverReplay)return this.serverReplay;
+    const operation=Promise.resolve().then(async()=>{
+      while(this.serverReplayRequested&&!this.closed){
+        this.serverReplayRequested=false;
+        // Historical receipts must not flood the native channel's bounded
+        // request window. Reconnects coalesce into this one serial drain.
+        for(const id of [...this.requestedServerQueues]){if(this.closed)break;await this.observeServerQueue(id).catch(()=>{});}
+      }
+    }).finally(()=>{if(this.serverReplay===operation)this.serverReplay=null;});
+    this.serverReplay=operation;return operation;
+  }
+  close(){this.closed=true;this.serverDirty.clear();for(const host of this.hosts.values())host.ws.terminate();for(const ws of this.wss.clients)ws.terminate();this.wss.close();}
 }

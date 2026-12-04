@@ -351,8 +351,11 @@ export const server = http.createServer(async (req, res) => {
 });
 
 const ownerHub=new OwnerHub(server,backendToken,{statusFile:path.join(RUNTIME,'native-owners.json')});
-const editorHosts=new EditorHostHub(server,backendToken,{allowedQueueFiles:editorQueueFiles});
+const editorHosts=new EditorHostHub(server,backendToken,{allowedQueueFiles:editorQueueFiles,serverQueues:config.nativeServerQueue===true});
+if(config.nativeServerQueue===true)editorHosts.restoreServerQueues(journal.entries.values());
+ownerHub.on('routeChanged',id=>{if(config.nativeServerQueue===true&&editorHosts.requestedServerQueues.has(id))editorHosts.observeServerQueue(id).catch(()=>{});});
 editorHosts.on('changed',file=>{
+  if(config.nativeServerQueue===true)editorHosts.replayServerQueues();
   const known=[...editorQueue.files.keys(),...editorQueue.watchers.keys()].find(value=>process.platform==='win32'?value.toLowerCase()===file.toLowerCase():value===file)||file;
   editorQueue.add(known).then(()=>{
     for(const id of editorQueue.files.get(known)?.keys()||[])threadStreams.queueChanged(id);

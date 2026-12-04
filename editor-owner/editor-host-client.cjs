@@ -7,7 +7,7 @@ class EditorHostClient extends EventEmitter {
     super();Object.assign(this,{getConnection,getNativeHost,loadChannel,WebSocketClass,retryMs});this.hostId=crypto.randomUUID();this.started=false;this.attempt=0;this.generation=0;
   }
   start(){if(this.started)return;this.started=true;this.connect().catch(()=>this.schedule());}
-  releaseHost(host){if(arguments.length===0)host=this.nativeHost;if(this.nativeHost===host)this.nativeHost=null;try{host?.close?.();}catch{}}
+  releaseHost(host){if(arguments.length===0)host=this.nativeHost;if(this.nativeHost===host){this.nativeHost=null;this.nativeKey=null;}try{host?.close?.();}catch{}}
   schedule(){
     if(!this.started||this.retry||this.socket)return;
     this.retry=setTimeout(()=>{this.retry=null;if(this.started)this.connect().catch(()=>this.schedule());},Math.min(30000,this.retryMs*2**Math.min(this.attempt++,5)));this.retry.unref();
@@ -16,13 +16,18 @@ class EditorHostClient extends EventEmitter {
     const generation=++this.generation;
     const config=await this.getConnection(),url=new URL(config.url);
     if(url.protocol!=='ws:'||!['127.0.0.1','[::1]','localhost'].includes(url.hostname)||url.pathname!==auth.endpoint||url.search||url.hash||url.username||url.password||typeof config.token!=='string'||!config.token)throw Error('Invalid local editor channel configuration');
-    const {SecureChannel,encryptedProtocol}=await this.loadChannel();let nativeHost,writable=false,queueEditingVersion=0;
+    const {SecureChannel,encryptedProtocol}=await this.loadChannel();let nativeHost,writable=false,queueEditingVersion=0,serverQueueVersion=0;
+    const nativeKey=JSON.stringify([config.queuePath,String(config.version||'')]);
     try{
       if(!this.started||generation!==this.generation)return;
-      nativeHost=await this.getNativeHost();
+      // Transport recovery does not retire the running editor or its native
+      // binding. A capability snapshot revalidates it before the new handshake.
+      if(this.nativeHost&&this.nativeKey!==nativeKey)this.releaseHost();
+      nativeHost=this.nativeHost||await this.getNativeHost();
       if(!this.started||generation!==this.generation){this.releaseHost(nativeHost);return;}
-      this.nativeHost=nativeHost;const capabilities=await nativeHost.snapshot('bridge_queue_capabilities');
+      this.nativeHost=nativeHost;this.nativeKey=nativeKey;const capabilities=await nativeHost.snapshot('bridge_queue_capabilities');
       queueEditingVersion=capabilities.queueEditingVersion===2?2:0;writable=queueEditingVersion===2;
+      serverQueueVersion=writable&&capabilities.serverQueueVersion===1&&typeof nativeHost.serverQueueInfo==='function'&&typeof nativeHost.observeServerQueue==='function'?1:0;
     }catch{this.releaseHost(nativeHost);}
     if(!this.started||generation!==this.generation){this.releaseHost(nativeHost);return;}
     const channel=new SecureChannel('client'),offer=Buffer.from(await channel.offer()),headers=auth.upgradeHeaders(config.token),nonce=headers['x-bridge-editor-nonce'];
@@ -32,16 +37,18 @@ class EditorHostClient extends EventEmitter {
     const deadline=setTimeout(()=>{if(!online)ws.terminate();},10000);deadline.unref();
     const send=async frame=>{if(ws.readyState!==1||ws.bufferedAmount>1024*1024)throw Error('Editor channel closed');const bytes=await channel.seal(frame);if(ws.readyState!==1)throw Error('Editor channel closed');ws.send(bytes);};
     ws.on('open',()=>ws.send(offer));ws.on('error',()=>ws.terminate());
-    ws.on('close',()=>{clearTimeout(deadline);if(this.socket!==ws)return;this.socket=null;this.releaseHost(nativeHost);this.emit('offline');this.schedule();});
+    ws.on('close',()=>{clearTimeout(deadline);if(this.socket!==ws)return;this.socket=null;this.emit('offline');this.schedule();});
     const handleRequest=async frame=>{
       try{
         if(!writable)throw Object.assign(Error('Native queue controls are unavailable.'),{code:'native_queue_unsupported',status:409});
-        const result=frame.method==='snapshot'?await nativeHost.snapshot(frame.params.threadId):await nativeHost.mutate(frame.params);
+        const serverMethod=['serverQueueInfo','observeServerQueue'].includes(frame.method);
+        if(serverMethod&&serverQueueVersion!==1)throw Object.assign(Error('Native server queue observation is unavailable.'),{code:'native_queue_unavailable'});
+        const result=frame.method==='snapshot'?await nativeHost.snapshot(frame.params.threadId):frame.method==='mutate'?await nativeHost.mutate(frame.params):await nativeHost[frame.method](frame.params.threadId);
         await send({type:'reply',id:frame.id,result});
       }catch(failure){
         const code=known.has(failure.code)?failure.code:frame.method==='mutate'?'delivery_unknown':'native_queue_unavailable';
         await send({type:'reply',id:frame.id,error:{code,message:known.has(failure.code)?String(failure.message).slice(0,300):'Native queue operation could not be confirmed.'}}).catch(()=>{});
-        if(code==='native_queue_unsupported'&&writable){writable=false;this.releaseHost(nativeHost);await send({type:'capabilities',writable:false}).catch(()=>{});}
+        if(code==='native_queue_unsupported'&&writable){writable=false;serverQueueVersion=0;this.releaseHost(nativeHost);await send({type:'capabilities',writable:false}).catch(()=>{});}
       }finally{pending--;}
     };
     ws.on('message',(raw,binary)=>{
@@ -53,12 +60,12 @@ class EditorHostClient extends EventEmitter {
           if(frame.type!=='serverProof'||!auth.equal(frame.proof,auth.channelProof(config.token,'server',nonce,offer,reply)))throw Error('Invalid editor server proof');
           authenticated=true;
           await send({type:'clientProof',proof:auth.channelProof(config.token,'client',nonce,offer,reply)});
-          await send({type:'hello',hostId:this.hostId,pid:process.pid,queuePath:config.queuePath,writable,queueEditingVersion,version:String(config.version||'')});reply=null;return;
+          await send({type:'hello',hostId:this.hostId,pid:process.pid,queuePath:config.queuePath,writable,queueEditingVersion,serverQueueVersion,version:String(config.version||'')});reply=null;return;
         }
-        if(!online){if(frame.type!=='helloAck')throw Error('Editor hello was not accepted');online=true;this.attempt=0;clearTimeout(deadline);this.emit('online',{writable});return;}
-        if(frame.type!=='request'||!Number.isSafeInteger(frame.id)||frame.id<1||!['snapshot','mutate'].includes(frame.method)||!frame.params||typeof frame.params!=='object'||Array.isArray(frame.params)||pending>=16)throw Error('Invalid native queue request');
+        if(!online){if(frame.type!=='helloAck')throw Error('Editor hello was not accepted');if(frame.serverQueueEnabled!==true)nativeHost?.detachServerQueue?.();online=true;this.attempt=0;clearTimeout(deadline);this.emit('online',{writable});return;}
+        if(frame.type!=='request'||!Number.isSafeInteger(frame.id)||frame.id<1||!['snapshot','mutate','serverQueueInfo','observeServerQueue'].includes(frame.method)||!frame.params||typeof frame.params!=='object'||Array.isArray(frame.params)||pending>=16)throw Error('Invalid native queue request');
         if(!this.started||this.socket!==ws)return;
-        if(frame.method==='snapshot'&&(Object.keys(frame.params).length!==1||typeof frame.params.threadId!=='string'))throw Error('Invalid queue snapshot request');
+        if(frame.method!=='mutate'&&(Object.keys(frame.params).length!==1||typeof frame.params.threadId!=='string'))throw Error('Invalid queue snapshot request');
         pending++;handleRequest(frame).catch(()=>ws.close(1008));
       }).catch(()=>ws.close(1008)).finally(()=>{decoding--;});
     });
