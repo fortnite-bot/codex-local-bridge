@@ -42,6 +42,10 @@ The register distinguishes baseline results from verification of the proposed ch
 | Earlier branch configuration observation | Initial Linux connector observation established only required non-admin checks. The Windows REST follow-up below supersedes this incomplete observation with exact settings and readback. |
 | Other remote observations | No releases and no open issues at baseline; About description is accurate, while homepage and topics were empty. Private-reporting availability and security-alert settings were not inferred from documentation. |
 
+## Reader-facing documentation follow-up
+
+The README now focuses on the phone workflow, one-time setup, everyday controls and essential privacy information. Prerequisites, commands and installation effects are in [Getting started](GETTING-STARTED.md). Architecture, native contracts and test evidence remain in the existing technical guides. This updates P01.01–P01.05, P01.09 and P09.01–P09.02 without claiming an easier installer than the project currently provides.
+
 ## Windows follow-up — 2026-12-04
 
 The continuation fetched the actual PR36 head `5d1e03c` rather than treating the earlier prose as executable evidence. A new public branch clone on Windows ran `npm ci` and `npm run check`: 242 discovered, 241 passed, one file-symlink privilege skip, zero failures. Isolated Windows setup then applied its ACL, generated private credentials/configuration, compiled the launcher, and retained byte-identical config/tokens on a second setup run. No backend, editor or managed-install startup task was started or changed by this drill. This does not close real-account phone pairing or whole-installation restoration.
