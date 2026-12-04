@@ -319,7 +319,7 @@ export class BridgeService extends EventEmitter {
     if(!cursor&&!result.data.length&&!result.nextCursor)this.nativeFallbackThreads.delete(id);
     const native=!cursor && this.editorQueue?await this.editorQueue.read(id):[];
     const scope=this.config.nativeQueueControls!==false&&native.length&&this.editorHosts?await this.editorQueue.scope(id):null;
-    const nativeControls=this.config.nativeQueueControls!==false&&!!scope&&this.editorHosts.status(scope.file).writable&&!(await this.editorQueue.failed(id)).length&&!this.nativeFallbackThreads.has(id);
+    const nativeControls=this.config.nativeQueueControls!==false&&!!scope&&this.editorHosts.status(scope.file).writable&&!(await this.editorQueue.failed(id)).length&&!scope.ids.some(value=>this.nativeFallbackIds.has(value));
     const nativeView=this.config.nativeServerQueue===true?this.editorHosts?.serverQueueStatus?.(id):null,local=native.filter(q=>!this.nativeFallbackIds.has(q.clientUserMessageId)),external=result.data||[];
     // The verified native coordinator displays server entries before its local
     // composer entries. Keep that same group order once attachment is observed.
@@ -557,7 +557,7 @@ export class BridgeService extends EventEmitter {
       const scope=await this.editorQueue?.scope(id);
       if(!scope||!this.editorHosts?.status(scope.file).writable)throw new HttpError(409,'Native queue controls are unavailable.','native_queue_unavailable');
       if(scope.revision!==body.nativeRevision||!scope.ids.includes(rawId))throw new HttpError(409,'The queue changed in VS Code. Refresh before editing.','native_queue_conflict');
-      if(this.nativeFallbackThreads.has(id)||scope.ids.some(value=>this.nativeFallbackIds.has(value))||(await this.editorQueue.failed(id)).length)throw new HttpError(409,'A native failure is being reconciled. Refresh before editing.','native_queue_busy');
+      if(scope.ids.some(value=>this.nativeFallbackIds.has(value))||(await this.editorQueue.failed(id)).length)throw new HttpError(409,'A native failure is being reconciled. Refresh before editing.','native_queue_busy');
       // Passive lookup verifies this local backend knows the thread. Never
       // resume it or request the primary editor's writer to change its queue.
       const {thread}=await this.rpc.request('thread/read',{threadId:id,includeTurns:false});

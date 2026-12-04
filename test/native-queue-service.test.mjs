@@ -90,3 +90,17 @@ test('a connected corrected native helper exposes controls without a separate op
  const f=await fixture(t);delete f.service.config.nativeQueueControls;const row=(await f.service.queue('thread')).data[0];assert.equal(row.nativeControls,true);
  await f.service.changeQueued('thread',{queuedId:row.id,action:'edit',text:'Default enabled caption',nativeRevision:row.nativeRevision});assert.equal(f.state().thread[0].text,'Default enabled caption');assert.equal(f.state().thread[0].context.prompt,'Default enabled caption');assert.equal(f.mutations.length,1);
 });
+
+
+test('a pending external fallback does not disable unrelated native messages after its failed copy retired',async t=>{
+  const f=await fixture(t);t.after(()=>f.service.dispose());
+  const original=f.service.rpc.request;
+  f.service.rpc.request=(method,params)=>method==='thread/queue/list'?Promise.resolve({data:[{id:'external_waiting',input:[{type:'text',text:'Pending fallback'}]}],nextCursor:null}):original(method,params);
+  f.service.nativeFallbackThreads.add('thread');f.service.nativeFallbackIds.add('retired_copy');
+  const row=(await f.service.queue('thread')).data.find(row=>row.id==='editor-one');
+  assert.equal(f.service.nativeFallbackThreads.has('thread'),true);
+  assert.equal(row.controls.edit,true);assert.equal(row.controls.delete,true);assert.equal(row.controls.reorder,true);
+  await f.service.changeQueued('thread',{queuedId:row.id,action:'edit',text:'Still controllable',queueRevision:row.controls.revision});
+  assert.equal(f.state().thread[0].context.prompt,'Still controllable');assert.equal(f.state().thread[0].context.imageAttachments[0].id,'photo');
+  assert.equal(f.calls.some(call=>/queue\/(add|start)$|turn\/steer/.test(call.method)),false);
+});
