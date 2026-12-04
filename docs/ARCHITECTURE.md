@@ -83,3 +83,5 @@ The development supervisor in `src/chat-supervisor.mjs` coordinates real app-ser
 - **Capability-based native integration:** upstream private interfaces can change; unsupported or ambiguous state disables affected controls.
 - **Explicit experimental paths:** server-queue display, queued dispatch, and new-input admission have independent opt-ins and capability checks.
 - **Versioned static assets:** content-derived build IDs keep a browser's assets consistent; chat/API responses remain uncached.
+
+The [versioned installation boundary](INSTALLATION-LIFECYCLE.md) stages exact manifest-verified payloads separately from persistent protected data. A dedicated authenticated guardian quiesces only its owned web role and preserves native sessions. Native WinForms setup and local settings/health use the same persistent data boundary. Release CI assembles an unsigned installer candidate; the legacy installer remains separate and public downloads remain source releases.

@@ -21,6 +21,17 @@ const operational = new Set([
   'installation.json',
   'installed-location.json',
   'maintenance.json',
+  // Installer/guardian metadata has no prompt content and is read before a
+  // storage cipher exists. It must remain available to owned lifecycle tools.
+  'lifecycle.json',
+  'guardian-owner.json',
+  'web-owner.json',
+  'owned-resources.json',
+  'owned-route.json',
+  'pending-update.json',
+  'removal-plan.json',
+  'uninstalled.json',
+  'editor-override.json',
   'backend.log',
   'supervisor.log',
   'guardian.log',

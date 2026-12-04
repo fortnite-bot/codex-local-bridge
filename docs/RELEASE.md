@@ -28,3 +28,9 @@ An upstream protocol report is not certification of native inspector compatibili
 7. Verify published assets against the manifest and checksums, the tag's source commit and workflow result. Where GitHub immutable releases are enabled, check the release's Immutable indicator and use `gh release verify <tag>` / `gh release verify-asset <tag> <file>` as supported by your GitHub CLI. See [GitHub's integrity guidance](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases).
 
 Do not republish a version with different contents. A correction gets a new identifier. Keep private test logs, pairing links, device/workspace names and operational backups out of notes and artifacts. Preserve native ownership, permissions, uncertain deliveries and Stop intent during any local upgrade; see [Operations](OPERATIONS.md#upgrading-an-installation).
+
+## Windows installer candidate
+
+Release CI builds an unsigned Windows x64 self-extracting GUI candidate with bundled Node, locked production dependencies, compiled lifecycle tools, license notices and path-free companions. The official Node license must accompany the selected release runtime. Target users need no developer tools; .NET Framework 4.8, Microsoft VS Code with official Codex, and Tailscale are separately required. Generic companion templates must not be installed directly.
+
+The job runs tool-free import/integrity checks, isolated synthetic lifecycle checks and in-process BRIDGE_TEST-only WinForms rendering. It retains the candidate executable, checksums/descriptor, payload and synthetic render evidence as a CI artifact. Published release assets remain source-only until the main integration and separate Windows/human/phone acceptance are complete. No signing certificate is available; checksums are not signatures. See [installation lifecycle](INSTALLATION-LIFECYCLE.md) for ownership, staging, rollback, settings and explicit limits.

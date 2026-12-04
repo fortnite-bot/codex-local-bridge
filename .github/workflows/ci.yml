@@ -11,6 +11,8 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  application:
+    uses: ./.github/workflows/windows-application.yml
   test:
     timeout-minutes: 15
     strategy:

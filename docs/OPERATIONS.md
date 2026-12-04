@@ -33,7 +33,7 @@ The background supervisor maintains a local health stream, attempts web recovery
 | Symptom | Inspect and next step |
 | --- | --- |
 | Controls say to pair or approve this browser | Refresh to the current app, open Pair browser and approve its key from an approved browser or the local operator. Shared-account reading still works. See [Browser attribution](DEVICE-ATTRIBUTION.md). Do not use a fingerprint match to bypass pairing. |
-| Setup reports an invalid or missing executable | Check the absolute `--codex` path and architecture against the installed official extension. An upstream update may move it. Setup does not replace an existing config file. |
+| Setup reports an invalid or missing executable | Use [executable repair](#executable-repair) after checking the matching installed official extension. An upstream update may move its CLI. Initial setup preserves existing configuration. |
 | Configuration cannot be read or parsed | Inspect the active `runtime/config.json` locally, check valid JSON and the [configuration reference](CONFIGURATION.md), and restore the intended fields without publishing the file. |
 | Receipt storage is damaged or has an invalid record | Delivery is intentionally blocked rather than treating missing identities as unsent work. Preserve the file, reconcile pending actions against native history, and restore a consistent receipt/schedule snapshot. Do not remove the offending line or delete the journal just to retry. |
 | Web service does not start | Inspect `runtime/bridge.err.log` for a source launch, or `runtime/web.log` and `runtime/supervisor.log` for a managed launch. Check the configured port before starting another instance. |
@@ -77,7 +77,7 @@ Startup validates both credentials before storage mutation, listening or backend
 
 ## Upgrading an installation
 
-Managed upgrade reads configuration and isolated-editor settings from the active target, even when the new checkout has different defaults. Migration to `configVersion: 1` preserves unknown settings and custom ports. Missing or damaged active settings are never replaced with source defaults.
+Managed upgrade reads configuration and isolated-editor settings from the active managed target, even when the new source checkout has different defaults. Migration from an unversioned configuration to `configVersion: 1` only adds the version and preserves unknown settings. A custom supervisor port is retained. Missing/damaged active settings or unsupported versions are not replaced with source defaults. The legacy script still copies code in place; see the [versioned lifecycle boundary](INSTALLATION-LIFECYCLE.md) for the separate graphical versioned installation. Existing legacy installations are not adopted by that setup.
 
 1. Record the source revision with `git rev-parse HEAD`, current companion versions, and the official extension version. Read changes and compatibility notes before updating.
 2. Verify the candidate source in a separate clean checkout using [Contributing](../CONTRIBUTING.md). Do not build a public archive from a running installation.

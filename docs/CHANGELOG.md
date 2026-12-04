@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Refuse damaged/missing established credentials before startup/setup, retain supported legacy encodings, preserve active upgrade settings and provide focused executable-path repair.
+- Refuse unreviewed native fallback input shapes without submitting them.
+- Add manifest-verified versioned payloads, authenticated owned web lifecycle, native WinForms setup with discovery/folder selection/Tailscale pairing, and local settings/health/removal. Release CI builds an unsigned installer candidate with a bundled runtime; public distribution and human Windows/phone acceptance remain separate.
+
 ## 0.5.0-dev.1
 
 Development build; no published installer is implied.

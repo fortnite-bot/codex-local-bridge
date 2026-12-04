@@ -3,7 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import {uploadImage,imageLimit,configureUploadStorage,readUploadedImage} from './uploads.mjs';
-import { ROOT, RUNTIME, loadConfig, secrets, delay } from './config.mjs';
+import { ROOT, RUNTIME, loadConfig, secrets, readCredential, delay } from './config.mjs';
 import { connectBackend } from './backend.mjs';
 import { BridgeService, checkId, limitOutput } from './service.mjs';
 import { HttpError, Journal } from './journal.mjs';
@@ -34,10 +34,22 @@ import {BridgeSupervisor} from './chat-supervisor.mjs';
 import {installProtectedLogging,appendProtectedLog} from './protected-logging.mjs';
 import {runtimeStorageUsage} from './runtime-storage.mjs';
 import {PhoneAccessPolicy} from './phone-access.mjs';
+import {quiesceWriters} from './lifecycle-quiescence.mjs';
+import {healthDisplay,backendHealth} from './health-report.mjs';
 
 const config = loadConfig();
 // Validate the existing credential pair before any startup writes or sockets.
 const { accessToken, backendToken } = secrets();
+const managedId=process.env.CODEX_BRIDGE_INSTALLATION_ID;
+let hostControlToken=null,lifecycleMaintenance=false;
+if(managedId){
+  const managedRoot=process.env.CODEX_BRIDGE_INSTALLATION_ROOT;
+  if(!managedRoot||!/^[a-f0-9-]{36}$/.test(managedId))throw Error('An explicit owned installation identity is required.');
+  const record=JSON.parse(fs.readFileSync(path.join(managedRoot,'installation.json'),'utf8'));
+  const samePath=(left,right)=>{const a=fs.realpathSync(left),b=fs.realpathSync(right);return process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;};
+  if(record.id!==managedId||process.argv[2]!=='--installation-id'||process.argv[3]!==managedId||!samePath(RUNTIME,path.join(managedRoot,'data'))||!samePath(ROOT,path.join(managedRoot,'versions',record.active?.id||'')))throw Error('The active installation identity does not match this payload.');
+  hostControlToken=readCredential(path.join(RUNTIME,'host-token'));
+}
 const restoreBlocked=config.restoreReviewRequired===true||fs.existsSync(path.join(RUNTIME,'restore-review.json'));
 const storageStartup=await acquireStorageStartup(RUNTIME,config);
 process.once('exit',()=>storageStartup.release());
@@ -78,17 +90,20 @@ editorQueue.on('changed',id=>{threadStreams.queueChanged(id);nativeFallback?.cha
 const stopSavedStateWatch=watchSavedState(threadStreams);
 const baseHosts = ['127.0.0.1', '[::1]', 'localhost', os.hostname().toLowerCase()];
 const allowedHosts = new Set([...baseHosts, ...(config.allowedHosts || [])]);
-let configModified = 0;
+let configModified = 0,configurationStale=false;
 function refreshPublicConfig() {
-  const modified = fs.statSync(path.join(RUNTIME, 'config.json')).mtimeMs;
-  if (modified !== configModified) {
-    const updated = loadConfig();
-    config.publicOrigin = updated.publicOrigin;
-    allowedHosts.clear();
-    for (const host of [...baseHosts, ...(updated.allowedHosts || [])]) allowedHosts.add(host.toLowerCase());
-    configModified = modified;
-  }
+  try{
+    const modified = fs.statSync(path.join(RUNTIME, 'config.json')).mtimeMs;
+    if(modified!==configModified){
+      const updated=loadConfig();
+      config.publicOrigin=updated.publicOrigin;config.timeZone=updated.timeZone;config.keepAwake=updated.keepAwake;
+      allowedHosts.clear();for(const host of [...baseHosts,...(updated.allowedHosts||[])])allowedHosts.add(host.toLowerCase());
+      configModified=modified;
+    }
+    configurationStale=false;
+  }catch{configurationStale=true;}
 }
+
 let service, rpc, backendState, supervisor, backendError = 'Connecting to the local Codex backend…';
 const attention=new AttentionIndex({service:()=>service});
 attention.on('changed',value=>publish({method:'bridge/attention',params:value}));
@@ -120,14 +135,14 @@ if(!restoreBlocked)try {
 } catch (e) { schedulerError = e.message; console.error('Schedule delivery disabled: ' + e.message); }
 const maintenance=new StateMaintenance({runtime:RUNTIME,cipher:storageCipher,journal,scheduler,service:()=>service,version,restoreBlocked,pendingPromptWrites:()=>[...pendingPromptWrites],pendingBackground:()=>[...nativeFallback.pending.values(),...[...browserMutations].filter(operation=>operation!==activeMaintenanceMutation)],onIdle:()=>supervisor?.flush()});
 // Keep per-chat draft serialization across backend service replacement.
-const bridgeDrafts=new BridgeDrafts({runtime:RUNTIME,cipher:storageCipher,native:editorDrafts,pendingWrites:pendingPromptWrites,isMaintenance:()=>maintenance.busy});
+const bridgeDrafts=new BridgeDrafts({runtime:RUNTIME,cipher:storageCipher,native:editorDrafts,pendingWrites:pendingPromptWrites,isMaintenance:()=>maintenance.busy||lifecycleMaintenance});
 let deviceAttribution;
 if(!restoreBlocked&&scheduler){
   scheduler.storage.export();
   deviceAttribution=new DeviceAttribution({runtime:RUNTIME,cipher:storageCipher,signingKey:readProtectedFile(path.join(RUNTIME,'schedule-signing-key.pem'),storageCipher),origin:[...(config.publicOrigin?[config.publicOrigin]:[]),`http://127.0.0.1:${config.webPort}`,`http://localhost:${config.webPort}`,...(config.webHost==='::1'?[`http://[::1]:${config.webPort}`]:[])]});
 }
 const automaticMaintenance=new AutomaticMaintenance(maintenance,{enabled:config.automaticBackups!==false});
-if(!restoreBlocked)supervisor=new BridgeSupervisor({runtime:RUNTIME,cipher:storageCipher,service:()=>service,emit:event=>publish(event),isMaintenance:()=>maintenance.busy});
+if(!restoreBlocked)supervisor=new BridgeSupervisor({runtime:RUNTIME,cipher:storageCipher,service:()=>service,emit:event=>publish(event),isMaintenance:()=>maintenance.busy||lifecycleMaintenance});
 const phoneAccess=storageCipher?new PhoneAccessPolicy({runtime:RUNTIME,token:accessToken,cipher:storageCipher}):null;
 const stopPhoneAccessWatch=phoneAccess?.watch(()=>{for(const client of clients)client.close?.();});
 const boundary=createBrowserBoundary({config,accessToken,allowedHosts,available:()=>phoneAccess?.available()??true});
@@ -188,7 +203,7 @@ function deviceSession(req){const auth=authorized(req);if(!auth)throw new HttpEr
 function headerProof(req){const value=req.headers['x-bridge-device-proof'];if(value===undefined)return undefined;if(typeof value!=='string'||value.length>4096)throw new HttpError(400,'Invalid device proof.');try{return JSON.parse(value);}catch{throw new HttpError(400,'Invalid device proof.');}}
 function revokeConnections(id){for(const client of clients)if(client.deviceId===id)client.close?.();}
 function dispatch(req,method,url,getBody,transport={}){
-  if(method!=='GET'&&maintenance.busy)return Promise.reject(new HttpError(503,'Bridge state maintenance is running. Try again after it completes.'));
+  if(method!=='GET'&&(maintenance.busy||lifecycleMaintenance))return Promise.reject(new HttpError(503,'Bridge state maintenance is running. Try again after it completes.'));
   // Register before any async body read or proof write can run. Maintenance
   // drains the entire request, including its audit outcome after journal.run.
   const operation=Promise.resolve().then(()=>dispatchVerified(req,method,url,getBody,{...transport,mutationPromise:operation}));
@@ -199,7 +214,7 @@ function dispatch(req,method,url,getBody,transport={}){
   return operation;
 }
 async function dispatchVerified(req,method,url,getBody,transport={}){
-  if(method!=='GET'&&maintenance.busy)throw new HttpError(503,'Bridge state maintenance is running. Try again after it completes.');
+  if(method!=='GET'&&(maintenance.busy||lifecycleMaintenance))throw new HttpError(503,'Bridge state maintenance is running. Try again after it completes.');
   if(restoreBlocked)return dispatchAction(req,method,url,getBody);
   const session=deviceSession(req),actualOrigin=origin(req),target=url.pathname+url.search;
   if(deviceAttribution&&config.publicOrigin)deviceAttribution.origins.add(config.publicOrigin);
@@ -241,7 +256,7 @@ async function dispatchAction(req, method, url, getBody) {
     if(url.pathname==='/api/status'&&method==='GET')return {backendReady:false,backendError:'Restored state requires delivery reconciliation.',workspaces:[],version,buildId,restoreReviewRequired:true,timeZone:DEFAULT_TIME_ZONE,serverNow:new Date().toISOString()};
     throw new HttpError(503,'Restored state requires delivery reconciliation. Data and agent controls are disabled.');
   }
-  if(method!=='GET'&&maintenance.busy)throw new HttpError(503,'Bridge state maintenance is running. Try again after it completes.');
+  if(method!=='GET'&&(maintenance.busy||lifecycleMaintenance))throw new HttpError(503,'Bridge state maintenance is running. Try again after it completes.');
   if(method==='POST'&&url.pathname==='/api/uploads'){const value=await getBody();return uploadImage(value.binary);}
   if(method==='POST'&&/^\/api\/maintenance\/(backup|compact)$/.test(url.pathname)){
     const body=await getBody();
@@ -251,12 +266,13 @@ async function dispatchAction(req, method, url, getBody) {
     finally{activeMaintenanceMutation=undefined;}
   }
   if (url.pathname === '/api/storage' && method === 'GET') return runtimeStorageUsage(RUNTIME);
+  if (url.pathname === '/api/health' && method === 'GET') return doctorSnapshot();
   if (url.pathname === '/api/status' && method === 'GET') return {
     hostname: os.hostname(), backendReady: Boolean(rpc?.ready), backendPid: backendState?.pid,
     backendError: rpc?.ready ? null : backendError, workspaces: config.workspaces,
     publicOrigin: config.publicOrigin || null, version, buildId,
     timeZone: config.timeZone || DEFAULT_TIME_ZONE, timeZoneConfigured: Boolean(config.timeZone), serverNow: new Date().toISOString(), schedulerError,
-    restoreReviewRequired:restoreBlocked,deviceAttribution:{required:true,assurance:'approved_browser_key',namesVerified:false,readAccess:'shared_account',capacity:deviceAttribution?.capacity??null},maintenance:maintenance.busy,storageProtection:storageCipher?{encrypted:true,format:'protobuf-aes256gcm-v1'}:null,receiptMaintenanceError:journal.maintenanceError||null,automaticBackupError:automaticMaintenance.error,lastAutomaticBackupAt:automaticMaintenance.lastBackupAt||null
+    restoreReviewRequired:restoreBlocked,deviceAttribution:{required:true,assurance:'approved_browser_key',namesVerified:false,readAccess:'shared_account',capacity:deviceAttribution?.capacity??null},maintenance:maintenance.busy||lifecycleMaintenance,configurationStale,storageProtection:storageCipher?{encrypted:true,format:'protobuf-aes256gcm-v1'}:null,receiptMaintenanceError:journal.maintenanceError||null,automaticBackupError:automaticMaintenance.error,lastAutomaticBackupAt:automaticMaintenance.lastBackupAt||null
   };
   if(url.pathname==='/api/schedules/audit'&&method==='GET'){requireScheduler();return scheduler.storage.export();}
   if (url.pathname === '/api/schedules' && method === 'GET') {
@@ -357,7 +373,45 @@ async function dispatchAction(req, method, url, getBody) {
   throw new HttpError(404, 'Not found.');
 }
 
-export const server = createBridgeServer({config,accessToken,boundary,installationRoot:ROOT,restoreBlocked,refreshPublicConfig,requireBackend,readImage:(...args)=>service.image(...args),dispatch,clients,threadStreams,streamId,nextRevision});
+export async function doctorSnapshot(){
+  let installed=null,installationReady=false;
+  try{
+    if(managedId){
+      const root=process.env.CODEX_BRIDGE_INSTALLATION_ROOT,state=JSON.parse(fs.readFileSync(path.join(root,'installation.json'),'utf8'));
+      if(state.id!==managedId||!/^[a-zA-Z0-9][a-zA-Z0-9.-]{0,100}$/.test(state.active?.id||''))throw Error('Invalid active payload');
+      const bytes=fs.readFileSync(path.join(root,'versions',state.active.id,'payload-manifest.json'));
+      if(crypto.createHash('sha256').update(bytes).digest('hex')!==state.active.manifest)throw Error('Invalid active manifest');
+      installed=JSON.parse(bytes).version;installationReady=!state.transaction;
+    }else{installed=JSON.parse(fs.readFileSync(path.join(ROOT,'package.json'),'utf8')).version;installationReady=true;}
+  }catch{}
+  const watcher=stopSavedStateWatch.status?.();
+  let storage;try{storage=await runtimeStorageUsage(RUNTIME);}catch{}
+  const components={
+    web:{state:lifecycleMaintenance?'stopped':'ready',code:lifecycleMaintenance?'web_stopped':'web_ready'},
+    backend:await backendHealth(rpc),
+    native:{state:ownerHub.routes.size?'partial':'unavailable',code:ownerHub.routes.size?'native_partial':'native_missing'},
+    tailscale:{state:config.publicOrigin?'partial':'missing',code:config.publicOrigin?'tailscale_unavailable':'tailscale_missing'},
+    installation:{state:installationReady?'ready':'partial',code:installationReady?'installation_ready':'installation_pending'},
+    configuration:{state:configurationStale?'stale':'ready',code:configurationStale?'configuration_invalid':'configuration_ready'},
+    storage:{state:restoreBlocked?'review_required':storageCipher&&storage?'ready':'failed',code:restoreBlocked?'storage_review':storageCipher&&storage?'storage_ready':'storage_failed'},
+    watchers:{state:watcher?.state==='ready'?'ready':'stale',code:watcher?.state==='ready'?'watcher_ready':'watcher_stale'},
+    phone:{state:phoneAccess?.available()?'pending':'disabled',code:phoneAccess?.available()?'phone_pending':'phone_disabled'}
+  };
+  const oneVersion=rows=>{const values=[...new Set([...rows].map(row=>row.version).filter(Boolean))];return values.length===1?values[0]:null;};
+  return healthDisplay({components,storage,versions:{installed,running:version,node:process.version,ownerRunning:oneVersion(ownerHub.owners.values()),controlsRunning:oneVersion(editorHosts.hosts.values())}});
+}
+export const server = createBridgeServer({config,accessToken,boundary,installationRoot:ROOT,restoreBlocked,refreshPublicConfig,requireBackend,readImage:(...args)=>service.image(...args),dispatch,clients,threadStreams,streamId,nextRevision,
+  localInstallation:managedId?{
+    token:hostControlToken,
+    health:async()=>({ok:true,pid:process.pid,role:'web',installationId:managedId,payloadId:path.basename(ROOT),version,backendReady:Boolean(rpc?.ready),nativeConnected:ownerHub.routes.size>0,quiescing:lifecycleMaintenance,restoreReviewRequired:restoreBlocked}),
+    quiesce:async()=>{
+      lifecycleMaintenance=true;
+      await quiesceWriters({service:()=>service,scheduler,automaticMaintenance,journal,background:()=>[...nativeFallback.pending.values(),...browserMutations,...pendingPromptWrites,supervisor?.operation].filter(Boolean)});
+      return {ok:true,pid:process.pid,role:'web',installationId:managedId,payloadId:path.basename(ROOT),quiesced:true};
+    },
+    onQuiesced:shutdownBridge
+  }:undefined
+});
 
 const ownerHub=new OwnerHub(server,backendToken,{statusFile:restoreBlocked?undefined:path.join(RUNTIME,'native-owners.json'),cipher:storageCipher});
 ownerHub.on('routeChanged',()=>{scheduler?.arm();attention.invalidate();});
@@ -390,7 +444,7 @@ server.listen(config.webPort, config.webHost, async () => {
     connected:state=>{
       service?.dispose();rpc?.dispose();
       backendState=state;rpc=new RoutedRpc(state.rpc,ownerHub);service=new BridgeService(rpc,config,{editorQueue,editorDrafts,editorHosts,journal,savedQuestions:new SavedQuestions({receipts:journal,redact:text=>text.replaceAll(accessToken,'[access code]').replaceAll(backendToken,'[access code]')}),requestScope:state.pid&&state.startedAt?JSON.stringify([state.pid,state.startedAt]):crypto.randomUUID()});
-      service.maintenance=maintenance.busy;service.queues.suspended=maintenance.busy;
+      service.maintenance=maintenance.busy||lifecycleMaintenance;service.queues.suspended=maintenance.busy||lifecycleMaintenance;
       service.on('event',event=>{publish(event);if(event.method==='bridge/queueResumed')nativeFallback.changed(event.params.threadId).catch(()=>{});});backendError=null;threadStreams.reset();scheduler?.arm();
       attention.invalidate();
       service.recoverQueues(journal.entries.values()).then(()=>nativeFallback.recover()).catch(e=>console.error('Could not restore a queue observer: '+e.message));
@@ -402,7 +456,7 @@ server.listen(config.webPort, config.webHost, async () => {
 });
 
 // A bridge restart does not terminate the detached Codex backend or active jobs.
-for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => {
+function shutdownBridge(){
   shuttingDown=true;service?.dispose();recovery?.stop();
   attention.close();
   scheduler?.stop();
@@ -414,6 +468,10 @@ for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => {
   ownerHub.close();
   editorHosts.close();
   for (const client of clients) client.send({ method: 'bridge/disconnected', params: {} });
+  automaticMaintenance.stop();
+  for(const client of clients)client.close?.();
   rpc?.close(); server.close(() => process.exit(0));
+  server.closeAllConnections();
   setTimeout(() => process.exit(0), 2000).unref();
-});
+}
+for(const signal of ['SIGINT','SIGTERM'])process.on(signal,shutdownBridge);

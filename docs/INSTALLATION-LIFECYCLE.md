@@ -1,0 +1,48 @@
+# Versioned Windows setup
+
+Public downloads remain source releases. The new Windows build produces an **unsigned installer candidate** in release CI. It has not been published or accepted on a clean Windows machine. The legacy PowerShell installer still copies files in place; it does not migrate itself into the new layout. Existing legacy destinations are refused by graphical setup rather than adopted or overwritten.
+
+## Payload and persistent data
+
+The new layout uses an explicit destination:
+
+```text
+Bridge.exe               stable verified launcher for the selected graphical payload
+installation.json        active/previous identities and activation transaction
+maintenance.lock         excludes concurrent payload maintenance
+versions/<identity>/     complete application, runtime and companion templates
+versions/.stage-*/       incomplete candidate; never active
+data/                    protected user state and lifecycle metadata
+```
+
+[Payload verification](../src/installation-payload.mjs) checks a pinned manifest SHA256, exact inventory, every size/digest, duplicate names, Windows path ambiguities, links, private configuration filenames and schema epoch 1. Copying and a second verification finish before staging becomes selectable. Existing versions are not merged. Checksums provide integrity, not a publisher signature.
+
+The host supplies an absolute internal `CODEX_BRIDGE_DATA_DIR` to each owned child. Existing source and legacy layouts retain `runtime/`. Credentials, keys, receipts, pending schedules and protected uploads remain in data during code changes. Non-prompt lifecycle and resource ownership records stay readable by the host; arbitrary loose diagnostic artifacts remain encrypted by existing storage migration. A code rollback never restores older user state, delivery identities, credentials or revocation policy. Other schema epochs require a separate migration and compatibility policy.
+
+## Owned activation and removal
+
+The [Windows guardian](../src/installation-guardian.mjs) has a single authenticated named pipe for each installation. Control requires a private host token. The host checks executable image and creation time, then authenticates the web or guardian role and recorded PID/payload. A listening port or reused PID alone is insufficient. Windows process queries use limited-information Win32 APIs; no WMI service or feature enablement is required. Uncertain identities are retained.
+
+Activation records its transaction before maintenance. The web role suspends the existing queue/request writers, scheduler and automatic maintenance, waits for in-flight writes, then exits through its authenticated local control route. Native editors and Codex engines are never terminated, resumed or replayed by this host. Candidate readiness must identify the intended installation and payload and must not be in restore review. Failure restores verified previous code; failed rollback leaves an explicit reconciliation transaction. Recovery clears a stale maintenance lock only after its original owner is proven absent and its contents remain unchanged.
+
+Stop persists before shutdown and disables recovery. Updating a stopped installation stages code and requires a deliberate Start. The sign-in launcher also respects this intent. Sign-in registration uses an installation-specific HKCU value and shortcut. Removal checks their exact ownership, restores an editor override only while its current value is still owned, and removes only an unchanged owned Tailscale route. There is no global process-name termination or global Tailscale reset.
+
+Uninstall offers data retention by default. File cleanup waits for the setup/controller parents to exit, checks durable Stop, checks version runtime binaries for use, and deletes only digest-matching owned files. A busy or changed runtime retains its version files. Extra/changed files and uncertain ownership are retained. Data deletion is an explicit choice and is refused while protected cleanup prerequisites are uncertain. Native sessions may therefore require closing normally before removal can finish; setup does not close them.
+
+## Graphical setup and settings
+
+The native .NET WinForms wizard has seven steps: Welcome, Prepare, Editor, Workspace, Private connection, Pair browser and Ready. It discovers stable Microsoft VS Code and official Codex extension metadata, matches the architecture-specific CLI and probes its version. Multiple choices remain explicit; missing or unsupported combinations show their limits. Discovery is not upstream compatibility certification. The workspace uses the native folder picker.
+
+Tailscale guidance distinguishes missing installation, sign-in, offline status, DNS/origin problems, route conflicts and public Funnel. Setup can request a private HTTPS Serve route on an unused selected port and verifies the result. It never accepts account, device or HTTPS approval prompts for the user. An existing route is not claimed as owned merely because it matches. QR/manual pairing links carry a secret; contact is followed by explicit comparison and approval of the exact observed browser key on the PC. Browser-key approval is not proof of physical-device identity.
+
+Local management offers Start, Stop, recovery, discovered executable repair, phone disable/re-pair, settings, health and removal. The stable entrypoint verifies and delegates to the selected payload GUI, so the GUI and bundled runtime advance together when reopened. Settings include the scheduling IANA time zone, an explicit never/AC-only/AC-and-battery awake policy, and sign-in startup. Windows critical-battery actions remain in control. Changing the default scheduling zone does not rewrite saved schedules. Health separates web, backend, native capabilities, Tailscale, installation, configuration, protected storage, observation and phone state; unknown state remains unavailable. Safe diagnostic copies allow only fixed states/codes, version syntax and aggregate storage counts, excluding tokens, URLs, paths, prompts, device identifiers and arbitrary error text. The doctor CLI is read-only and needs the selected absolute installation path.
+
+Core phone disable/re-pair enforcement and the HTTP factory are integration boundaries owned by the main implementation. Setup consumes its `PhoneAccessPolicy`; it does not implement a competing policy. Aggregate disk usage is consumed from the main `runtime-storage.mjs` export when available. Log/upload retention and delivery/backup owners remain separate. An absent core policy prevents a distributable build and makes the affected setup action explicitly unavailable.
+
+## Build and verification
+
+The [builder](../scripts/build-windows-payload.mjs) requires clean committed source, Windows x64, supported Node 22.13+ or 24 with the official runtime license, Python and the existing .NET Framework compiler **on the release runner**. The self-extracting GUI embeds bundled Node, locked production dependencies, compiled lifecycle tools and path-free companion templates. Target users need no Git, npm, Python or compiler. VS Code, its official Codex extension, Tailscale and .NET Framework 4.8 remain separately required. No editor/Codex binary, account configuration or private snapshot is bundled. Executables are explicitly unsigned; no publisher certificate is supplied.
+
+[Release CI](../.github/workflows/release.yml) checks imports/integrity with developer tools absent from PATH, exercises lifecycle in isolated synthetic directories with a fake backend and no real prompts, and compiles a separate `BRIDGE_TEST` WinForms renderer. The latter uses an internal fixture controller and `DrawToBitmap`; production GUI binaries reject fixture flags. Render checks cover the wizard and local Settings/Health/Remove views without opening a native account, live install or external UI automation helper. They do not operate the folder dialog interactively or grant app access.
+
+Private dirty-source validation artifacts are named and marked **validation only, not for distribution**. They may use a locally available unsupported runtime and an explicit missing-license placeholder; normal release builds refuse those conditions. No clean-machine, interactive Windows, reboot, unfamiliar-user, signing or physical-phone acceptance follows from these checks. Those acceptance steps remain separate before publishing an installer.

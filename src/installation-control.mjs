@@ -1,0 +1,194 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import net from 'node:net';
+import crypto from 'node:crypto';
+import { readInstallation, verifyPayload } from './installation-payload.mjs';
+import { lifecycleState, setLifecycle, jsonFile, atomicJson } from './install-files.mjs';
+import { readCredential } from './config.mjs';
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+export const hostPipe = (id) =>
+  process.platform === 'win32'
+    ? '\\\\.\\pipe\\CodexBridge.Host.' + id
+    : path.join('/tmp', 'codex-bridge-host-' + id + '.sock');
+export async function controlHost(root, command, extra = {}, timeout = 60000) {
+  const state = await readInstallation(root),
+    token = readCredential(path.join(root, 'data/host-token'));
+  return new Promise((resolve, reject) => {
+    const socket = net.connect(hostPipe(state.id));
+    let text = '',
+      done = false;
+    const finish = (error, value) => {
+      if (done) return;
+      done = true;
+      socket.destroy();
+      error ? reject(error) : resolve(value);
+    };
+    socket.setTimeout(timeout, () => finish(Error('The owned Bridge host did not respond.')));
+    socket.once('error', () => finish(Error('The owned Bridge host is unavailable.')));
+    socket.once('connect', () =>
+      socket.write(JSON.stringify({ token, installationId: state.id, command, ...extra }) + '\n')
+    );
+    socket.on('data', (bytes) => {
+      text += bytes;
+      if (text.length > 65536) return finish(Error('Invalid host response.'));
+      const end = text.indexOf('\n');
+      if (end < 0) return;
+      try {
+        const result = JSON.parse(text.slice(0, end));
+        if (result.installationId !== state.id || !result.ok)
+          return finish(
+            Error('The owned Bridge host refused ' + command + '. Check health before retrying.')
+          );
+        finish(null, result);
+      } catch {
+        finish(Error('Invalid host response.'));
+      }
+    });
+    socket.once('end', () => {
+      if (!done) finish(Error('The owned Bridge host closed before confirming the operation.'));
+    });
+  });
+}
+export async function ensureHost(root, port) {
+  const state = await readInstallation(root);
+  const selected = state.active || state.transaction?.candidate;
+  if (!selected) throw Error('No verified payload is staged.');
+  try {
+    return await controlHost(root, 'status', {}, 1000);
+  } catch {}
+  const payload = path.join(root, 'versions', selected.id);
+  await verifyPayload(payload, selected.manifest);
+  const node = path.join(payload, 'bin/node.exe'),
+    script = path.join(payload, 'src/installation-guardian.mjs');
+  const child = port.start(node, script, { root, id: state.id, data: path.join(root, 'data') });
+  await new Promise((resolve, reject) => {
+    child.once('spawn', resolve);
+    child.once('error', reject);
+  });
+  let creation;
+  try {
+    creation = await port.creation(child.pid, node, script, state.id);
+  } catch {
+    // A concurrent starter may own the single pipe. Never replace its record
+    // with the identity of a child that already lost that race.
+  }
+  const until = Date.now() + 15000;
+  while (Date.now() < until) {
+    try {
+      const result = await controlHost(root, 'status', {}, 1000);
+      if (result.pid === child.pid && result.role === 'guardian' && creation) {
+        await atomicJson(path.join(root, 'data/guardian-owner.json'), {
+          pid: child.pid,
+          node,
+          script,
+          creation
+        });
+        return result;
+      }
+      const winner = await jsonFile(path.join(root, 'data/guardian-owner.json'), null);
+      if (winner?.pid === result.pid && result.role === 'guardian') return result;
+    } catch {}
+    await pause(150);
+  }
+  throw Error('The owned Bridge host did not become ready. No unrelated process was stopped.');
+}
+export class InstallationHost {
+  constructor(root, port) {
+    Object.assign(this, { root, port });
+  }
+  async enterMaintenance() {
+    if ((await lifecycleState(this.root)).desired !== 'stopped')
+      await setLifecycle(this.root, 'maintenance');
+    await ensureHost(this.root, this.port);
+    await controlHost(this.root, 'maintenance');
+  }
+  async start(context) {
+    if ((await lifecycleState(this.root)).desired === 'stopped')
+      throw Object.assign(Error('Bridge was deliberately stopped; activation was not resumed.'), {
+        code: 'installation_stopped'
+      });
+    let current;
+    try {
+      current = await controlHost(this.root, 'status', {}, 1000);
+    } catch {}
+    if (current) {
+      const installation = await readInstallation(this.root),
+        owner = await jsonFile(path.join(this.root, 'data/guardian-owner.json'), null);
+      if (owner && (current.pid !== owner.pid || current.role !== 'guardian'))
+        throw Error('The authenticated guardian identity changed.');
+      if (!owner)
+        throw Error(
+          'The previous guardian identity is unavailable. Recover the installation before updating.'
+        );
+      const inspection = await this.port.inspect(owner, { root: this.root, id: installation.id });
+      if (inspection.alive && !inspection.owned)
+        throw Error('The previous guardian ownership is uncertain.');
+      await controlHost(this.root, 'handoff');
+      const deadline = Date.now() + 15000;
+      let gone = false;
+      while (Date.now() < deadline) {
+        const state = await this.port.inspect(owner, { root: this.root, id: installation.id });
+        if (!state.alive) {
+          gone = true;
+          break;
+        }
+        if (!state.owned) throw Error('The guardian identity changed during handoff.');
+        await pause(100);
+      }
+      if (!gone) throw Error('The previous owned guardian has not exited.');
+    }
+    await ensureHost(this.root, this.port);
+    await controlHost(this.root, 'launch', { payloadId: context.record.id });
+  }
+  async ready(context, { signal } = {}) {
+    while (!signal?.aborted) {
+      if ((await lifecycleState(this.root)).desired === 'stopped') return false;
+      try {
+        const result = await controlHost(this.root, 'status', {}, 1500);
+        if (result.web?.ready === true && result.web.payloadId === context.record.id) return true;
+      } catch {}
+      await pause(150);
+    }
+    return false;
+  }
+  async stop(context) {
+    await controlHost(this.root, 'retire', { payloadId: context.record.id });
+  }
+  async shouldRemainStopped() {
+    const state = await lifecycleState(this.root);
+    return state.desired === 'stopped' || state.priorDesired === 'stopped';
+  }
+  async leaveMaintenance() {
+    const state = await lifecycleState(this.root),
+      desired =
+        state.desired === 'stopped' || state.priorDesired === 'stopped' ? 'stopped' : 'running';
+    await setLifecycle(this.root, desired);
+    await controlHost(this.root, desired === 'stopped' ? 'stop' : 'resume');
+  }
+  async resumeIfDesired() {
+    const state = await readInstallation(this.root);
+    if (state.transaction || (await lifecycleState(this.root)).desired !== 'running')
+      return { started: false };
+    await ensureHost(this.root, this.port);
+    return controlHost(this.root, 'resume');
+  }
+  async startDeliberately() {
+    if ((await readInstallation(this.root)).transaction)
+      throw Error('Recover the interrupted update before starting Bridge.');
+    await setLifecycle(this.root, 'running');
+    await ensureHost(this.root, this.port);
+    return controlHost(this.root, 'resume');
+  }
+  async stopDeliberately() {
+    await setLifecycle(this.root, 'stopped');
+    try {
+      return await controlHost(this.root, 'stop');
+    } catch (error) {
+      const state = await readInstallation(this.root),
+        record = await jsonFile(path.join(this.root, 'data/web-owner.json'), null);
+      if (!record || !(await this.port.inspect(record, { root: this.root, id: state.id })).alive)
+        return { ok: true, stopped: true };
+      throw error;
+    }
+  }
+}

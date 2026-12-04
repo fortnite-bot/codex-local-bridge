@@ -42,8 +42,7 @@ export function validateConfig(c) {
     'nativeQueuedDispatch',
     'nativeQueueAdmission',
     'restoreReviewRequired',
-    'automaticBackups',
-    'phoneAccessEnabled'
+    'automaticBackups'
   ]) {
     if (c[name] !== undefined && typeof c[name] !== 'boolean')
       throw new Error(`${name} must be a JSON boolean (true or false), not text.`);

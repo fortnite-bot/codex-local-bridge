@@ -3,10 +3,13 @@ import argparse, json, os, re, zipfile
 
 root=Path(__file__).resolve().parent.parent
 parser=argparse.ArgumentParser(description='Package the local VS Code companion')
-parser.add_argument('--install',type=Path,default=Path(os.environ.get('LOCALAPPDATA', str(root/'runtime')))/'CodexBridge')
+mode=parser.add_mutually_exclusive_group()
+mode.add_argument('--install',type=Path)
+mode.add_argument('--generic',action='store_true',help='Build a path-free template; setup must configure it locally before use')
+parser.add_argument('--out',type=Path,help='Build output directory; defaults to source runtime/')
 parser.add_argument('--controls',action='store_true',help='Package the independently activated queue control companion')
 args=parser.parse_args()
-install=args.install.resolve()
+install=None if args.generic else (args.install or Path(os.environ.get('LOCALAPPDATA', str(root/'runtime')))/'CodexBridge').resolve()
 package_file=root/'editor-owner'/('controls-package.json' if args.controls else 'package.json')
 package=json.loads(package_file.read_text(encoding='utf-8'))
 name,version=package['name'],package['version']
@@ -18,13 +21,13 @@ types='''<?xml version="1.0" encoding="utf-8"?><Types xmlns="http://schemas.open
 if args.controls:
     manifest=manifest.replace('Codex Bridge connection','Codex Bridge queue controls')
 manifest=manifest.replace('Id="codex-bridge-owner" Version="1.0.0"',f'Id="{name}" Version="{version}"')
-target=root/'runtime'/f'{name}-{version}.vsix'
+target=(args.out or root/'runtime')/f'{name}-{version}.vsix'
 target.parent.mkdir(parents=True,exist_ok=True)
 with zipfile.ZipFile(target,'w',zipfile.ZIP_DEFLATED) as z:
     z.writestr('extension.vsixmanifest',manifest)
     z.writestr('[Content_Types].xml',types)
-    sources=['queue-operations.cjs','native-queue-host.cjs','native-discovery.cjs','native-server-queue.cjs','native-admission.cjs','editor-channel-auth.cjs','editor-host-client.cjs']
+    sources=['installation-paths.cjs','settings-ownership.cjs','executable-discovery.cjs','queue-operations.cjs','native-queue-host.cjs','native-discovery.cjs','native-server-queue.cjs','native-admission.cjs','editor-channel-auth.cjs','editor-host-client.cjs']
     for name in sources+(['controls-extension.cjs'] if args.controls else ['extension.cjs']):z.write(root/'editor-owner'/name,'extension/'+name)
     z.write(package_file,'extension/package.json')
-    z.writestr('extension/bridge.json',json.dumps({'install':str(install)}))
+    z.writestr('extension/bridge.json',json.dumps({'install':str(install)} if install is not None else {'format':1,'install':None}))
 print(target)

@@ -21,7 +21,7 @@ Follow [Getting started](GETTING-STARTED.md) first. Setup requires a real Codex 
 }
 ```
 
-Existing configuration and token files are retained by setup. Updating source code therefore does not reset local feature choices. The [runtime validator](../src/config.mjs) is authoritative for accepted field shapes; unknown fields are preserved for compatibility rather than silently removed.
+Existing valid configuration and token files are retained by setup. Missing or damaged credentials in an established installation stop setup; they are not silently rotated. Updating source code therefore does not reset local feature choices. The [runtime validator](../src/config.mjs) is authoritative for accepted field shapes; unknown fields are preserved for compatibility rather than silently removed.
 
 ## Connection settings
 
@@ -39,6 +39,9 @@ Existing configuration and token files are retained by setup. Updating source co
 | `publicOrigin` | Absent until phone setup | Exact HTTPS origin used by the private browser connection. No credentials, path, trailing slash, query, or fragment. `Connect-Phone.ps1` writes the assigned origin and matching allowed hostname. |
 | `supervisorPort` | `4864` when the supervisor runs | Loopback singleton port for background recovery. The managed installer explicitly writes 4864. |
 | `automaticBackups` | `true` | At startup and after durable changes, create a signed backup when the last automatic snapshot is at least 24 hours old. Retain three verified automatic generations; manual/partial/damaged snapshots stay untouched. Requires a web-service restart after changes. |
+| `timeZone` | System zone in graphical setup; legacy default Europe/Amsterdam | IANA scheduling default; saved schedules keep their own zone. |
+| `keepAwake` | `never` | Versioned guardian policy: `never`, `ac` or `always`; no display-awake or critical-battery override. |
+| `startAtSignIn` | `false` in graphical setup | Explicit per-install Windows sign-in choice, respecting durable Stop. |
 | `restoreReviewRequired` | `false` | A restored installation sets this guard to block data access and automatic execution until delivery reconciliation. Removing the marker alone does not clear it. |
 | `model` | Normally omitted | Last fallback when switching Plan mode if the thread/saved state provides no model. Ordinary native sessions retain their own model. Avoid overriding it to paper over unsupported native behavior. |
 
@@ -75,3 +78,5 @@ Keep the original private configuration available for recovery, validate JSON be
 - `CODEX_BRIDGE_NATIVE_CLI` is supplied by the native launcher to identify the matching executable. It is an internal integration input, not a credential or ordinary user setting.
 
 Use the [security policy](../SECURITY.md) for token exposure and rotation. The [security model](SECURITY-MODEL.md) explains why pairing grants broad control and why configuration does not create per-chat user isolation.
+
+`configVersion: 1` is the compatible managed-upgrade schema; absence is legacy schema 0. Migration only adds the version, retaining unknown settings. Unsupported versions are refused. Use [executable repair](OPERATIONS.md#executable-repair) for a moved CLI. The internal `CODEX_BRIDGE_DATA_DIR` absolute path selects persistent data for the versioned Windows host; it is not an ordinary setup setting. See [installation lifecycle](INSTALLATION-LIFECYCLE.md).

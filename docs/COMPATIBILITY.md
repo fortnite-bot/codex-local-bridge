@@ -10,9 +10,9 @@ Inspector discovery is isolated in `editor-owner/native-discovery.cjs`; private 
 
 ## Versioned evidence
 
-The maintained targets are in [compatibility-targets.json](compatibility-targets.json). [CI](../.github/workflows/ci.yml) installs Codex CLI **0.173.0-alpha.4.1** with its pinned npm integrity, checks 14 request contracts plus approval/event methods against its exported experimental schema, and initializes an isolated read-only stdio connection on Windows and Linux. It does not enqueue a prompt, invoke a model or use a signed-in account. Each run uploads a sanitized schema digest, exact CLI version, platform and checked methods.
+The maintained targets are in [compatibility-targets.json](compatibility-targets.json). [CI](../.github/workflows/ci.yml) installs Codex CLI **0.173.0-alpha.4.1** with its pinned npm integrity, checks 15 request contracts plus approval/event methods against its exported experimental schema, and initializes an isolated read-only stdio connection on Windows and Linux. It does not enqueue a prompt, invoke a model or use a signed-in account. Each run uploads a sanitized schema digest, exact CLI version, platform and checked methods.
 
-Native editor evidence is narrower: Bridge source `66db8e6` was observed on Windows 10 build 19045 x64, VS Code **1.149.0**, official Codex extension **26.1123.101703**, CLI **0.173.0-alpha.4.1**, owner companion **1.0.0** and controls companion **1.3.1**. Conversation/queue reads and an unchanged-caption edit round-tripped through the live native coordinator, preserving message identities. This is one local combination, not a clean-machine test or certification of every control. The source packages now carry owner **1.0.2** and controls **1.3.3**; isolated package tests verify their contents, not activation inside that editor.
+Native editor evidence is narrower: Bridge source `66db8e6` was observed on Windows 10 build 19045 x64, VS Code **1.149.0**, official Codex extension **26.1123.101703**, CLI **0.173.0-alpha.4.1**, owner companion **1.0.0** and controls companion **1.3.1**. Conversation/queue reads and an unchanged-caption edit round-tripped through the live native coordinator, preserving message identities. This is one local combination, not a clean-machine test or certification of every control. The source packages now carry owner **1.1.0** and controls **1.4.0**; isolated package tests verify their contents, not activation inside that editor.
 
 To repeat the protocol check, install the exact declared CLI separately and run `npm run check:upstream -- --codex <absolute-executable-or-wrapper.js> --output <report.json>`. A new target requires a reviewed integrity value, passing contract/transport reports and separately recorded native evidence for any native-editor claim. Passing schema checks alone cannot validate inspector discovery or private GUI behavior. The [upstream app-server documentation](https://github.com/openai/codex/blob/main/codex-rs/app-server/README.md) describes schema export; the checked contract is defined by the requests Bridge actually sends.
 
@@ -60,7 +60,7 @@ A disconnect or missing receipt does not prove a send failed. Uncertain actions 
 
 Stop intent survives recovery; a later queue notification must not silently resume it. Explicit Queue or a new authoritative native turn can resume eligible observation. Unverifiable queue state stays paused.
 
-Unsupported rich context, explicit permission overrides, or incompatible captured Plan settings require handling in VS Code.
+Fallback uses an explicit supported-shape contract. Unknown row, context, photo or submission-option fields, nonempty rich context, remote execution, captured service tiers and incompatible collaboration settings are refused before submission. Supported text, original photo bytes/identities and client metadata remain exact. Explicit permission overrides require handling in VS Code. These fixture boundaries do not establish compatibility with future native formats.
 
 ## Drafts, questions, and approvals
 
