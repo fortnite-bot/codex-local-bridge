@@ -44,6 +44,13 @@ class FakeRpc extends EventEmitter {
   }
 }
 
+test('Queue receipts do not wait for native view attachment and the disabled feature stays inactive',async t=>{
+ const rpc=new FakeRpc(),base=rpc.request.bind(rpc),observed=[];rpc.request=async(method,params)=>method==='thread/queue/add'?(rpc.calls.push({method,params}),{queuedSubmission:{id:'pending'}}):base(method,params);
+ const service=new BridgeService(rpc,{workspaces:[],nativeServerQueue:true},{editorHosts:{observeServerQueue(id){observed.push(id);return new Promise(()=>{});}}});t.after(()=>service.dispose());
+ const receipt=await service.send('owned',{mode:'queue',text:'From the phone',requestId:'original_request'});assert.equal(receipt.queuedId,'pending');assert.deepEqual(observed,['owned']);assert.equal(rpc.calls.filter(call=>call.method==='thread/queue/add').length,1);
+ const disabled=new BridgeService(rpc,{workspaces:[],nativeServerQueue:false},{editorHosts:{observeServerQueue(){throw Error('Disabled adapter must not be installed');}}});t.after(()=>disabled.dispose());await disabled.send('owned',{mode:'queue',text:'Still accepted',requestId:'another_request'});
+});
+
 test('malformed creation fields are rejected before creating a native thread',async()=>{
   const rpc=new FakeRpc(),service=new BridgeService(rpc,{workspaces:[process.cwd()]});
   for(const body of [{workspace:{},text:'hello'},{workspace:process.cwd(),title:{},text:'hello'},{workspace:process.cwd(),model:[],text:'hello'}])await assert.rejects(service.create(body),/must be text/);

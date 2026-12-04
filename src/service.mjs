@@ -410,6 +410,9 @@ export class BridgeService extends EventEmitter {
       // A Stop observed while this Queue was in flight keeps the work paused.
       if(!this.pausedQueues.has(id)||(this.queueIntentVersions.get(id)||0)===queueIntentVersion)this.resumeQueue(id);
       this.advanceQueue(id);
+      // Queue acceptance is durable independently of native view attachment.
+      // This only connects its existing native coordinator; it never resends.
+      if(this.config.nativeServerQueue===true)this.editorHosts?.observeServerQueue?.(id).catch(()=>{});
       return { threadId: id, queuedId: result.queuedSubmission.id, status: 'queued' };
     }
     await this.attach(id);
@@ -546,6 +549,7 @@ export class BridgeService extends EventEmitter {
           catch{this.pauseQueue(id);continue;}
         }
         if(!observeQueue&&!nativeFailures.has(id))continue;
+        if(observeQueue&&this.config.nativeServerQueue===true)this.editorHosts?.observeServerQueue?.(id).catch(()=>{});
         inspected.add(id);await inspect(id,observeQueue);
       }
       cursor=page.nextCursor;

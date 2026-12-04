@@ -14,6 +14,54 @@ async function fixture(t){
 function client(t,url,nativeHost,extra={}){
  const instance=new EditorHostClient({getConnection:async()=>({url,token,queuePath,version:'fixture'}),getNativeHost:async()=>nativeHost,loadChannel,retryMs:100000,...extra});t.after(()=>instance.stop());return instance;
 }
+
+test('named server queue observation uses the encrypted channel and requires one current native owner',async t=>{
+ const {hub,url}=await fixture(t),calls=[],native={snapshot:async()=>({queueEditingVersion:2,serverQueueVersion:1,revision,ids:[],count:0}),serverQueueInfo:async threadId=>({serverQueueVersion:1,ownsThread:threadId==='owned',observed:false}),observeServerQueue:async threadId=>{calls.push(threadId);return {serverQueueVersion:1,ownsThread:true,observed:true};}};
+ const c=client(t,url,native),online=once(c,'online');c.start();await online;
+ assert.equal((await hub.observeServerQueue('foreign')).observed,false);assert.deepEqual(calls,[]);
+ assert.equal((await hub.observeServerQueue('owned')).observed,true);assert.deepEqual(calls,['owned']);
+ await assert.rejects(hub.request(queuePath,'observeServerQueue',{threadId:'owned',code:'never execute'}),error=>error.status===400);
+ const second=client(t,url,native),next=once(second,'online');second.start();await next;
+ assert.equal((await hub.observeServerQueue('owned')).observed,false);assert.deepEqual(calls,['owned'],'Ambiguous profiles cannot attach a second native adapter');
+});
+
+test('legacy helpers and multiple claiming profiles cannot be selected for native observation',async t=>{
+ const {hub,url}=await fixture(t),calls=[],base={snapshot:async()=>({queueEditingVersion:2,revision,ids:[],count:0}),serverQueueInfo:async()=>{throw Error('Legacy method must not be used');},observeServerQueue:async()=>{throw Error('Legacy method must not be used');}};
+ const legacy=client(t,url,base),first=once(legacy,'online');legacy.start();await first;assert.equal((await hub.observeServerQueue('owned')).observed,false);legacy.stop();
+ const otherPath=path.join(os.tmpdir(),'bridge-other-profile','queued-follow-ups.json');hub.allowedQueueFiles=()=>[queuePath,otherPath];
+ const native={snapshot:async()=>({queueEditingVersion:2,serverQueueVersion:1,revision,ids:[],count:0}),serverQueueInfo:async()=>({serverQueueVersion:1,ownsThread:true,observed:false}),observeServerQueue:async id=>{calls.push(id);return {serverQueueVersion:1,ownsThread:true,observed:true};}};
+ const one=client(t,url,native),two=client(t,url,native,{getConnection:async()=>({url,token,queuePath:otherPath})}),readyOne=once(one,'online'),readyTwo=once(two,'online');one.start();two.start();await Promise.all([readyOne,readyTwo]);
+ assert.equal((await hub.observeServerQueue('owned')).observed,false);assert.deepEqual(calls,[]);
+});
+
+test('a reconnect signal during native observation is drained and restored receipts never replay a send',async t=>{
+ const {hub,url}=await fixture(t);hub.restoreServerQueues([{state:'complete',operation:'send:owned',result:{threadId:'owned',status:'queued'}},{state:'uncertain',operation:'send:unknown',result:{threadId:'unknown',status:'queued'}},{state:'complete',operation:'native-fallback:other',result:{threadId:'other',status:'queued'}}]);assert.deepEqual([...hub.requestedServerQueues],['owned']);
+ let probes=0,observations=0,release,started;const began=new Promise(resolve=>started=resolve);
+ const native={snapshot:async()=>({queueEditingVersion:2,serverQueueVersion:1,revision,ids:[],count:0}),serverQueueInfo:async()=>{if(++probes===1){started();await new Promise(resolve=>release=resolve);}return {serverQueueVersion:1,ownsThread:true,observed:false};},observeServerQueue:async()=>{observations++;return {serverQueueVersion:1,ownsThread:true,observed:true};}};
+ const c=client(t,url,native),online=once(c,'online');c.start();await online;const observing=hub.observeServerQueue('owned');await began;hub.replayServerQueues();release();assert.equal((await observing).observed,true);assert.equal(probes,2);assert.equal(observations,2,'Only idempotent view attachment is repeated; no send method is exposed');
+});
+
+test('many restored view attachments drain within the channel request limit and retain newest receipts',async t=>{
+ const {hub,url}=await fixture(t),observed=[];for(let i=0;i<1010;i++)hub.rememberServerQueue('old_'+i);assert.equal(hub.requestedServerQueues.size,1000);assert.equal(hub.requestedServerQueues.has('old_0'),false);assert.equal(hub.requestedServerQueues.has('old_1009'),true);hub.requestedServerQueues.clear();
+ const ids=Array.from({length:24},(_,i)=>'owned_'+i);hub.restoreServerQueues(ids.map(id=>({state:'complete',operation:'send:'+id,result:{threadId:id,status:'queued'}})));
+ const native={snapshot:async()=>({queueEditingVersion:2,serverQueueVersion:1,revision,ids:[],count:0}),serverQueueInfo:async()=>({serverQueueVersion:1,ownsThread:true,observed:false}),observeServerQueue:async id=>{observed.push(id);return {serverQueueVersion:1,ownsThread:true,observed:true};}};
+ const c=client(t,url,native),online=once(c,'online');c.start();await online;await hub.replayServerQueues();assert.deepEqual(observed,ids);assert.equal([...hub.hosts.values()][0].pending.size,0);
+});
+
+test('transport reconnect revalidates the same native binding; an official version change retires it',async t=>{
+ const {hub,url}=await fixture(t);hub.serverQueues=true;let version='native_one',created=0,snapshots=0,closed=0;
+ const c=client(t,url,null,{getConnection:async()=>({url,token,queuePath,version}),getNativeHost:async()=>{created++;return {close(){closed++;},snapshot:async()=>{snapshots++;return {queueEditingVersion:2,revision,ids:[],count:0};}};}});
+ let online=once(c,'online');c.start();await online;let offline=once(c,'offline');c.socket.terminate();await offline;online=once(c,'online');await c.connect();await online;
+ assert.equal(created,1);assert.equal(snapshots,2);assert.equal(closed,0);
+ offline=once(c,'offline');c.socket.terminate();await offline;version='native_two';online=once(c,'online');await c.connect();await online;assert.equal(created,2);assert.equal(closed,1);c.stop();assert.equal(closed,2);
+});
+
+test('a restarted server can disable the coordinator adapter without cold native rediscovery',async t=>{
+ const first=await fixture(t),second=await fixture(t);first.hub.serverQueues=true;let url=first.url,created=0,detached=0;
+ const native={snapshot:async()=>({queueEditingVersion:2,revision,ids:[],count:0}),detachServerQueue(){detached++;}};
+ const c=client(t,url,native,{getConnection:async()=>({url,token,queuePath,version:'same_native'}),getNativeHost:async()=>{created++;return native;}});let online=once(c,'online');c.start();await online;assert.equal(detached,0);
+ const offline=once(c,'offline');c.socket.terminate();await offline;url=second.url;online=once(c,'online');await c.connect();await online;assert.equal(created,1);assert.equal(detached,1);
+});
 test('editor channel authenticates both peers, scopes profiles and carries queue data only as encrypted binary',async t=>{
  const {hub,url}=await fixture(t),wire=[];hub.wss.on('connection',ws=>{const send=ws.send;ws.send=function(bytes,...args){wire.push({bytes:Buffer.from(bytes),binary:typeof bytes!=='string'});return send.call(this,bytes,...args);};ws.on('message',(bytes,binary)=>wire.push({bytes:Buffer.from(bytes),binary}));});
  const calls=[],native={snapshot:async()=>({queueEditingVersion:2,revision,ids:['one'],count:1}),mutate:async request=>{calls.push(request);return {status:'updated',revision:'b'.repeat(64)};}};
@@ -38,15 +86,15 @@ test('upgrade proofs cannot be replayed and channel proofs bind both records and
  for(const candidate of [auth.channelProof(token,'client',nonce,offer,reply),auth.channelProof(token,'server',nonce,Buffer.from('changed'),reply),auth.channelProof(token,'server',nonce,offer,Buffer.from('changed'))])assert.equal(auth.equal(candidate,proof),false);
 });
 
-test('refresh, disconnect, stop and capability failure close the bound native context',async t=>{
+test('refresh, stop and capability failure retire the binding while transport loss preserves it',async t=>{
  const {hub,url}=await fixture(t),created=[];let fail=false;
  const c=client(t,url,null,{getNativeHost:async()=>{const host={closed:false,close(){this.closed=true;},snapshot:async()=>({queueEditingVersion:2,revision,ids:['one'],count:1}),mutate:async()=>{if(fail)throw Object.assign(Error('Retired native context'),{code:'native_queue_unsupported'});return {status:'updated',revision};}};created.push(host);return host;}});
  let online=once(c,'online');c.start();await online;assert.equal(created[0].closed,false);
  online=once(c,'online');c.refresh();assert.equal(created[0].closed,true);await online;assert.equal(created[1].closed,false);
  fail=true;await assert.rejects(hub.request(queuePath,'mutate',{threadId:'thread',expectedRevision:revision,kind:'remove',id:'one'}),error=>error.code==='native_queue_unsupported');assert.equal(created[1].closed,true);
  fail=false;online=once(c,'online');c.refresh();await online;
- const offline=once(c,'offline');c.socket.terminate();await offline;assert.equal(created[2].closed,true);
- online=once(c,'online');c.refresh();await online;c.stop();assert.equal(created[3].closed,true);assert.equal(c.nativeHost,null);
+ const offline=once(c,'offline');c.socket.terminate();await offline;assert.equal(created[2].closed,false);
+ online=once(c,'online');c.refresh();await online;assert.equal(created[2].closed,true);c.stop();assert.equal(created[3].closed,true);assert.equal(c.nativeHost,null);
 });
 
 test('a stale factory rejection cannot close the newer connected native context',async t=>{
