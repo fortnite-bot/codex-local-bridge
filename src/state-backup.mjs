@@ -33,8 +33,11 @@ const stateFiles = new Set([
   'supervisors.json',
   'phone-access.cbe'
 ]);
+const preparedRequest = (name) =>
+  /^supervisor-request-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.cbe$/.test(name);
 const allowed = (name) =>
   stateFiles.has(name) ||
+  preparedRequest(name) ||
   /^uploads\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(name) ||
   /^drafts\/[a-f0-9]{64}\.cbe$/.test(name);
 async function digest(file) {
@@ -50,6 +53,11 @@ async function regular(file) {
 }
 async function inventory(root) {
   const files = [];
+  for (const name of await fs.readdir(root))
+    if (preparedRequest(name)) {
+      await regular(path.join(root, name));
+      files.push(name);
+    }
   for (const name of stateFiles) {
     try {
       await regular(path.join(root, name));
@@ -115,8 +123,10 @@ export async function createStateBackup(
     if (error.code !== 'ENOENT') throw error;
   }
   const files = await inventory(runtime);
-  if (files.some((name) => name.startsWith('drafts/')) && !cipher)
-    throw Error('Draft backups require protected storage access.');
+  if (files.some((name) => name.startsWith('drafts/') || preparedRequest(name)) && !cipher)
+    throw Error('Prompt backups require protected storage access.');
+  for (const name of files.filter(preparedRequest))
+    readProtectedFile(path.join(runtime, name), cipher);
   for (const required of [
     'config.json',
     'access-token',
@@ -308,7 +318,7 @@ export async function verifyStateBackup(backup, trustedPublicKey, { cipher } = {
     if (!manifest.files.some((entry) => entry.name === name))
       throw Error('Required state is missing from the backup.');
   for (const name of await fs.readdir(backup))
-    if (!stateFiles.has(name) && !['manifest.json', 'uploads', 'drafts'].includes(name))
+    if (!allowed(name) && !['manifest.json', 'uploads', 'drafts'].includes(name))
       throw Error('Unexpected file in backup storage.');
   for (const entry of manifest.files) {
     if (
@@ -332,8 +342,13 @@ export async function verifyStateBackup(backup, trustedPublicKey, { cipher } = {
   const expected = manifest.files.map((entry) => entry.name).sort();
   if (JSON.stringify(expected) !== JSON.stringify(await inventory(backup)))
     throw Error('Backup inventory does not match its signed manifest.');
-  if (manifest.files.some((entry) => entry.name.startsWith('drafts/')) && !manifest.protection)
-    throw Error('Draft backups require a protected manifest.');
+  if (
+    manifest.files.some(
+      (entry) => entry.name.startsWith('drafts/') || preparedRequest(entry.name)
+    ) &&
+    !manifest.protection
+  )
+    throw Error('Prompt backups require a protected manifest.');
   if (manifest.protection) {
     cipher ||= loadStorageCipher(backup);
     if (

@@ -117,6 +117,7 @@ Static browser build caches are checked on application startup. The current buil
 | `runtime/schedules.json` | Schedule state, message text, and signed revision history. An old restored copy can contain work whose later outcome is missing. |
 | `runtime/schedule-signing-key.pem`, `runtime/schedules.json.unsigned-backup` | Private signing authority and the original unsigned migration snapshot. Protect them as sensitive data; do not delete or publish them. |
 | `runtime/uploads/` | Uploaded images. Pending/native work may still refer to these files. |
+| `runtime/drafts/`, `runtime/supervisor-request-*.cbe` | Encrypted unsent drafts and original prepared worker requests. Consistent backups retain them, including their original delivery identities; restoration does not submit them. |
 | `runtime/phone-read-events.jsonl` | Local read-event metadata including thread identities; not anonymous public telemetry. |
 | `runtime/*.log` | Diagnostics. Review and sanitize before sharing any excerpt. |
 | `runtime/web-builds/` | Static browser assets identified by content-derived build IDs. |

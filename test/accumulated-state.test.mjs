@@ -18,6 +18,7 @@ import { BridgeDrafts } from '../src/editor-drafts.mjs';
 import { createStateBackup, verifyStateBackup, restoreStateBackup } from '../src/state-backup.mjs';
 import { runtimeStorageUsage } from '../src/runtime-storage.mjs';
 import { pruneWebBuilds } from '../src/web-build-retention.mjs';
+import { prepareSupervisorRequest } from '../scripts/chat-supervisor.mjs';
 
 test('accumulated encrypted state survives startup, cache cleanup, compaction and guarded restoration without replay', async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-accumulated-'));
@@ -33,6 +34,12 @@ test('accumulated encrypted state survives startup, cache cleanup, compaction an
   const runtime = path.join(root, 'data');
   fs.mkdirSync(runtime);
   const cipher = loadStorageCipher(runtime, { create: true, protect });
+  const preparedBody = {
+    threadId: 'synthetic_worker',
+    text: 'SYNTHETIC_UNACKNOWLEDGED_FOLLOWUP',
+    requestId: 'original_prepared_request_123'
+  };
+  const prepared = prepareSupervisorRequest(runtime, preparedBody, { cipher });
   fs.writeFileSync(path.join(runtime, 'config.json'), '{}');
   for (const name of ['access-token', 'backend-token'])
     fs.writeFileSync(path.join(runtime, name), crypto.randomBytes(32).toString('base64url'));
@@ -125,6 +132,10 @@ test('accumulated encrypted state survives startup, cache cleanup, compaction an
   await verifyStateBackup(directory, schedules.publicKey, { cipher });
   const restored = path.join(root, 'restored');
   await restoreStateBackup(directory, restored, schedules.publicKey, { cipher });
+  assert.deepEqual(
+    JSON.parse(readProtectedFile(path.join(restored, path.basename(prepared.input)), cipher)),
+    preparedBody
+  );
   assert.equal(
     JSON.parse(fs.readFileSync(path.join(restored, 'config.json'))).restoreReviewRequired,
     true
@@ -138,4 +149,12 @@ test('accumulated encrypted state survives startup, cache cleanup, compaction an
     assert.deepEqual(readProtectedFile(path.join(restored, 'uploads', id), cipher), bytes);
   const recoveredDrafts = new BridgeDrafts({ runtime: restored, cipher });
   for (const [id, draft] of drafts) assert.deepEqual(recoveredDrafts.read(id).draft, draft);
+  const savedInput = fs.readFileSync(prepared.input);
+  fs.writeFileSync(prepared.input, 'SYNTHETIC_PLAINTEXT_DOWNGRADE');
+  await assert.rejects(
+    createStateBackup(runtime, { cipher, version: 'synthetic-accumulated' }),
+    /Plaintext storage downgrade/
+  );
+  assert.equal(fs.readFileSync(prepared.input, 'utf8'), 'SYNTHETIC_PLAINTEXT_DOWNGRADE');
+  fs.writeFileSync(prepared.input, savedInput);
 });

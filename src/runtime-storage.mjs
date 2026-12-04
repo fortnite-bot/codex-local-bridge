@@ -92,7 +92,9 @@ export async function runtimeStorageUsage(runtime, { maxEntries = 20000, maxDept
             : Object.hasOwn(diagnosticBudgets, rel) ||
                 /^(?:web|bridge|guardian|supervisor|backend)\.log(?:\.|$)/.test(rel)
               ? 'diagnostics'
-              : stateNames.has(rel)
+              : stateNames.has(rel) ||
+                  rel.startsWith('drafts/') ||
+                  /^supervisor-request-[a-f0-9-]{36}\.cbe$/.test(rel)
                 ? 'state'
                 : 'other';
         categories[group].bytes += stat.size;
