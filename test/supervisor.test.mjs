@@ -146,6 +146,45 @@ test('partial creation remains uncertain after restart and is never automaticall
   await assert.rejects(recovered.close('main_thread'), /reconcile/);
 });
 
+test('a queued followup retains its intent while the exact running child remains stoppable', async (t) => {
+  const f = fixture(t),
+    group = await f.manager.create(f.body),
+    worker = group.workers[0];
+  await f.manager.prompt(group.parentThreadId, {
+    threadId: worker.threadId,
+    text: 'Synthetic followup',
+    requestId: 'queued_followup_123'
+  });
+  f.service.rpc = {
+    request: async (method, body) =>
+      method === 'thread/read'
+        ? { thread: { id: body.threadId, status: { type: 'active' } } }
+        : {
+            data: [
+              {
+                id: group.workers.find((row) => row.threadId === body.threadId).turnId,
+                status: 'inProgress'
+              }
+            ]
+          }
+  };
+  const current = (await f.manager.list(group.parentThreadId)).data[0].workers[0];
+  assert.equal(current.state, 'queued');
+  assert.equal(current.activeTurnId, worker.turnId);
+  assert.equal(current.statusKnown, true);
+  let stopped;
+  f.service.stop = async (id, turnId) => {
+    stopped = { id, turnId };
+    return { status: 'stop_requested' };
+  };
+  await f.manager.stop(group.parentThreadId, {
+    threadId: current.threadId,
+    turnId: current.activeTurnId
+  });
+  assert.deepEqual(stopped, { id: worker.threadId, turnId: worker.turnId });
+  assert.equal(f.calls.filter((call) => call.method === 'send').length, 1);
+});
+
 test('real thread identity is bound before its first turn can complete', async (t) => {
   const f = fixture(t);
   f.service.create = async (body, { onCreated }) => {
@@ -166,6 +205,30 @@ test('real thread identity is bound before its first turn can complete', async (
     g.workers.map((w) => w.state),
     ['idle', 'idle']
   );
+});
+
+test('Stop acknowledgement preserves a newer native turn and uncertain pending task', async (t) => {
+  const f = fixture(t),
+    group = await f.manager.create(f.body),
+    worker = f.manager.group(group.parentThreadId).workers[0];
+  const old = worker.turnId;
+  f.service.stop = async () => {
+    f.manager.observe({
+      method: 'turn/started',
+      params: { threadId: worker.threadId, turn: { id: 'later_native_turn' } }
+    });
+    return { status: 'stop_requested' };
+  };
+  await f.manager.stop(group.parentThreadId, { threadId: worker.threadId, turnId: old });
+  assert.equal(worker.state, 'running');
+  assert.equal(worker.activeTurnId, 'later_native_turn');
+  worker.state = 'uncertain';
+  worker.pendingTask = { text: 'SYNTHETIC_UNCERTAIN_TASK', requestId: 'original_request_12' };
+  f.service.stop = async () => ({ status: 'stop_requested' });
+  await f.manager.stop(group.parentThreadId, { threadId: worker.threadId, turnId: worker.turnId });
+  assert.equal(worker.state, 'uncertain');
+  assert.equal(worker.pendingTask.text, 'SYNTHETIC_UNCERTAIN_TASK');
+  assert.equal(worker.activeTurnId, null);
 });
 
 test('native status changes stay live but defer disk updates during backup', async (t) => {

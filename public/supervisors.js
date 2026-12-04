@@ -150,11 +150,13 @@ export function installSupervisors({
             ' · ' +
             (worker.waitingForInput
               ? 'Needs input'
-              : worker.statusObserved && worker.state === 'running'
-                ? 'Observed working'
-                : worker.statusKnown === false
-                  ? 'Status unavailable (last known ' + worker.state + ')'
-                  : worker.state)
+              : worker.activeTurnId && worker.state === 'queued'
+                ? 'Running · follow-up queued'
+                : worker.statusObserved && worker.state === 'running'
+                  ? 'Observed working'
+                  : worker.statusKnown === false
+                    ? 'Status unavailable (last known ' + worker.state + ')'
+                    : worker.state)
         );
       section.append(status);
       if (worker.threadId) {
@@ -179,13 +181,13 @@ export function installSupervisors({
           mutating ||
           worker.statusKnown === false ||
           unconfirmed.has(worker.threadId) ||
-          worker.state !== 'running' ||
-          !worker.turnId;
+          !worker.activeTurnId;
         prompt.onclick = () =>
           act('prompt', { threadId: worker.threadId, text: follow.value }, () =>
             drafts.delete(worker.threadId)
           );
-        stop.onclick = () => act('stop', { threadId: worker.threadId, turnId: worker.turnId });
+        stop.onclick = () =>
+          act('stop', { threadId: worker.threadId, turnId: worker.activeTurnId });
         section.append(follow, prompt, stop);
       }
       content.append(section);

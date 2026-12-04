@@ -196,6 +196,8 @@ try {
               slot: n + 1,
               threadId: 'bridge_' + n,
               turnId: 'turn_' + n,
+              activeTurnId: 'turn_' + n,
+              statusKnown: true,
               state: 'running'
             }))
           };
@@ -369,7 +371,18 @@ try {
     true
   );
   team.workers[0].statusObserved = false;
+  team.workers[0].statusKnown = true;
+  team.workers[0].state = 'queued';
+  await push();
+  await page
+    .getByText('Synthetic worker 1 · Running · follow-up queued', { exact: true })
+    .waitFor();
+  assert.equal(
+    await page.getByRole('button', { name: 'Stop subchat', exact: true }).first().isEnabled(),
+    true
+  );
   team.workers[0].state = 'idle';
+  team.workers[0].activeTurnId = null;
   team.workers[0].statusKnown = true;
   await push();
   await page.getByText('Synthetic worker 1 · idle', { exact: true }).waitFor();

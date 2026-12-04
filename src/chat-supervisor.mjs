@@ -21,7 +21,8 @@ export const publicSupervisorGroup = (group) => ({
       previousState,
       waitingForInput,
       statusKnown,
-      statusObserved
+      statusObserved,
+      activeTurnId
     }) => ({
       slot,
       title,
@@ -31,6 +32,7 @@ export const publicSupervisorGroup = (group) => ({
       waitingForInput: waitingForInput === true,
       statusKnown: statusKnown === true,
       statusObserved: statusObserved === true,
+      activeTurnId: statusKnown === true && typeof activeTurnId === 'string' ? activeTurnId : null,
       ...(previousState ? { previousState } : {})
     })
   )
@@ -78,6 +80,7 @@ export class BridgeSupervisor {
       for (const group of this.groups)
         for (const worker of group.workers) {
           worker.statusKnown = false;
+          worker.activeTurnId = null;
           if (['creating', 'starting', 'sending'].includes(worker.state))
             worker.state = 'uncertain';
         }
@@ -134,7 +137,8 @@ export class BridgeSupervisor {
         let state = worker.state,
           turnId = worker.turnId,
           statusKnown = false,
-          statusObserved = false;
+          statusObserved = false,
+          activeTurnId = null;
         try {
           const { thread } = await service.rpc.request(
             'thread/read',
@@ -149,6 +153,11 @@ export class BridgeSupervisor {
           );
           const latest = turns.data?.[0],
             active = latest?.status === 'inProgress' ? latest : null;
+          if (active && thread.status?.type === 'active') {
+            activeTurnId = active.id;
+            turnId = active.id;
+            if (worker.state !== 'uncertain') statusKnown = true;
+          }
           if (worker.state !== 'uncertain' && worker.state !== 'queued') {
             if (active) {
               state = 'running';
@@ -181,7 +190,7 @@ export class BridgeSupervisor {
           JSON.stringify(worker) !== before
         )
           return;
-        Object.assign(worker, { state, turnId, statusKnown, statusObserved });
+        Object.assign(worker, { state, turnId, statusKnown, statusObserved, activeTurnId });
         if (JSON.stringify(worker) !== before) this.changed(group, true);
       })
     ).finally(() => this.reconciliations.delete(group));
@@ -382,13 +391,19 @@ export class BridgeSupervisor {
       if (!worker || !body.turnId || worker.turnId !== body.turnId)
         throw new HttpError(409, 'The subchat turn changed. Refresh before stopping it.');
       const result = await this.service().stop(worker.threadId, body.turnId);
-      worker.state = 'stopped';
+      // An acknowledgement belongs to that exact turn, never a later native
+      // turn or a pending task whose delivery still needs reconciliation.
+      if (worker.turnId === body.turnId) {
+        if (worker.state !== 'uncertain') worker.state = 'stopped';
+        worker.activeTurnId = null;
+      }
       this.changed(group);
       return result;
     });
   }
   unavailable(group, worker) {
     this.observations.set(worker, (this.observations.get(worker) || 0) + 1);
+    worker.activeTurnId = null;
     if (worker.statusKnown !== false) {
       worker.statusKnown = false;
       this.changed(group, true);
@@ -432,6 +447,7 @@ export class BridgeSupervisor {
       worker.statusObserved = false;
       worker.state = 'running';
       worker.turnId = turn?.id || event.params.turnId;
+      worker.activeTurnId = worker.turnId;
       this.changed(group, true);
     } else if (
       event.method === 'turn/completed' &&
@@ -439,6 +455,7 @@ export class BridgeSupervisor {
     ) {
       worker.eventVersion = (worker.eventVersion || 0) + 1;
       worker.waitingForInput = false;
+      worker.activeTurnId = null;
       this.observations.set(worker, (this.observations.get(worker) || 0) + 1);
       worker.statusKnown = worker.state !== 'queued';
       worker.statusObserved = false;
