@@ -39,9 +39,12 @@ export class QueuedMessagesView {
     if(!paging&&headSignature!==this.headSignature){this.extra.clear();this.cursor=queue.nextCursor;this.headSignature=headSignature;}
     else if(!paging&&!this.extra.size)this.cursor=queue.nextCursor;
     const saved=new Map([...(queue.data||[]),...this.extra.values()].map(q=>[q.id,{...q,starting:false}]));
+    const savedClientIds=new Set([...saved.values()].map(q=>q.clientUserMessageId).filter(Boolean));
     for(const [id,q]of this.accepted){
       if(!local)q.awaitingSnapshot=false;
-      if(saved.has(id)){if(!local)this.accepted.delete(id);continue;}
+      // The native projection prefixes its row ID. A native snapshot can
+      // arrive before the send receipt, so also match the durable input ID.
+      if(saved.has(id)||q.clientUserMessageId&&savedClientIds.has(q.clientUserMessageId)){this.accepted.delete(id);continue;}
       if(!local && !q.awaitingSnapshot && !saved.has(id)){this.accepted.delete(id);continue;}
       if(delivered.has(q.clientUserMessageId)){this.accepted.delete(id);continue;}
       if(!saved.has(id))saved.set(id,{...q,starting:!q.awaitingSnapshot});
