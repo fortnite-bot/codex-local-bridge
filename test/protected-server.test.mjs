@@ -23,6 +23,8 @@ import {
 import { readReceiptFile } from '../src/receipt-store.mjs';
 import { localDeviceRequest } from '../scripts/device-control.mjs';
 import { SecureChannel, encryptedProtocol } from '../public/channel-crypto.js';
+import { verifyStateBackup } from '../src/state-backup.mjs';
+import { readProtectedLog } from '../src/protected-logging.mjs';
 
 async function encryptedClient(t, base, token) {
   const ws = new WebSocket(base.replace(/^http/, 'ws') + '/api/live', encryptedProtocol, {
@@ -105,7 +107,10 @@ test(
   { skip: process.platform !== 'win32', timeout: 150000 },
   async (t) => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-protected-server-'));
-    let child;
+    let child,
+      holdNextQueueAdd = false,
+      releaseHeldQueue,
+      heldQueueEntered;
     const backendCalls = [],
       queued = [];
     const backend = new WebSocketServer({ host: '127.0.0.1', port: 0 });
@@ -159,6 +164,12 @@ test(
           };
           queued.push(row);
           result = { queuedSubmission: row };
+          if (holdNextQueueAdd) {
+            holdNextQueueAdd = false;
+            releaseHeldQueue = () => ws.send(JSON.stringify({ id: message.id, result }));
+            heldQueueEntered();
+            return;
+          }
         }
         ws.send(JSON.stringify({ id: message.id, result }));
       })
@@ -379,6 +390,138 @@ test(
       ),
       false
     );
+    // Hold an already-admitted control through journal settlement. Backup must
+    // also wait for its outer device-audit outcome, rather than copying midway.
+    const heldBody = { ...queuedBody, requestId: crypto.randomUUID() },
+      backupBody = { requestId: crypto.randomUUID() },
+      blockedBody = { ...body, requestId: crypto.randomUUID() },
+      heldProof = await proof(target, heldBody),
+      backupProof = await proof('/api/maintenance/backup', backupBody),
+      blockedProof = await proof('/api/schedules', blockedBody),
+      enrollmentChallenge = await (
+        await fetch(base + '/api/devices/challenge', { headers })
+      ).json(),
+      enrollmentKeys = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' }),
+      { kty, crv, x, y } = enrollmentKeys.publicKey.export({ format: 'jwk' }),
+      enrollmentFields = {
+        publicJwk: { kty, crv, x, y },
+        name: 'Concurrent browser',
+        fingerprint: null
+      },
+      enrollment = {
+        challengeId: enrollmentChallenge.challengeId,
+        ...enrollmentFields,
+        signature: crypto
+          .sign(
+            'sha256',
+            Buffer.from(
+              canonicalDevicePayload({ ...enrollmentChallenge.payload, ...enrollmentFields })
+            ),
+            { key: enrollmentKeys.privateKey, dsaEncoding: 'ieee-p1363' }
+          )
+          .toString('hex')
+      };
+    const operatorChallenge = await (
+        await fetch(base + '/api/devices/operator/challenge', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ action: 'revoke', deviceId: marker.deviceId })
+        })
+      ).json(),
+      operatorCommit = {
+        nonce: operatorChallenge.nonce,
+        signature: crypto
+          .sign(null, Buffer.from(canonicalDevicePayload(operatorChallenge.payload)), signingKey)
+          .toString('hex')
+      };
+    const entered = new Promise((resolve) => {
+      heldQueueEntered = resolve;
+    });
+    holdNextQueueAdd = true;
+    const heldControl = fetch(base + target, {
+      method: 'POST',
+      headers: { ...headers, 'X-Bridge-Device-Proof': JSON.stringify(heldProof) },
+      body: JSON.stringify(heldBody)
+    });
+    heldControl.catch(() => {});
+    let enterTimer;
+    await Promise.race([
+      entered,
+      new Promise((_, reject) => {
+        enterTimer = setTimeout(
+          () => reject(Error('Held fixture queue call did not arrive.')),
+          5000
+        );
+      })
+    ]).finally(() => clearTimeout(enterTimer));
+    const backupRequest = fetch(base + '/api/maintenance/backup', {
+      method: 'POST',
+      headers: { ...headers, 'X-Bridge-Device-Proof': JSON.stringify(backupProof) },
+      body: JSON.stringify(backupBody)
+    });
+    backupRequest.catch(() => {});
+    let busy = false;
+    for (let deadline = Date.now() + 5000; Date.now() < deadline;) {
+      busy = (await (await fetch(base + '/api/status', { headers })).json()).maintenance;
+      if (busy) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(busy, true);
+    const auditBefore = fs.readFileSync(path.join(runtime, 'device-audit.jsonl')),
+      registryBefore = fs.readFileSync(path.join(runtime, 'devices.json'));
+    for (const [pathName, value, extra] of [
+      ['/api/schedules', blockedBody, { 'X-Bridge-Device-Proof': JSON.stringify(blockedProof) }],
+      ['/api/devices/enroll', enrollment, {}],
+      ['/api/devices/operator/commit', operatorCommit, {}]
+    ]) {
+      const response = await fetch(base + pathName, {
+        method: 'POST',
+        headers: { ...headers, ...extra },
+        body: JSON.stringify(value)
+      });
+      assert.equal(response.status, 503);
+      assert.deepEqual(fs.readFileSync(path.join(runtime, 'device-audit.jsonl')), auditBefore);
+      assert.deepEqual(fs.readFileSync(path.join(runtime, 'devices.json')), registryBefore);
+    }
+    releaseHeldQueue();
+    const heldResponse = await heldControl;
+    assert.equal(heldResponse.status, 200);
+    await heldResponse.json();
+    const backupResponse = await backupRequest,
+      backupResult = await backupResponse.json();
+    assert.equal(backupResponse.status, 200, JSON.stringify(backupResult));
+    const backupDirectory = path.join(runtime, 'backups', backupResult.backupId);
+    await verifyStateBackup(
+      backupDirectory,
+      trustedPublicKey.export({ format: 'pem', type: 'spki' }),
+      { cipher }
+    );
+    const snapshotEntries = readProtectedLog(
+        path.join(backupDirectory, 'device-audit.jsonl'),
+        cipher
+      )
+        .toString('utf8')
+        .trimEnd()
+        .split('\n')
+        .map((line) => JSON.parse(line)),
+      heldIntent = snapshotEntries.find(
+        (entry) => entry.kind === 'action' && entry.proof.payload.requestId === heldBody.requestId
+      );
+    assert.ok(heldIntent);
+    assert.ok(
+      snapshotEntries.some(
+        (entry) =>
+          entry.kind === 'outcome' &&
+          entry.authorization === heldIntent.hash &&
+          entry.state === 'complete'
+      )
+    );
+    assert.equal(
+      readReceiptFile(path.join(backupDirectory, 'receipts.jsonl'), { cipher }).entries.get(
+        heldBody.requestId
+      ).state,
+      'complete'
+    );
     const challenge = await (
         await fetch(base + '/api/devices/operator/challenge', {
           method: 'POST',
@@ -403,7 +546,7 @@ test(
       localDeviceRequest(runtime, target, { ...queuedBody, requestId: crypto.randomUUID() }),
       /was revoked/
     );
-    assert.equal(queued.length, 1);
+    assert.equal(queued.length, 2);
     assert.equal(
       (await fetch(base + '/api/schedules', { headers })).status,
       200,

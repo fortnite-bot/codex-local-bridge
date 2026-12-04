@@ -45,6 +45,8 @@ const { version } = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 
 const { accessToken, backendToken } = secrets();
 const journal = new Journal(path.join(RUNTIME,restoreBlocked?'guarded-receipts-unused':'receipts.jsonl'),{autoCompact:!restoreBlocked,cipher:storageCipher});
 const clients = new Set();
+const browserMutations=new Set(),browserMutationContext=Symbol('browserMutation');
+let activeMaintenanceMutation;
 const streamId = crypto.randomUUID();
 let streamRevision = 0;
 const nextRevision = () => ++streamRevision;
@@ -113,7 +115,7 @@ if(!restoreBlocked)try {
   scheduler.on('changed', params => publish({ method: 'bridge/schedulesChanged', params }));
   scheduler.on('fault', error => { schedulerError = error.message; scheduler.stop(); console.error('Schedule storage error: ' + error.message); });
 } catch (e) { schedulerError = e.message; console.error('Schedule delivery disabled: ' + e.message); }
-const maintenance=new StateMaintenance({runtime:RUNTIME,cipher:storageCipher,journal,scheduler,service:()=>service,version,restoreBlocked,pendingBackground:()=>[...nativeFallback.pending.values()]});
+const maintenance=new StateMaintenance({runtime:RUNTIME,cipher:storageCipher,journal,scheduler,service:()=>service,version,restoreBlocked,pendingBackground:()=>[...nativeFallback.pending.values(),...[...browserMutations].filter(operation=>operation!==activeMaintenanceMutation)]});
 let deviceAttribution;
 if(!restoreBlocked&&scheduler){
   scheduler.storage.export();
@@ -208,7 +210,19 @@ function checkOrigin(req) {
 function deviceSession(req){const auth=authorized(req);if(!auth)throw new HttpError(401,'Sign in.');return auth==='cookie'?sessionCodec.deviceSession(requestCookie(req)):crypto.createHmac('sha256',accessToken).update('device-session-bearer-v1\0'+req.headers.authorization).digest('hex');}
 function headerProof(req){const value=req.headers['x-bridge-device-proof'];if(value===undefined)return undefined;if(typeof value!=='string'||value.length>4096)throw new HttpError(400,'Invalid device proof.');try{return JSON.parse(value);}catch{throw new HttpError(400,'Invalid device proof.');}}
 function revokeConnections(id){for(const client of clients)if(client.deviceId===id)client.close?.();}
-async function dispatch(req,method,url,getBody,transport={}){
+function dispatch(req,method,url,getBody,transport={}){
+  if(method!=='GET'&&maintenance.busy)return Promise.reject(new HttpError(503,'Bridge state maintenance is running. Try again after it completes.'));
+  // Register before any async body read or proof write can run. Maintenance
+  // drains the entire request, including its audit outcome after journal.run.
+  const operation=Promise.resolve().then(()=>dispatchVerified(req,method,url,getBody,{...transport,mutationPromise:operation}));
+  if(method!=='GET'){
+    browserMutations.add(operation);
+    operation.then(()=>browserMutations.delete(operation),()=>browserMutations.delete(operation));
+  }
+  return operation;
+}
+async function dispatchVerified(req,method,url,getBody,transport={}){
+  if(method!=='GET'&&maintenance.busy)throw new HttpError(503,'Bridge state maintenance is running. Try again after it completes.');
   if(restoreBlocked)return dispatchAction(req,method,url,getBody);
   const session=deviceSession(req),actualOrigin=origin(req),target=url.pathname+url.search;
   if(deviceAttribution&&config.publicOrigin)deviceAttribution.origins.add(config.publicOrigin);
@@ -232,6 +246,7 @@ async function dispatch(req,method,url,getBody,transport={}){
   if(!proof)throw new HttpError(403,'Pair and approve this browser in Devices before using controls.','device_pairing_required');
   const actor=deviceAttribution.verify(session,{proof,method,path:target,body:value,binary:transport.binary,origin:actualOrigin}),scoped=Object.create(req);
   Object.defineProperty(scoped,'deviceActor',{value:actor});transport.onActor?.(actor);
+  Object.defineProperty(scoped,browserMutationContext,{value:transport.mutationPromise});
   const priorReceipt=value.requestId?journal.entries.get(value.requestId):null;
   let result;
   try{
@@ -251,7 +266,13 @@ async function dispatchAction(req, method, url, getBody) {
   }
   if(method!=='GET'&&maintenance.busy)throw new HttpError(503,'Bridge state maintenance is running. Try again after it completes.');
   if(method==='POST'&&url.pathname==='/api/uploads'){const value=await getBody();return uploadImage(value.binary);}
-  if(method==='POST'&&/^\/api\/maintenance\/(backup|compact)$/.test(url.pathname)){const body=await getBody();return maintenance.run(body.requestId,url.pathname.split('/').at(-1),{client:clientSurface(req)});}
+  if(method==='POST'&&/^\/api\/maintenance\/(backup|compact)$/.test(url.pathname)){
+    const body=await getBody();
+    if(maintenance.busy)throw new HttpError(503,'Bridge state maintenance is running. Try again after it completes.');
+    activeMaintenanceMutation=req[browserMutationContext];
+    try{return await maintenance.run(body.requestId,url.pathname.split('/').at(-1),{client:clientSurface(req)});}
+    finally{activeMaintenanceMutation=undefined;}
+  }
   if (url.pathname === '/api/status' && method === 'GET') return {
     hostname: os.hostname(), backendReady: Boolean(rpc?.ready), backendPid: backendState?.pid,
     backendError: rpc?.ready ? null : backendError, workspaces: config.workspaces,
