@@ -1,6 +1,6 @@
 # Working on Codex Local Bridge
 
-Read `README.md` for scope, `docs/ARCHITECTURE.md` for the component map, and `docs/COMPATIBILITY.md` for native contracts. `docs/PROJECT-MATURITY.md` retains the full project audit; update affected evidence and remaining work when resolving an item. Keep the matching checkbox dispositions in `todo.md` synchronized; checked means the documented scope is addressed or justified as not applicable, not an unrestricted integration guarantee.
+Read `README.md` for scope, `docs/ARCHITECTURE.md` for the component map, and `docs/COMPATIBILITY.md` for native contracts. `docs/PROJECT-MATURITY.md` retains the full project audit and its closeout; update affected evidence when changing behavior. The temporary execution checklist was retired after the audit. Document ongoing limits without turning them into unsupported integration guarantees.
 
 ## Development
 

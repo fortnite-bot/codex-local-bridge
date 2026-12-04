@@ -11,10 +11,21 @@ export class Journal {
   constructor(file) {
     this.file = file; this.entries = new Map(); this.inflight = new Map(); this.writing = Promise.resolve();
     if (fs.existsSync(file)) {
-      for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
-        if (!line) continue;
+      for (const [index, line] of fs.readFileSync(file, 'utf8').split('\n').entries()) {
+        if (!line.trim()) continue;
         let e;
-        try { e = JSON.parse(line); } catch { continue; }
+        try { e = JSON.parse(line); } catch {
+          throw new Error(`Receipt storage is damaged at line ${index + 1}. Reconcile delivery history before restoring a consistent backup; do not delete receipts to retry.`);
+        }
+        // Losing a pending identity can repeat a real agent action. Treat
+        // malformed storage as unavailable, never as an empty receipt history.
+        if (!e || Array.isArray(e) || typeof e !== 'object' ||
+            typeof e.id !== 'string' || !/^[a-zA-Z0-9_-]{16,100}$/.test(e.id) ||
+            typeof e.fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(e.fingerprint) ||
+            typeof e.operation !== 'string' || !e.operation ||
+            !['pending', 'complete', 'uncertain'].includes(e.state)) {
+          throw new Error(`Receipt storage has an invalid record at line ${index + 1}. Reconcile delivery history before restoring a consistent backup.`);
+        }
         this.entries.set(e.id, e);
       }
     }

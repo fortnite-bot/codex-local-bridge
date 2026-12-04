@@ -4,6 +4,17 @@ This file records user-facing changes beginning with the repository-maturity wor
 
 ## Unreleased
 
+### Fixed
+
+- Damaged delivery receipt records now stop journal recovery with an actionable error instead of silently disappearing. Reconcile native delivery history and restore consistent state before restarting; deleting receipts to retry can duplicate real work.
+- The status endpoint reports the root package version instead of a separate hardcoded value.
+- Source/privacy checks inspect nonignored new files before staging, rather than overlooking them.
+
+### Verification
+
+- Added a consistent receipt/schedule/upload backup restoration test proving that completed and uncertain sends are not replayed. This does not establish whole-installation or native-account rollback.
+- Added editor formatting defaults and completed the repository audit. Retired the temporary execution checklist; evidence and ongoing limits remain in the maturity register.
+
 ### Added
 
 - Account-free verification through `npm run check`, covering source/privacy policy, JavaScript syntax, local documentation targets, and the automated suite.
@@ -20,9 +31,4 @@ This file records user-facing changes beginning with the repository-maturity wor
 - The managed installer includes the documentation, project license, security policy, and contribution guide.
 - Revocation guidance accounts for startup entries, the PowerShell guardian, and the supervisor restoring the web service or private route.
 
-### Fixed
-
-- The status endpoint reports the root package version instead of a separate hardcoded value.
-- Source/privacy checks inspect nonignored new files before staging, rather than overlooking them.
-
-For validation evidence and remaining Windows, upstream, device, and operational limits, see the [maturity checklist](PROJECT-MATURITY.md). No native queue opt-in, permission, delivery, or ownership semantics were intentionally changed in this revision.
+For validation evidence and ongoing Windows, upstream, device, and operational limits, see the [maturity register](PROJECT-MATURITY.md). Native queue opt-ins, permissions and ownership are unchanged; damaged receipt storage now deliberately blocks recovery rather than risking duplicate delivery.

@@ -1,5 +1,7 @@
 # Contributing
 
+Use the repository's `.editorconfig` for new edits and preserve existing local style. It matches Git's LF defaults and CRLF Windows scripts; this is not a request to reformat unrelated files. Review shared validation/queue rules before adding a second implementation. The maintained maturity register records audit results and support limits; the temporary execution checklist has been retired.
+
 The repository owner maintains the current default branch. Use issues for reproducible bugs and focused proposals, and pull requests for reviewable changes. There is no guaranteed response time or separately supported release line. Report security issues through [SECURITY.md](SECURITY.md).
 
 Start with the [architecture map](docs/ARCHITECTURE.md), [configuration reference](docs/CONFIGURATION.md), and [compatibility boundaries](docs/COMPATIBILITY.md). The [maturity checklist](docs/PROJECT-MATURITY.md) records evidence and outstanding work; use its stable item IDs when a change resolves a finding.

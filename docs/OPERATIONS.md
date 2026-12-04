@@ -28,6 +28,7 @@ The background supervisor maintains a local health stream, attempts web recovery
 | --- | --- |
 | Setup reports an invalid or missing executable | Check the absolute `--codex` path and architecture against the installed official extension. An upstream update may move it. Setup does not replace an existing config file. |
 | Configuration cannot be read or parsed | Inspect the active `runtime/config.json` locally, check valid JSON and the [configuration reference](CONFIGURATION.md), and restore the intended fields without publishing the file. |
+| Receipt storage is damaged or has an invalid record | Delivery is intentionally blocked rather than treating missing identities as unsent work. Preserve the file, reconcile pending actions against native history, and restore a consistent receipt/schedule snapshot. Do not remove the offending line or delete the journal just to retry. |
 | Web service does not start | Inspect `runtime/bridge.err.log` for a source launch, or `runtime/web.log` and `runtime/supervisor.log` for a managed launch. Check the configured port before starting another instance. |
 | A port belongs to another process | Identify that process before changing anything. Use a coordinated alternative configuration; do not kill an unrelated process or repeatedly start Bridge. |
 | Web page loads but Codex stays reconnecting | Inspect `runtime/backend.log`, executable availability, and the existing Codex process. Recovery deliberately avoids replacing a live engine when identity/readiness is uncertain. |
@@ -68,7 +69,9 @@ There is no automated whole-installation rollback command or validated universal
 | `runtime/native-adapters/`, engine/editor copies, process records | Installation-specific integration and recovery state; not portable source artifacts. |
 | Codex/VS Code's own storage | Native conversations, drafts, and queues outside Bridge's runtime; a Bridge backup is not a complete native-account backup. |
 
-The project has no general automatic retention policy, full backup pipeline, or verified restore command. Some supervisor/web log files rotate, but that is not a policy for receipts, schedules, uploads, or all diagnostics. Choose retention deliberately; do not delete live referenced data or receipts just to reduce disk usage.
+The project has no general automatic deletion policy or whole-installation restore command. Some supervisor/web log files rotate, but receipts, schedules and uploads are retained rather than automatically deleting delivery knowledge or referenced photos. Choosing a shorter retention period requires operator reconciliation first.
+
+The [storage restore regression](../test/storage-restore.test.mjs) copies a settled, consistent synthetic snapshot and opens it through the real journal/scheduler. It verifies exact photo bytes, recovered completed status, unknown status for uncertain dispatch, and zero replay. Malformed receipt snapshots are rejected without modifying the file or printing its contents. This verifies application-state recovery, not restoration of native Codex/VS Code storage, Windows startup tasks or a running installation. A backup older than actual native work still needs reconciliation before automatic delivery is enabled.
 
 Take any consistency-sensitive backup during controlled downtime and protect it as sensitive data. Test restoration in isolation before trusting it. Restore/reconcile schedules and receipts together against actual native history; stale snapshots can omit knowledge of completed work. Do not start automatic delivery from an old backup without that review. The [maturity checklist](PROJECT-MATURITY.md) tracks remaining restoration and retention work.
 
