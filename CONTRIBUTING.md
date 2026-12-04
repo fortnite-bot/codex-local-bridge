@@ -92,6 +92,8 @@ Keep changes focused. Explain the problem, resulting behavior, relevant tradeoff
 
 A native integration change should state its capability and upstream assumptions. Record exact versions and a synthetic scenario for any live compatibility claim. Test the relevant native workflow after upstream integration changes; account-free fixtures alone do not establish native-version compatibility.
 
+Dependabot groups only minor/patch formatting and Node type-definition updates. Runtime/protocol dependencies, Playwright, build tools, major changes and pinned Actions remain separately reviewable. Follow [GitHub's grouping reference](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference#groups); grouping does not authorize automatic merging or replace the required checks. A protocol, encryption, native adapter or bundled-runtime update needs its relevant compatibility, package and browser evidence in addition to the normal suite.
+
 Use synthetic chat IDs, reserved example domains, and temporary directories. Do not commit runtime files, account exports, local configuration, logs, personal device names, pairing links, or conversation screenshots. Public bug reports should contain the smallest sanitized reproduction and an account-free test when possible. Scan source and history with redacted Gitleaks output as described in the [release checklist](docs/RELEASE.md).
 
 AI-assisted work follows the same requirements: verify APIs and dependencies, read the resulting changes, test intended behavior, and provide evidence for completion claims. Use [AGENTS.md](AGENTS.md) as the repository entry point for agents; avoid pasting private chat logs or unverified generated reports into documentation.

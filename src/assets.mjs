@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {ROOT,RUNTIME} from './config.mjs';
+import {pruneWebBuilds,createBuildLease} from './web-build-retention.mjs';
 export const assets={
   '/device-identity.js':['device-identity.js','text/javascript'],
   '/device-fingerprint.js':['device-fingerprint.js','text/javascript'],
@@ -35,8 +36,10 @@ for(const [file,buffer]of Object.entries(assetContents)){
   text=text.replaceAll('__BRIDGE_BUILD__',buildId).replace('__BRIDGE_SHELL_PATHS__',JSON.stringify(shellPaths.map(p=>p+'?v='+buildId)));
   fs.writeFileSync(path.join(buildDir,file),text);
 }
+const renewBuildLease=createBuildLease(buildRoot);
+try{pruneWebBuilds(buildRoot,buildId,Object.keys(assetContents));}catch{/* Cache retention must not prevent startup; durable state is never touched. */}
 export function staticAsset(pathname,version=buildId) {
   const file=assets[pathname]?.[0];
   if(!file || !/^[0-9a-f]{20}$/.test(version))return null;
-  try{return fs.readFileSync(path.join(buildRoot,version,file));}catch{return null;}
+  try{const bytes=fs.readFileSync(path.join(buildRoot,version,file));renewBuildLease(version);return bytes;}catch{return null;}
 }
