@@ -9,6 +9,7 @@
 - Preserve client signatures alongside a server-signed encrypted audit with public verification and bounded capacity. Labels and optional fingerprint claims remain untrusted; this is browser-key attribution, not proof of a person or unique physical device.
 - Retain browser identity across ordinary cookie renewal and reconnects. Clearing browser storage requires new pairing. Existing native editor sessions and their ownership remain separate.
 - Include device evidence in guarded backups and use signed local maintenance requests. See [Browser attribution](DEVICE-ATTRIBUTION.md) before upgrading: older unsigned browser clients must refresh and pair before using controls.
+- Drain complete browser mutations, including their signed outcomes, before backup or compaction. New controls and enrollment changes wait until maintenance finishes.
 
 ## 0.3.0-alpha.1
 
