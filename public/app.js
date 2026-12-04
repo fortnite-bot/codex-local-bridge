@@ -441,6 +441,7 @@ function openSchedule(job = null) {
   $('schedule-mode').value = job?.mode || 'queue';
   $('schedule-zone').textContent = `Time zone: ${timeZone}`;
   $('save-schedule').textContent = job ? 'Save changes' : 'Schedule';
+  $('save-schedule').disabled=false;
   $('schedule-error').hidden = true; scheduleExplanation();
   $('schedule-dialog').showModal(); $('schedule-message').focus();
 }
