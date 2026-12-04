@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import QRCode from 'qrcode';
-import {uploadImage,imageLimit} from './uploads.mjs';
+import {uploadImage,imageLimit,configureUploadStorage,readUploadedImage} from './uploads.mjs';
 import { ROOT, RUNTIME, loadConfig, secrets, delay } from './config.mjs';
 import { connectBackend } from './backend.mjs';
 import { BridgeService, checkId, limitOutput } from './service.mjs';
@@ -28,12 +28,20 @@ import {ScheduleStore} from './schedule-integrity.mjs';
 import {AttentionIndex} from './attention.mjs';
 import {StateMaintenance} from './state-maintenance.mjs';
 import {AutomaticMaintenance} from './automatic-maintenance.mjs';
+import {openPromptStorage} from './prompt-storage.mjs';
+import {acquireStorageStartup} from './storage-startup.mjs';
+import {loadStorageCipher} from './protected-storage.mjs';
+import {installProtectedLogging,appendProtectedLog} from './protected-logging.mjs';
 
 const config = loadConfig();
 const restoreBlocked=config.restoreReviewRequired===true||fs.existsSync(path.join(RUNTIME,'restore-review.json'));
+const storageStartup=await acquireStorageStartup(RUNTIME,config);
+process.once('exit',()=>storageStartup.release());
+const storageCipher=restoreBlocked?undefined:loadStorageCipher(RUNTIME,{create:true});
+if(storageCipher){installProtectedLogging(RUNTIME,storageCipher);await openPromptStorage(RUNTIME,{cipher:storageCipher});configureUploadStorage(storageCipher);}
 const { version } = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 const { accessToken, backendToken } = secrets();
-const journal = new Journal(path.join(RUNTIME, 'receipts.jsonl'),{autoCompact:!restoreBlocked});
+const journal = new Journal(path.join(RUNTIME,restoreBlocked?'guarded-receipts-unused':'receipts.jsonl'),{autoCompact:!restoreBlocked,cipher:storageCipher});
 const clients = new Set();
 const streamId = crypto.randomUUID();
 let streamRevision = 0;
@@ -82,17 +90,17 @@ const nativeFallback=new NativeQueueFallback({editorQueue,journal,service:()=>se
 let scheduler, schedulerError = null;
 let recovery, shuttingDown=false;
 const scheduledEditor=new ScheduledEditor({
-  file:path.join(RUNTIME,'scheduled-editor-starts.json'),
+  file:path.join(RUNTIME,'scheduled-editor-starts.json'),cipher:storageCipher,
   hasOwner:id=>ownerHub.routes.has(id),
   workspace:async id=>{
     if(rpc?.ready){const {thread}=await rpc.request('thread/read',{threadId:id,includeTurns:false});if(thread?.cwd)return thread.cwd;}
     return config.workspaces[0];
   }
 });
-try {
+if(!restoreBlocked)try {
   scheduler = new MessageScheduler({
     file: path.join(RUNTIME, 'schedules.json'),
-    storage:new ScheduleStore(path.join(RUNTIME,'schedules.json'),path.join(RUNTIME,'schedule-signing-key.pem')),
+    storage:new ScheduleStore(path.join(RUNTIME,'schedules.json'),path.join(RUNTIME,'schedule-signing-key.pem'),{cipher:storageCipher}),
     ready: () => Boolean(service && rpc?.ready && !schedulerError),
     prepare:async job=>{await scheduledEditor.prepare(job);},
     receipt: id => journal.entries.get(id),
@@ -103,7 +111,7 @@ try {
   scheduler.on('changed', params => publish({ method: 'bridge/schedulesChanged', params }));
   scheduler.on('fault', error => { schedulerError = error.message; scheduler.stop(); console.error('Schedule storage error: ' + error.message); });
 } catch (e) { schedulerError = e.message; console.error('Schedule delivery disabled: ' + e.message); }
-const maintenance=new StateMaintenance({runtime:RUNTIME,journal,scheduler,service:()=>service,version,restoreBlocked,pendingBackground:()=>[...nativeFallback.pending.values()]});
+const maintenance=new StateMaintenance({runtime:RUNTIME,cipher:storageCipher,journal,scheduler,service:()=>service,version,restoreBlocked,pendingBackground:()=>[...nativeFallback.pending.values()]});
 const automaticMaintenance=new AutomaticMaintenance(maintenance,{enabled:config.automaticBackups!==false});
 const cookieName = 'codex_bridge';
 const sessionSeconds=365*86400;
@@ -206,7 +214,7 @@ async function dispatch(req, method, url, getBody) {
     backendError: rpc?.ready ? null : backendError, workspaces: config.workspaces,
     publicOrigin: config.publicOrigin || null, version, buildId,
     timeZone: DEFAULT_TIME_ZONE, serverNow: new Date().toISOString(), schedulerError,
-    restoreReviewRequired:restoreBlocked,maintenance:maintenance.busy,receiptMaintenanceError:journal.maintenanceError||null,automaticBackupError:automaticMaintenance.error,lastAutomaticBackupAt:automaticMaintenance.lastBackupAt||null
+    restoreReviewRequired:restoreBlocked,maintenance:maintenance.busy,storageProtection:storageCipher?{encrypted:true,format:'protobuf-aes256gcm-v1'}:null,receiptMaintenanceError:journal.maintenanceError||null,automaticBackupError:automaticMaintenance.error,lastAutomaticBackupAt:automaticMaintenance.lastBackupAt||null
   };
   if(url.pathname==='/api/schedules/audit'&&method==='GET'){requireScheduler();return scheduler.storage.export();}
   if (url.pathname === '/api/schedules' && method === 'GET') {
@@ -261,7 +269,7 @@ async function dispatch(req, method, url, getBody) {
     const detail = await service.read(match[1], url.searchParams.get('cursor'));
     const revision = nextRevision();
     const client = clientSurface(req);
-    if (client.surface !== 'other_client') fs.appendFileSync(path.join(RUNTIME, 'phone-read-events.jsonl'), JSON.stringify({ at: new Date().toISOString(), threadId: match[1], itemCount: detail.items.length, controlled: detail.controlled, client }) + '\n', { mode: 0o600 });
+    if (client.surface !== 'other_client') appendProtectedLog(path.join(RUNTIME, 'phone-read-events.jsonl'), JSON.stringify({ at: new Date().toISOString(), threadId: match[1], itemCount: detail.items.length, controlled: detail.controlled, client }) + '\n',storageCipher);
     return { ...detail, revision, streamId };
   }
   if (method === 'POST') {
@@ -387,9 +395,9 @@ export const server = http.createServer(async (req, res) => {
   }
 });
 
-const ownerHub=new OwnerHub(server,backendToken,{statusFile:path.join(RUNTIME,'native-owners.json')});
+const ownerHub=new OwnerHub(server,backendToken,{statusFile:restoreBlocked?undefined:path.join(RUNTIME,'native-owners.json'),cipher:storageCipher});
 ownerHub.on('routeChanged',()=>{scheduler?.arm();attention.invalidate();});
-const editorHosts=new EditorHostHub(server,backendToken,{allowedQueueFiles:editorQueueFiles,serverQueues:config.nativeServerQueue===true});
+const editorHosts=new EditorHostHub(server,backendToken,{allowedQueueFiles:editorQueueFiles,serverQueues:config.nativeServerQueue===true,protectedUploads:true,readUpload:id=>readUploadedImage(id,{cipher:storageCipher,allowRemote:false})});
 editorHosts.on('serverQueueObserved',id=>threadStreams.queueChanged(id));
 if(config.nativeServerQueue===true)editorHosts.restoreServerQueues(journal.entries.values());
 ownerHub.on('routeChanged',id=>{if(config.nativeServerQueue===true&&editorHosts.requestedServerQueues.has(id))editorHosts.observeServerQueue(id).catch(()=>{});});
@@ -418,6 +426,7 @@ server.on('error', e => {
   process.exitCode = 1;
 });
 server.listen(config.webPort, config.webHost, async () => {
+  storageStartup.release();
   fs.writeFileSync(path.join(RUNTIME, 'bridge.json'), JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }), { mode: 0o600 });
   console.log(`Codex Bridge listening on ${config.webHost}:${config.webPort}.`);
   if(restoreBlocked){backendError='Restored state requires delivery reconciliation. Automatic recovery is disabled.';console.error(backendError);return;}

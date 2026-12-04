@@ -16,7 +16,7 @@ class EditorHostClient extends EventEmitter {
     const generation=++this.generation;
     const config=await this.getConnection(),url=new URL(config.url);
     if(url.protocol!=='ws:'||!['127.0.0.1','[::1]','localhost'].includes(url.hostname)||url.pathname!==auth.endpoint||url.search||url.hash||url.username||url.password||typeof config.token!=='string'||!config.token)throw Error('Invalid local editor channel configuration');
-    const {SecureChannel,encryptedProtocol}=await this.loadChannel();let nativeHost,writable=false,queueEditingVersion=0,serverQueueVersion=0,nativeDispatchVersion=0,nativeAdmissionVersion=0;
+    const {SecureChannel,encryptedProtocol}=await this.loadChannel();let nativeHost,writable=false,queueEditingVersion=0,serverQueueVersion=0,nativeDispatchVersion=0,nativeAdmissionVersion=0,protectedUploadsVersion=0;
     const nativeKey=JSON.stringify([config.queuePath,String(config.version||'')]);
     try{
       if(!this.started||generation!==this.generation)return;
@@ -30,16 +30,29 @@ class EditorHostClient extends EventEmitter {
       serverQueueVersion=writable&&capabilities.serverQueueVersion===1&&typeof nativeHost.serverQueueInfo==='function'&&typeof nativeHost.observeServerQueue==='function'?1:0;
       nativeDispatchVersion=writable&&capabilities.nativeDispatchVersion===1&&typeof nativeHost.dispatch==='function'?1:0;
       nativeAdmissionVersion=writable&&capabilities.nativeAdmissionVersion===2&&typeof nativeHost.admit==='function'?2:0;
+      protectedUploadsVersion=writable&&capabilities.protectedUploadsVersion===1?1:0;
     }catch{this.releaseHost(nativeHost);}
     if(!this.started||generation!==this.generation){this.releaseHost(nativeHost);return;}
     const channel=new SecureChannel('client'),offer=Buffer.from(await channel.offer()),headers=auth.upgradeHeaders(config.token),nonce=headers['x-bridge-editor-nonce'];
     if(!this.started||generation!==this.generation){this.releaseHost(nativeHost);return;}
-    const ws=this.socket=new this.WebSocketClass(url.href,encryptedProtocol,{headers,maxPayload:512*1024,perMessageDeflate:false});
-    let reply,authenticated=false,online=false,pending=0,decoding=0,receiving=Promise.resolve();
+    const ws=this.socket=new this.WebSocketClass(url.href,encryptedProtocol,{headers,maxPayload:18*1024*1024,perMessageDeflate:false});
+    let reply,authenticated=false,online=false,pending=0,decoding=0,receiving=Promise.resolve(),uploadSequence=0;const uploadPending=new Map();
     const deadline=setTimeout(()=>{if(!online)ws.terminate();},10000);deadline.unref();
     const send=async frame=>{if(ws.readyState!==1||ws.bufferedAmount>1024*1024)throw Error('Editor channel closed');const bytes=await channel.seal(frame);if(ws.readyState!==1)throw Error('Editor channel closed');ws.send(bytes);};
     ws.on('open',()=>ws.send(offer));ws.on('error',()=>ws.terminate());
-    ws.on('close',()=>{clearTimeout(deadline);if(this.socket!==ws)return;this.socket=null;this.emit('offline');this.schedule();});
+    ws.on('close',()=>{clearTimeout(deadline);for(const entry of uploadPending.values()){clearTimeout(entry.timer);entry.reject(Object.assign(Error('Protected image connection closed.'),{code:'native_queue_unavailable'}));}uploadPending.clear();if(this.socket!==ws)return;this.socket=null;this.emit('offline');this.schedule();});
+    const readImages=async(ids,requestId)=>{
+      if(!Array.isArray(ids)||ids.length>4||new Set(ids).size!==ids.length||ids.some(id=>typeof id!=='string'||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)))throw Object.assign(Error('Invalid image IDs.'),{code:'invalid_native_queue_operation'});
+      const images=[];
+      for(const uploadId of ids){
+        const image=await new Promise((resolve,reject)=>{
+          const id=++uploadSequence,timer=setTimeout(()=>{uploadPending.delete(id);reject(Object.assign(Error('Protected image timed out.'),{code:'native_queue_unavailable'}));},15000);
+          uploadPending.set(id,{uploadId,resolve,reject,timer});send({type:'upload',id,requestId,uploadId}).catch(()=>{clearTimeout(timer);uploadPending.delete(id);reject(Object.assign(Error('Protected image connection closed.'),{code:'native_queue_unavailable'}));});
+        });
+        images.push({id:uploadId,src:'data:'+image.mime+';base64,'+Buffer.from(image.binary).toString('base64')});
+      }
+      return images;
+    };
     const handleRequest=async frame=>{
       try{
         if(!writable)throw Object.assign(Error('Native queue controls are unavailable.'),{code:'native_queue_unsupported',status:409});
@@ -47,7 +60,7 @@ class EditorHostClient extends EventEmitter {
         if(serverMethod&&serverQueueVersion!==1)throw Object.assign(Error('Native server queue observation is unavailable.'),{code:'native_queue_unavailable'});
         if(frame.method==='dispatch'&&nativeDispatchVersion!==1)throw Object.assign(Error('Native queued dispatch is unavailable.'),{code:'native_queue_unsupported'});
         if(frame.method==='admit'&&nativeAdmissionVersion!==2)throw Object.assign(Error('Native queue admission is unavailable.'),{code:'native_queue_unsupported'});
-        const result=frame.method==='snapshot'?await nativeHost.snapshot(frame.params.threadId):['mutate','dispatch','admit'].includes(frame.method)?await nativeHost[frame.method](frame.params):await nativeHost[frame.method](frame.params.threadId);
+        const result=frame.method==='admit'?await nativeHost.admit(frame.params,{readImages:ids=>readImages(ids,frame.id)}):frame.method==='snapshot'?await nativeHost.snapshot(frame.params.threadId):['mutate','dispatch','admit'].includes(frame.method)?await nativeHost[frame.method](frame.params):await nativeHost[frame.method](frame.params.threadId);
         await send({type:'reply',id:frame.id,result});
       }catch(failure){
         const code=known.has(failure.code)?failure.code:['mutate','dispatch','admit'].includes(frame.method)?'delivery_unknown':'native_queue_unavailable';
@@ -64,9 +77,13 @@ class EditorHostClient extends EventEmitter {
           if(frame.type!=='serverProof'||!auth.equal(frame.proof,auth.channelProof(config.token,'server',nonce,offer,reply)))throw Error('Invalid editor server proof');
           authenticated=true;
           await send({type:'clientProof',proof:auth.channelProof(config.token,'client',nonce,offer,reply)});
-          await send({type:'hello',hostId:this.hostId,pid:process.pid,queuePath:config.queuePath,writable,queueEditingVersion,serverQueueVersion,nativeDispatchVersion,nativeAdmissionVersion,version:String(config.version||'')});reply=null;return;
+          await send({type:'hello',hostId:this.hostId,pid:process.pid,queuePath:config.queuePath,writable,queueEditingVersion,serverQueueVersion,nativeDispatchVersion,nativeAdmissionVersion,protectedUploadsVersion,version:String(config.version||'')});reply=null;return;
         }
         if(!online){if(frame.type!=='helloAck')throw Error('Editor hello was not accepted');if(frame.serverQueueEnabled!==true)nativeHost?.detachServerQueue?.();online=true;this.attempt=0;clearTimeout(deadline);this.emit('online',{writable});return;}
+        if(frame.type==='uploadReply'){
+          const entry=uploadPending.get(frame.id);if(!entry)return;uploadPending.delete(frame.id);clearTimeout(entry.timer);
+          if(frame.error||frame.uploadId!==entry.uploadId||!['image/png','image/jpeg','image/webp'].includes(frame.mime)||!(frame.binary instanceof Uint8Array)||!frame.binary.length||frame.binary.length>16*1024*1024)entry.reject(Object.assign(Error('Protected image could not be verified.'),{code:'native_queue_unavailable'}));else entry.resolve(frame);return;
+        }
         if(frame.type!=='request'||!Number.isSafeInteger(frame.id)||frame.id<1||!['snapshot','mutate','dispatch','admit','serverQueueInfo','observeServerQueue'].includes(frame.method)||!frame.params||typeof frame.params!=='object'||Array.isArray(frame.params)||pending>=16)throw Error('Invalid native queue request');
         if(!this.started||this.socket!==ws)return;
         if(!['mutate','dispatch','admit'].includes(frame.method)&&(Object.keys(frame.params).length!==1||typeof frame.params.threadId!=='string'))throw Error('Invalid queue snapshot request');

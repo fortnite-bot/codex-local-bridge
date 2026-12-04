@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import crypto from 'node:crypto';
+import {readProtectedFile,writeProtectedFile} from './protected-storage.mjs';
 
 const hex=/^[a-f0-9]{64}$/;
 const fail=()=>{throw Error('Schedule integrity verification failed. Scheduled delivery is disabled; reconcile the signed store, signing key and receipts before restoring a consistent backup.');};
@@ -42,28 +43,28 @@ export function verifyScheduleAudit(audit,trustedPublicKey,checkpoint){
 // an edited schedule with a separate, missing audit append. The private key is
 // deliberately separate and never returned through the API.
 export class ScheduleStore{
-  constructor(file,keyFile){this.file=file;this.keyFile=keyFile;this.loaded=false;this.events=[];this.hashes=Object.create(null);this.expected=null;}
+  constructor(file,keyFile,{cipher,legacy=false}={}){this.file=file;this.keyFile=keyFile;this.cipher=cipher;this.legacy=legacy;this.loaded=false;this.events=[];this.hashes=Object.create(null);this.expected=null;}
   loadKey(){
-    this.privateKey=crypto.createPrivateKey(fs.readFileSync(this.keyFile));if(this.privateKey.asymmetricKeyType!=='ed25519')fail();
+    this.privateKey=crypto.createPrivateKey(readProtectedFile(this.keyFile,this.cipher,{legacy:this.legacy}));if(this.privateKey.asymmetricKeyType!=='ed25519')fail();
     this.publicKey=crypto.createPublicKey(this.privateKey).export({type:'spki',format:'pem'}).toString();
   }
   ensureKey(){
     if(this.privateKey)return;
     if(fs.existsSync(this.keyFile)){this.loadKey();return;}
     const {privateKey}=crypto.generateKeyPairSync('ed25519');
-    const fd=fs.openSync(this.keyFile,'wx',0o600);
-    try{fs.writeFileSync(fd,privateKey.export({type:'pkcs8',format:'pem'}));fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+    writeProtectedFile(this.keyFile,privateKey.export({type:'pkcs8',format:'pem'}),this.cipher,{exclusive:true});
     this.loadKey();
   }
   read(){
     if(this.loaded)throw Error('Schedule store is already loaded.');this.loaded=true;
     if(!fs.existsSync(this.file)){if(fs.existsSync(this.keyFile))fail();return null;}
-    const raw=fs.readFileSync(this.file),saved=JSON.parse(raw);this.expected=bytesHash(raw);
+    const raw=fs.readFileSync(this.file),saved=JSON.parse(readProtectedFile(this.file,this.cipher,{legacy:this.legacy}));this.expected=bytesHash(raw);
     if(saved.version===1){
       if(fs.existsSync(this.keyFile)||!Array.isArray(saved.jobs))fail();
       jobHashes(saved.jobs);
       // This establishes trust from now on; it cannot authenticate old edits.
-      fs.copyFileSync(this.file,this.file+'.unsigned-backup',fs.constants.COPYFILE_EXCL);
+      if(fs.existsSync(this.file+'.unsigned-backup'))fail();
+      writeProtectedFile(this.file+'.unsigned-backup',readProtectedFile(this.file,this.cipher,{legacy:this.legacy}),this.cipher);
       this.write(saved,{kind:'legacy-baseline',source:'migration'});
       return {version:1,jobs:saved.jobs};
     }
@@ -88,10 +89,11 @@ export class ScheduleStore{
     const hash=auditHash(body),entry={...body,hash,signature:crypto.sign(null,Buffer.from(hash,'hex'),this.privateKey).toString('hex')};
     const events=[...this.events,entry],audit={format:'codex-bridge-schedule-audit-v1',publicKey:this.publicKey,events,head:{sequence:entry.sequence,hash}};
     const text=JSON.stringify({version:2,jobs,audit},null,2),temporary=this.file+'.'+crypto.randomUUID()+'.tmp';
+    const output=this.cipher?this.cipher.seal(Buffer.from(text),'file:'+this.file.split(/[\\/]/).at(-1)):Buffer.from(text);
     const fd=fs.openSync(temporary,'wx',0o600);
-    try{fs.writeFileSync(fd,text);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+    try{fs.writeFileSync(fd,output);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
     this.assertUnchanged();fs.renameSync(temporary,this.file);
-    this.events=events;this.hashes=hashes;this.expected=bytesHash(text);
+    this.events=events;this.hashes=hashes;this.expected=bytesHash(output);
   }
   export(){
     this.assertUnchanged();if(!this.events.length)this.write({jobs:[]},{kind:'empty-baseline',source:'scheduler'});

@@ -215,3 +215,25 @@ test('the server refuses a legacy helper hello even when it still claims writabl
  const native={snapshot:async()=>({queueEditingVersion:2,revision,ids:['one'],count:1}),mutate:async()=>{mutations++;return{status:'updated',revision};}},c=client(t,url,native,{loadChannel:async()=>({SecureChannel:LegacyHelloChannel,encryptedProtocol})}),online=once(c,'online');c.start();await online;
  assert.equal(hub.status(queuePath).writable,false);await assert.rejects(hub.request(queuePath,'mutate',{threadId:'thread',expectedRevision:revision,kind:'remove',id:'one'}),error=>error.code==='native_queue_unsupported');assert.equal(mutations,0);
 });
+
+test('protected photos decrypt on the server and cross the existing encrypted channel only under an active admission grant',async t=>{
+ const {hub,url}=await fixture(t);hub.protectedUploads=true;const wanted='11111111-2222-4333-8444-555555555555',other='aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+ const image=Buffer.alloc(600*1024,73),marker=Buffer.from('PRIVATE_SERVER_DECRYPTED_IMAGE_51fda4');marker.copy(image,100);let reads=0,admitted=0;const wire=[];
+ hub.readUpload=async id=>{assert.equal(id,wanted);reads++;return{mime:'image/png',bytes:image};};
+ hub.wss.on('connection',ws=>{const original=ws.send.bind(ws);ws.send=(bytes,...args)=>{wire.push(Buffer.from(bytes));return original(bytes,...args);};});
+ const native={snapshot:async()=>({queueEditingVersion:2,serverQueueVersion:1,nativeAdmissionVersion:2,protectedUploadsVersion:1,revision,ids:[],count:0}),serverQueueInfo:async()=>({serverQueueVersion:1,ownsThread:true,observed:false}),observeServerQueue:async()=>{},admit:async(request,context)=>{
+   await assert.rejects(context.readImages([other]),error=>error.code==='native_queue_unavailable');assert.equal(reads,0);
+   const loaded=await context.readImages(request.attachments);assert.equal(loaded[0].id,wanted);assert.deepEqual(Buffer.from(loaded[0].src.split(',')[1],'base64'),image);admitted++;
+   await assert.rejects(context.readImages(request.attachments),error=>error.code==='native_queue_unavailable');assert.equal(reads,1);
+   return{status:'queued',messageId:request.id,revision};
+ }};
+ const c=client(t,url,native),online=once(c,'online');c.start();await online;
+ await hub.admitQueue({threadId:'owned',id:'protected_photo_input',text:'Keep image',attachments:[wanted]});assert.equal(admitted,1);assert.equal(reads,1);assert.ok(wire.every(bytes=>!bytes.includes(marker)));
+});
+test('older companions refuse protected image admission before receiving a mutation while text stays available',async t=>{
+ const {hub,url}=await fixture(t);hub.protectedUploads=true;let admissions=0;
+ const native={snapshot:async()=>({queueEditingVersion:2,serverQueueVersion:1,nativeAdmissionVersion:2,revision,ids:[],count:0}),serverQueueInfo:async()=>({serverQueueVersion:1,ownsThread:true,observed:false}),observeServerQueue:async()=>{},admit:async request=>{admissions++;return{status:'queued',messageId:request.id,revision};}};
+ const c=client(t,url,native),online=once(c,'online');c.start();await online;
+ await assert.rejects(hub.admitQueue({threadId:'owned',id:'image_input',text:'Photo',attachments:['11111111-2222-4333-8444-555555555555']}),error=>error.code==='native_queue_unsupported');assert.equal(admissions,0);
+ await hub.admitQueue({threadId:'owned',id:'text_input',text:'Text',attachments:[]});assert.equal(admissions,1);
+});

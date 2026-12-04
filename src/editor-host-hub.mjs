@@ -14,9 +14,9 @@ const unavailable=mutating=>new HttpError(mutating?502:503,mutating?'Queue chang
 // Dedicated authenticated loopback channel. It carries named queue operations,
 // never arbitrary native methods or source code. The phone keeps its own WSS.
 export class EditorHostHub extends EventEmitter {
-  constructor(server,token,{allowedQueueFiles,requestTimeout=30000,serverQueues=false}={}){
+  constructor(server,token,{allowedQueueFiles,requestTimeout=30000,serverQueues=false,protectedUploads=false,readUpload}={}){
     if(typeof token!=='string'||!token)throw Error('An editor channel authentication key is required.');
-    super();this.token=token;this.allowedQueueFiles=allowedQueueFiles;this.requestTimeout=requestTimeout;this.serverQueues=serverQueues;this.hosts=new Map();this.nonces=new Map();this.sequence=0;this.requestedServerQueues=new Set();this.serverObservers=new Map();this.serverDirty=new Set();this.observationStatus=new Map();this.closed=false;
+    super();this.token=token;this.allowedQueueFiles=allowedQueueFiles;this.requestTimeout=requestTimeout;this.serverQueues=serverQueues;this.protectedUploads=protectedUploads;this.readUpload=readUpload;this.hosts=new Map();this.nonces=new Map();this.sequence=0;this.requestedServerQueues=new Set();this.serverObservers=new Map();this.serverDirty=new Set();this.observationStatus=new Map();this.closed=false;
     this.wss=new WebSocketServer({noServer:true,maxPayload:512*1024,perMessageDeflate:false,handleProtocols:protocols=>protocols.has(encryptedProtocol)?encryptedProtocol:false});
     server.on('upgrade',(req,socket,head)=>{
       if(req.url!==auth.endpoint)return;
@@ -43,8 +43,18 @@ export class EditorHostHub extends EventEmitter {
           if(frame.type!=='hello'||typeof frame.hostId!=='string'||!/^[a-f0-9-]{36}$/.test(frame.hostId)||!Number.isSafeInteger(frame.pid)||frame.pid<1||typeof frame.queuePath!=='string'||!path.isAbsolute(frame.queuePath)||typeof frame.writable!=='boolean'||typeof frame.version!=='string'||frame.version.length>100)throw Error('Invalid editor hello');
           const file=normalize(frame.queuePath),allowed=new Set((this.allowedQueueFiles?.()||[]).map(normalize));if(!allowed.has(file))throw Error('Wrong native queue profile');
           this.hosts.get(frame.hostId)?.ws.terminate();
-          host={id:frame.hostId,pid:frame.pid,file,writable:frame.writable&&frame.queueEditingVersion===2,queueEditingVersion:frame.queueEditingVersion===2?2:0,serverQueueVersion:frame.serverQueueVersion===1&&frame.queueEditingVersion===2?1:0,nativeDispatchVersion:frame.nativeDispatchVersion===1&&frame.queueEditingVersion===2?1:0,nativeAdmissionVersion:frame.nativeAdmissionVersion===2&&frame.queueEditingVersion===2?2:0,version:frame.version,ws,send,pending:new Map()};this.hosts.set(host.id,host);clearTimeout(ready);
+          host={id:frame.hostId,pid:frame.pid,file,writable:frame.writable&&frame.queueEditingVersion===2,queueEditingVersion:frame.queueEditingVersion===2?2:0,serverQueueVersion:frame.serverQueueVersion===1&&frame.queueEditingVersion===2?1:0,nativeDispatchVersion:frame.nativeDispatchVersion===1&&frame.queueEditingVersion===2?1:0,nativeAdmissionVersion:frame.nativeAdmissionVersion===2&&frame.queueEditingVersion===2?2:0,protectedUploadsVersion:frame.protectedUploadsVersion===1?1:0,version:frame.version,ws,send,pending:new Map()};this.hosts.set(host.id,host);clearTimeout(ready);
           await send({type:'helloAck',serverQueueEnabled:this.serverQueues===true});this.emit('changed',file);return;
+        }
+        if(frame.type==='upload'){
+          if(Object.keys(frame).some(key=>!['type','id','requestId','uploadId'].includes(key))||!Number.isSafeInteger(frame.id)||frame.id<1||!Number.isSafeInteger(frame.requestId)||typeof frame.uploadId!=='string')throw Error('Invalid image request');
+          const grant=host.pending.get(frame.requestId);
+          if(!host.writable||!grant?.admission||!grant.attachments?.includes(frame.uploadId)||grant.usedUploads?.has(frame.uploadId)||typeof this.readUpload!=='function'){
+            await send({type:'uploadReply',id:frame.id,uploadId:frame.uploadId,error:{code:'native_queue_unavailable',message:'Image access was not authorized by the server.'}});return;
+          }
+          (grant.usedUploads??=new Set()).add(frame.uploadId);
+          try{const image=await this.readUpload(frame.uploadId);if(!image||!['image/png','image/jpeg','image/webp'].includes(image.mime)||!(image.bytes instanceof Uint8Array)||image.bytes.length>16*1024*1024)throw Error('Invalid server image');await send({type:'uploadReply',id:frame.id,uploadId:frame.uploadId,mime:image.mime,binary:image.bytes});}
+          catch{await send({type:'uploadReply',id:frame.id,uploadId:frame.uploadId,error:{code:'native_queue_unavailable',message:'An attached image is unavailable.'}});}return;
         }
         if(frame.type==='capabilities'){if(typeof frame.writable!=='boolean')throw Error('Invalid editor capabilities');host.writable=frame.writable&&host.queueEditingVersion===2;if(!host.writable)host.serverQueueVersion=0;this.emit('changed',host.file);return;}
         if(frame.type!=='reply'||!Number.isSafeInteger(frame.id))throw Error('Invalid editor reply');
@@ -80,14 +90,14 @@ export class EditorHostHub extends EventEmitter {
     const id=++this.sequence;
     return new Promise((resolve,reject)=>{
       const timer=setTimeout(()=>{host.pending.delete(id);reject(unavailable(mutating));},this.requestTimeout);timer.unref();
-      host.pending.set(id,{resolve,reject,timer,mutating,serverMethod,dispatch:method==='dispatch',admission:method==='admit',action:params.action,messageId:params.id});
+      host.pending.set(id,{resolve,reject,timer,mutating,serverMethod,dispatch:method==='dispatch',admission:method==='admit',action:params.action,messageId:params.id,...(method==='admit'?{attachments:params.attachments}: {})});
       host.send({type:'request',id,method,params}).catch(()=>{if(!host.pending.delete(id))return;clearTimeout(timer);reject(unavailable(mutating));});
     });
   }
   async admitQueue(params){
     admission.validateAdmission(params);
     if(this.closed)throw unavailable(false);
-    const files=[...new Set([...this.hosts.values()].filter(host=>host.nativeAdmissionVersion===2&&host.serverQueueVersion===1&&host.writable&&host.ws.readyState===WebSocket.OPEN).map(host=>host.file))];
+    const files=[...new Set([...this.hosts.values()].filter(host=>host.nativeAdmissionVersion===2&&(!this.protectedUploads||!params.attachments.length||host.protectedUploadsVersion===1)&&host.serverQueueVersion===1&&host.writable&&host.ws.readyState===WebSocket.OPEN).map(host=>host.file))];
     if(!files.length)throw new HttpError(409,'No companion supports native queue admission.','native_queue_unsupported');
     const replies=await Promise.allSettled(files.map(async file=>({file,result:await this.request(file,'serverQueueInfo',{threadId:params.threadId})})));
     // Any unreadable competing host leaves ownership ambiguous. Do not select

@@ -1,6 +1,6 @@
 {
   "name": "codex-local-bridge",
-  "version": "0.2.0-alpha.2",
+  "version": "0.3.0-alpha.1",
   "private": true,
   "type": "module",
   "description": "Private phone browser access to local Codex sessions, with VS Code as the primary editor",
@@ -28,19 +28,19 @@
     "build:crypto": "esbuild src/channel-crypto.mjs --bundle --platform=browser --format=esm --minify --outfile=public/channel-crypto.js",
     "check:release": "node scripts/check-release.mjs",
     "check:types": "tsc --project tsconfig.json",
-    "check:format": "prettier --check src/service.mjs src/queue-lifecycle.mjs src/request-lifecycle.mjs src/lifecycle-contracts.d.ts src/queue-controls.mjs src/journal.mjs src/receipt-store.mjs src/state-backup.mjs src/state-maintenance.mjs src/automatic-maintenance.mjs scripts/check-upstream.mjs scripts/build-release.mjs src/version.mjs scripts/check-distribution.mjs",
+    "check:format": "prettier --check src/service.mjs src/queue-lifecycle.mjs src/request-lifecycle.mjs src/lifecycle-contracts.d.ts src/queue-controls.mjs src/journal.mjs src/receipt-store.mjs src/state-backup.mjs src/state-maintenance.mjs src/automatic-maintenance.mjs scripts/check-upstream.mjs scripts/build-release.mjs src/version.mjs scripts/check-distribution.mjs src/protected-storage.mjs src/protected-logging.mjs src/prompt-storage.mjs src/diagnostic-storage.mjs src/backup-protection.mjs src/storage-startup.mjs scripts/protected-storage.mjs scripts/state-maintenance.mjs",
     "check:upstream": "node scripts/check-upstream.mjs",
     "build:release": "node scripts/build-release.mjs",
     "check:distribution": "node scripts/check-distribution.mjs"
   },
   "dependencies": {
+    "@bufbuild/protobuf": "2.17.0",
     "@js-temporal/polyfill": "0.5.1",
     "acorn": "8.19.0",
     "qrcode": "1.5.4",
     "ws": "8.23.1"
   },
   "devDependencies": {
-    "@bufbuild/protobuf": "2.17.0",
     "@types/node": "24.19.4",
     "esbuild": "0.28.2",
     "playwright": "1.65.2",

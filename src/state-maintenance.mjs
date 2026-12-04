@@ -4,6 +4,7 @@ import { createStateBackup } from './state-backup.mjs';
 export class StateMaintenance {
   constructor({
     runtime,
+    cipher,
     journal,
     scheduler,
     service,
@@ -13,6 +14,7 @@ export class StateMaintenance {
   }) {
     Object.assign(this, {
       runtime,
+      cipher,
       journal,
       scheduler,
       service,
@@ -85,6 +87,7 @@ export class StateMaintenance {
           await this.journal.writing;
           return createStateBackup(this.runtime, {
             version: this.version,
+            cipher: this.cipher,
             purpose: automatic ? 'automatic' : 'manual'
           });
         },

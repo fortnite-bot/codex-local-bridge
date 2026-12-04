@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.3.0-alpha.1
+
+- Encrypt Bridge-owned schedules, receipts, uploads, private diagnostics and backup contents with AES-256-GCM in binary protobuf records. Keys are wrapped for the Windows user through DPAPI; decryption stays in the server.
+- Migrate existing signed state without changing schedule identities, delivery outcomes or audit history. Plaintext downgrades and missing or altered keys fail closed. Earlier Bridge versions cannot read the new storage format.
+- Add password-protected key recovery for another Windows profile while retaining guarded backup restoration.
+- Carry server-decrypted photos through the existing encrypted editor connection with per-admission attachment grants. Older companions use the safe backend fallback before native mutation; existing editor sessions do not require a restart.
+- Native Codex and VS Code stores retain upstream formats. Encryption does not isolate data from other processes running as the same Windows user or an authenticated browser. See [Protected storage](PROTECTED-STORAGE.md) before upgrading or moving an installation.
+
 ## 0.2.0-alpha.2
 
 - Normalize source ZIP timestamps to UTC so archives match across local and CI timezones. A regression builds the same committed tree under UTC and a non-UTC POSIX timezone.

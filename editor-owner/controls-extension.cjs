@@ -15,7 +15,7 @@ exports.activate=async function(context){
       if(!Number.isSafeInteger(config.webPort)||config.webPort<1||config.webPort>65535)throw Error('Invalid Bridge port.');
       return {url:'ws://127.0.0.1:'+config.webPort+'/api/editor-host',token:(await fs.promises.readFile(path.join(install,'runtime','backend-token'),'utf8')).trim(),queuePath,version:vscode.extensions.getExtension('openai.chatgpt')?.packageJSON.version||''};
     },
-    getNativeHost:async()=>new NativeQueueHost({queuePath,loadImages:async ids=>{const uploads=await import(pathToFileURL(path.join(install,'src','uploads.mjs')).href);return uploads.nativeImages(ids);}}),
+    getNativeHost:async()=>new NativeQueueHost({queuePath}),
     loadChannel:async()=>{
       const file=path.join(install,'public','channel-crypto.js'),url=pathToFileURL(file);url.searchParams.set('build',String((await fs.promises.stat(file)).mtimeMs));return import(url.href);
     }
