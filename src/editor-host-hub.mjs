@@ -42,10 +42,10 @@ export class EditorHostHub extends EventEmitter {
           if(frame.type!=='hello'||typeof frame.hostId!=='string'||!/^[a-f0-9-]{36}$/.test(frame.hostId)||!Number.isSafeInteger(frame.pid)||frame.pid<1||typeof frame.queuePath!=='string'||!path.isAbsolute(frame.queuePath)||typeof frame.writable!=='boolean'||typeof frame.version!=='string'||frame.version.length>100)throw Error('Invalid editor hello');
           const file=normalize(frame.queuePath),allowed=new Set((this.allowedQueueFiles?.()||[]).map(normalize));if(!allowed.has(file))throw Error('Wrong native queue profile');
           this.hosts.get(frame.hostId)?.ws.terminate();
-          host={id:frame.hostId,pid:frame.pid,file,writable:frame.writable,version:frame.version,ws,send,pending:new Map()};this.hosts.set(host.id,host);clearTimeout(ready);
+          host={id:frame.hostId,pid:frame.pid,file,writable:frame.writable&&frame.queueEditingVersion===2,queueEditingVersion:frame.queueEditingVersion===2?2:0,version:frame.version,ws,send,pending:new Map()};this.hosts.set(host.id,host);clearTimeout(ready);
           await send({type:'helloAck'});this.emit('changed',file);return;
         }
-        if(frame.type==='capabilities'){if(typeof frame.writable!=='boolean')throw Error('Invalid editor capabilities');host.writable=frame.writable;this.emit('changed',host.file);return;}
+        if(frame.type==='capabilities'){if(typeof frame.writable!=='boolean')throw Error('Invalid editor capabilities');host.writable=frame.writable&&host.queueEditingVersion===2;this.emit('changed',host.file);return;}
         if(frame.type!=='reply'||!Number.isSafeInteger(frame.id))throw Error('Invalid editor reply');
         const pending=host.pending.get(frame.id);if(!pending)return;
         host.pending.delete(frame.id);clearTimeout(pending.timer);

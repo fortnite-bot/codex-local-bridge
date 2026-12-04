@@ -16,12 +16,13 @@ class EditorHostClient extends EventEmitter {
     const generation=++this.generation;
     const config=await this.getConnection(),url=new URL(config.url);
     if(url.protocol!=='ws:'||!['127.0.0.1','[::1]','localhost'].includes(url.hostname)||url.pathname!==auth.endpoint||url.search||url.hash||url.username||url.password||typeof config.token!=='string'||!config.token)throw Error('Invalid local editor channel configuration');
-    const {SecureChannel,encryptedProtocol}=await this.loadChannel();let nativeHost,writable=false;
+    const {SecureChannel,encryptedProtocol}=await this.loadChannel();let nativeHost,writable=false,queueEditingVersion=0;
     try{
       if(!this.started||generation!==this.generation)return;
       nativeHost=await this.getNativeHost();
       if(!this.started||generation!==this.generation){this.releaseHost(nativeHost);return;}
-      this.nativeHost=nativeHost;await nativeHost.snapshot('bridge_queue_capabilities');writable=true;
+      this.nativeHost=nativeHost;const capabilities=await nativeHost.snapshot('bridge_queue_capabilities');
+      queueEditingVersion=capabilities.queueEditingVersion===2?2:0;writable=queueEditingVersion===2;
     }catch{this.releaseHost(nativeHost);}
     if(!this.started||generation!==this.generation){this.releaseHost(nativeHost);return;}
     const channel=new SecureChannel('client'),offer=Buffer.from(await channel.offer()),headers=auth.upgradeHeaders(config.token),nonce=headers['x-bridge-editor-nonce'];
@@ -52,7 +53,7 @@ class EditorHostClient extends EventEmitter {
           if(frame.type!=='serverProof'||!auth.equal(frame.proof,auth.channelProof(config.token,'server',nonce,offer,reply)))throw Error('Invalid editor server proof');
           authenticated=true;
           await send({type:'clientProof',proof:auth.channelProof(config.token,'client',nonce,offer,reply)});
-          await send({type:'hello',hostId:this.hostId,pid:process.pid,queuePath:config.queuePath,writable,version:String(config.version||'')});reply=null;return;
+          await send({type:'hello',hostId:this.hostId,pid:process.pid,queuePath:config.queuePath,writable,queueEditingVersion,version:String(config.version||'')});reply=null;return;
         }
         if(!online){if(frame.type!=='helloAck')throw Error('Editor hello was not accepted');online=true;this.attempt=0;clearTimeout(deadline);this.emit('online',{writable});return;}
         if(frame.type!=='request'||!Number.isSafeInteger(frame.id)||frame.id<1||!['snapshot','mutate'].includes(frame.method)||!frame.params||typeof frame.params!=='object'||Array.isArray(frame.params)||pending>=16)throw Error('Invalid native queue request');

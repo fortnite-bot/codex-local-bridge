@@ -12,7 +12,7 @@ import operations from '../editor-owner/queue-operations.cjs';
 async function fixture(t){
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'bridge-native-service-')),file=path.join(dir,'queued-follow-ups.json');
   t.after(async()=>{const real=await fs.realpath(dir);if(path.dirname(real)!==await fs.realpath(os.tmpdir())||!path.basename(real).startsWith('bridge-native-service-'))throw Error('Unexpected cleanup path');await fs.rm(real,{recursive:true,force:true});});
-  let state={thread:[{id:'one',text:'Keep context',context:{imageAttachments:[{id:'photo',src:'data:image/png;base64,eA=='}]},futureField:{keep:true}},{id:'two',text:'Second'}],other:[{id:'other',text:'Another chat'}]};
+  let state={thread:[{id:'one',text:'Keep context',context:{prompt:'Keep context',imageAttachments:[{id:'photo',src:'data:image/png;base64,eA=='}]},futureField:{keep:true}},{id:'two',text:'Second'}],other:[{id:'other',text:'Another chat'}]};
   await fs.writeFile(file,JSON.stringify(state));const queue=new EditorQueue([file]);t.after(()=>queue.close());await queue.ready;
   const rpc=new EventEmitter(),calls=[],mutations=[];
   rpc.request=async(method,params)=>{calls.push({method,params});if(method==='thread/read')return {thread:{id:params.threadId}};if(method==='thread/queue/list')return {data:[],nextCursor:null};throw Error('Unexpected native writer request: '+method);};

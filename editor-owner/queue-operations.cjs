@@ -28,7 +28,10 @@ function applyQueueOperation(state,request){
     if(row.preparation!=null||['sending','outcome-unknown'].includes(row.submission?.status))fail('This native message is being sent. Wait before editing.','native_queue_busy');
     if(kind==='edit'){
       if(typeof text!=='string'||!text.trim()||text.length>50000)invalid('Enter a message of 1–50,000 characters.');
-      next=rows.map(value=>value===row?{...value,text}:value);
+      // Native preparation builds model input from context.prompt, not the label.
+      // Refuse transformed/rich captions whose source prompt is not identical.
+      if(!row.context||typeof row.context!=='object'||Array.isArray(row.context)||typeof row.context.prompt!=='string'||row.context.prompt!==row.text)fail('This native message has a different source prompt. Edit it in VS Code.','native_queue_unsupported');
+      next=rows.map(value=>value===row?{...value,text,context:{...value.context,prompt:text}}:value);
     }else next=rows.filter(value=>value!==row);
   }
   const result={...state};
@@ -47,4 +50,4 @@ function validateQueueRequest(request){
   }else if(!id(request.id)||request.kind==='edit'&&(typeof request.text!=='string'||!request.text.trim()||request.text.length>50000))invalid();
   return request;
 }
-module.exports={applyQueueOperation,validateQueueRequest};
+module.exports={applyQueueOperation,validateQueueRequest,queueEditingVersion:2};
