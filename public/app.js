@@ -36,7 +36,7 @@ const pendingRequests = new PendingRequestsView($('approvals'), {
   send:(request, body) => api(`/api/approvals/${request}`, body), refresh:() => refreshDetail(), notice, requestId:id,dismissals,changed:()=>{homeAttention.render(!state.threadId);renderHeader();}
 });
 async function refreshAttention(){
-  try{const value=await api('/api/attention');$('attention-unavailable').hidden=Boolean(state.threadId)||!value.incomplete;homeAttention.receive(value,{home:!state.threadId});}
+  try{const value=await api('/api/attention');$('attention-unavailable').textContent=value.loading?'Checking questions…':'Some chats could not be checked. Reconnecting…';$('attention-unavailable').hidden=Boolean(state.threadId)||!value.incomplete;homeAttention.receive(value,{home:!state.threadId});}
   catch{$('attention-unavailable').hidden=Boolean(state.threadId);}
 }
 window.addEventListener('storage',event=>{if(event.key!=='bridge-dismissed-requests')return;dismissals=new RequestDismissals();homeAttention.dismissals=pendingRequests.dismissals=dismissals;homeAttention.render(!state.threadId);renderApprovals();renderHeader();});
@@ -581,7 +581,7 @@ function listChanged() {
 }
 function receiveEvent(m) {
   const p = m.params || {};
-  if(m.method==='bridge/attention'){ $('attention-unavailable').hidden=Boolean(state.threadId)||!p.incomplete;homeAttention.receive(p,{home:!state.threadId});return;}
+  if(m.method==='bridge/attention'){ $('attention-unavailable').textContent='Some chats could not be checked. Reconnecting…';$('attention-unavailable').hidden=Boolean(state.threadId)||!p.incomplete;homeAttention.receive(p,{home:!state.threadId});return;}
   if(m.method==='bridge/attentionUnavailable'){if(!state.threadId)$('attention-unavailable').hidden=false;return;}
   if (m.method === 'bridge/threadsChanged') { listChanged(); return; }
   if (m.method === 'bridge/schedulesChanged') { refreshSchedules().catch(() => {}); return; }

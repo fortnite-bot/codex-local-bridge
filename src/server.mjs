@@ -217,7 +217,7 @@ async function dispatch(req, method, url, getBody) {
     return await journal.run(b.requestId, operation, b, action, clientSurface(req));
   }
   requireBackend();
-  if(url.pathname==='/api/attention'&&method==='GET')return attention.read();
+  if(url.pathname==='/api/attention'&&method==='GET')return attention.snapshot();
   if(url.pathname==='/api/uploads' && method==='POST') {
     const value=await getBody();return uploadImage(value.binary);
   }

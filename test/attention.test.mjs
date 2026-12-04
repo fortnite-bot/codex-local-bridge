@@ -37,3 +37,9 @@ test('dismissals persist only request identities, remain reversible and tolerate
   dismissed.set('thread','question',false);assert.equal(dismissed.has('thread','question'),false);
   const denied={getItem(){throw Error('Denied');},setItem(){throw Error('Denied');}},memory=new RequestDismissals(denied);memory.set('thread','question',true);assert.equal(memory.has('thread','question'),true);
 });
+
+test('a cold home snapshot returns immediately while saved question discovery is still running',async t=>{
+  const f=fixture(t),base=f.service.rpc.request;let release,began;const entered=new Promise(resolve=>began=resolve);
+  f.service.rpc.request=async(method,params)=>{if(method==='thread/loaded/list'){began();await new Promise(resolve=>release=resolve);}return base(method,params);};
+  const reading=f.index.read();await entered;const snapshot=f.index.snapshot();assert.deepEqual(snapshot.data,[]);assert.equal(snapshot.loading,true);assert.equal(snapshot.incomplete,true);release();await reading;assert.equal(f.index.snapshot().loading,false);
+});

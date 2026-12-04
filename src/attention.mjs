@@ -6,6 +6,7 @@ const actionable=request=>!['queued','sending'].includes(request.status);
 export class AttentionIndex extends EventEmitter{
   constructor({service,watchFile=watch}){super();this.service=service;this.watchFile=watchFile;this.watchers=new Map();this.data=[];this.dirty=true;this.closed=false;}
   invalidate(){this.dirty=true;if(this.closed||this.timer)return;this.timer=setTimeout(()=>{this.timer=null;this.read().catch(()=>this.emit('unavailable'));},50);this.timer.unref?.();}
+  snapshot(){if(this.dirty&&!this.busy)this.invalidate();return {data:structuredClone(this.data),incomplete:Boolean(this.incomplete||this.dirty||this.busy),loading:Boolean(this.dirty||this.busy)};}
   async read(){
     if(this.closed)return {data:[]};if(this.busy){await this.busy;if(this.dirty)return this.read();return {data:this.data,incomplete:this.incomplete};}
     if(!this.dirty)return {data:this.data,incomplete:this.incomplete};this.dirty=false;
