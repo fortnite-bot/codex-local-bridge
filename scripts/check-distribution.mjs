@@ -13,6 +13,10 @@ try{
   execFileSync('python',['-m','zipfile','-e',path.join(out,manifest.archive.name),unpacked],{stdio:'pipe'});
   const source=path.join(unpacked,'codex-local-bridge-'+pkg.version),npm=process.env.npm_execpath;
   if(!npm)throw Error('Run this check through npm run check:distribution.');
+  // Source gates deliberately use Git inventory. An archive has no .git; create
+  // a temporary index, without fabricating a commit or importing local history.
+  execFileSync('git',['init','--quiet'],{cwd:source,stdio:'pipe'});
+  execFileSync('git',['add','--all'],{cwd:source,stdio:'pipe'});
   const run=args=>execFileSync(process.execPath,[npm,...args],{cwd:source,stdio:'inherit',timeout:180000});
   run(['ci','--ignore-scripts','--no-audit','--no-fund']);
   for(const task of ['check:syntax','check:docs','check:types','check:format','test'])run(['run',task]);
