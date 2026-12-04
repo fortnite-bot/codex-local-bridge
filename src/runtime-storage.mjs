@@ -86,7 +86,10 @@ export async function runtimeStorageUsage(
             continue;
           }
           await walk(file, rel, depth + 1);
-          if (entries > maxEntries || now() >= deadline) break;
+          if (entries > maxEntries || now() >= deadline) {
+            incomplete = true;
+            break;
+          }
           continue;
         }
         if (!stat.isFile()) {
