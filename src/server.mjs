@@ -71,7 +71,7 @@ function refreshPublicConfig() {
   }
 }
 let service, rpc, backendState, backendError = 'Connecting to the local Codex backend…';
-const nativeFallback=new NativeQueueFallback({editorQueue,journal,service:()=>service,onError:()=>console.error('A native queue fallback needs reconciliation; it was not automatically retried.')});
+const nativeFallback=new NativeQueueFallback({editorQueue,journal,service:()=>service,onError:(id,error)=>{console.error('A native queue fallback needs reconciliation; it was not automatically retried.');publish({method:'bridge/queueDeferred',params:{threadId:id,message:String(error.message).slice(0,1000)}});}});
 let scheduler, schedulerError = null;
 let recovery, shuttingDown=false;
 const scheduledEditor=new ScheduledEditor({
@@ -405,7 +405,7 @@ server.listen(config.webPort, config.webHost, async () => {
     connect:()=>connectBackend(loadConfig(),backendToken),
     connected:state=>{
       service?.dispose();rpc?.dispose();
-      backendState=state;rpc=new RoutedRpc(state.rpc,ownerHub);service=new BridgeService(rpc,config,{editorQueue,editorDrafts,editorHosts,savedQuestions:new SavedQuestions({receipts:journal,redact:text=>text.replaceAll(accessToken,'[access code]').replaceAll(backendToken,'[access code]')}),requestScope:state.pid&&state.startedAt?JSON.stringify([state.pid,state.startedAt]):crypto.randomUUID()});
+      backendState=state;rpc=new RoutedRpc(state.rpc,ownerHub);service=new BridgeService(rpc,config,{editorQueue,editorDrafts,editorHosts,journal,savedQuestions:new SavedQuestions({receipts:journal,redact:text=>text.replaceAll(accessToken,'[access code]').replaceAll(backendToken,'[access code]')}),requestScope:state.pid&&state.startedAt?JSON.stringify([state.pid,state.startedAt]):crypto.randomUUID()});
       service.on('event',event=>{publish(event);if(event.method==='bridge/queueResumed')nativeFallback.changed(event.params.threadId).catch(()=>{});});backendError=null;threadStreams.reset();scheduler?.arm();
       service.recoverQueues(journal.entries.values()).then(()=>nativeFallback.recover()).catch(e=>console.error('Could not restore a queue observer: '+e.message));
       console.log('Connected to the shared local Codex backend.');publish({method:'bridge/connected',params:{}});

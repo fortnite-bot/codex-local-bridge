@@ -20,6 +20,26 @@ test('a recovered completed queue still advances after the native idle grace per
  t.mock.timers.enable({apis:['setTimeout']});const f=fixture('completed');await f.service.recoverQueues([receipt]);await f.settle();assert.deepEqual(f.starts,[]);t.mock.timers.tick(60000);await f.settle();assert.deepEqual(f.starts,['queued']);
 });
 
+test('native-owner fallback queues omitted by the shared loaded list recover passively',async t=>{
+  const f=fixture('completed'),base=f.rpc.request;let attaches=0;f.service.attach=async()=>attaches++;f.service.nativeFallbackIds.add('original');
+  f.rpc.request=async(method,params)=>method==='thread/loaded/list'?{data:[],nextCursor:null}:base(method,params);
+  await f.service.recoverQueues([receipt]);await f.settle();assert.equal(attaches,0);assert.deepEqual(f.starts,['queued']);f.service.dispose();
+});
+
+test('authoritative idle status advances a recovered fallback when completion was missed',async()=>{
+  const f=fixture('completed');f.service.nativeFallbackIds.add('original');f.service.waitingQueues.add('thread');
+  f.rpc.emit('notification',{method:'thread/status/changed',params:{threadId:'thread',status:{type:'idle'}}});await f.settle();assert.deepEqual(f.starts,['queued']);f.service.dispose();
+});
+
+test('explicit native Queue resumes a prior pause but cannot undo a later Stop',async()=>{
+  for(const laterStop of [false,true]){
+    const f=fixture('completed');let release,began;const entered=new Promise(resolve=>began=resolve);
+    f.service.config.nativeQueueAdmission=true;f.service.editorHosts={admitQueue:async()=>{began();await new Promise(resolve=>release=resolve);return{messageId:'native-new'};}};
+    f.service.pauseQueue('thread','old');const sending=f.service.send('thread',{mode:'queue',text:'Continue',requestId:'request_1234567890'});await entered;
+    if(laterStop)f.service.pauseQueue('thread','new-stop');release();await sending;assert.equal(f.service.pausedQueues.has('thread'),laterStop);f.service.dispose();
+  }
+});
+
 test('explicit Queue resumes a recovered paused queue without changing the existing FIFO head',async t=>{
  t.mock.timers.enable({apis:['setTimeout']});const f=fixture('interrupted');await f.service.recoverQueues([receipt]);await f.service.send('thread',{mode:'queue',text:'Continue explicitly',requestId:'request_1234567890'});await f.settle();assert.equal(f.service.pausedQueues.has('thread'),false);t.mock.timers.tick(60000);await f.settle();assert.deepEqual(f.starts,['queued']);
 });

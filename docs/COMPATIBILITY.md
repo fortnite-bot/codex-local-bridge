@@ -1,5 +1,7 @@
 # Supported behavior and limits
 
+Confirmed native queue failures retain their original message identity through fallback. Recovery re-arms existing accepted queues rather than adding the message again. Once handoff is confirmed and the failed copy still matches its original receipt fingerprint, Bridge removes that stale copy through the native coordinator using the current queue revision. Edited copies, uncertain sends and explicit Stop state are preserved. Automatic activation uses Queue start while idle, never Steer; a new explicit Queue can resume an earlier pause, but cannot override a later Stop.
+
 Codex Local Bridge supports Windows 10/11 with standard Microsoft VS Code and the official Codex extension. The phone interface runs in a browser; it is separate from the ChatGPT mobile app.
 
 The project is experimental. Codex's app-server protocol, the editor's launcher setting, and native queue/draft formats can change. Unsupported or ambiguous integrations disable affected controls. There is no exhaustive upstream version matrix or long-duration reliability guarantee.

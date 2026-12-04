@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import {BridgeService} from '../src/service.mjs';
 import {NativeQueueFallback} from '../src/native-queue-fallback.mjs';
+import crypto from 'node:crypto';
 
 function fixture(){
   const row={id:'native-message',text:'Keep both pictures',pausedReason:'Native queue failed',context:{imageAttachments:[{src:'data:image/png;base64,aGVsbG8='},{src:'data:image/jpeg;base64,d29ybGQ='}]},responsesapiClientMetadata:{source:'test'}};
@@ -85,4 +86,15 @@ test('paused native failures create no delivery attempt and can be reconsidered 
 
 test('native failure recovery waits for the restored pause state before adding any message',async()=>{
  let release;const recovering=new Promise(resolve=>release=resolve),entries=new Map();let sends=0;const service={queueRecovery:recovering,pausedQueues:new Set(),nativeFallbackIds:new Set(),nativeFallbackThreads:new Set(),advanceQueue(){},async fallbackNative(){sends++;return{status:'queued'};}},fallback=new NativeQueueFallback({editorQueue:{failed:async()=>[{id:'native',text:'Keep me',pausedReason:'failed'}]},journal:{entries,async run(){throw Error('Must not create a receipt');}},service:()=>service});const work=fallback.changed('thread');await new Promise(setImmediate);assert.equal(sends,0);service.pausedQueues.add('thread');release();await work;assert.equal(sends,0);assert.equal(entries.size,0);
+});
+
+test('a completed fallback receipt re-arms the existing queue after restart without re-adding input',async()=>{
+  const row={id:'native',text:'Original',pausedReason:'failed'},signature=crypto.createHash('sha256').update(JSON.stringify(row)).digest('hex');
+  const requestId='native_fallback_'+crypto.createHash('sha256').update(JSON.stringify(['thread',row.id])).digest('hex');
+  const fingerprint=crypto.createHash('sha256').update(JSON.stringify(['native-fallback:thread',{signature}])).digest('hex');
+  const entries=new Map([[requestId,{state:'complete',fingerprint,result:{status:'queued',queuedId:'existing'}}]]);let starts=0,cleanup=0;
+  const service={nativeFallbackIds:new Set(),nativeFallbackThreads:new Set(),waitingQueues:new Set(),acceptedQueueThreads:new Set(),advanceQueue(){starts++;},async reconcileNativeFallback(){cleanup++;},async fallbackNative(){throw Error('Must not add again');}};
+  const fallback=new NativeQueueFallback({editorQueue:{failed:async()=>[row]},journal:{entries},service:()=>service});
+  await fallback.changed('thread');assert.equal(starts,1);assert.equal(cleanup,1);assert.ok(service.waitingQueues.has('thread'));
+  row.text='Edited after handoff';await fallback.changed('thread');assert.equal(starts,1);assert.equal(cleanup,1);
 });
