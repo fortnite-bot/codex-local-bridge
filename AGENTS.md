@@ -23,6 +23,7 @@ Read `README.md` for scope, `docs/ARCHITECTURE.md` for the component map, and `d
 - Never replay an uncertain agent action. Preserve durable request identities, queue revisions, source-group boundaries, and acknowledged Stop intent.
 - Keep experimental native queue features disabled unless the task specifically changes their opt-in behavior. Unsupported or ambiguous native state should disable the affected control.
 - Treat `runtime/`, credentials, schedules, uploads, transcripts, device identifiers, and personal screenshots as private local data. Use synthetic fixtures; do not put production evidence in the repo.
+- Persist new Bridge-owned prompt content only through protected storage. Keep keys/decryption server-side; never trust browser encryption flags, paths, key IDs or capability claims. Diagnostic exports containing real user data must be encrypted locally, not saved as plaintext run reports. Do not alter native Codex/VS Code storage formats.
 - Setup/install scripts, editor reloads, real backend operations, and `npm run smoke` affect a live installation or account. They are separate from routine source verification; do not run them incidentally.
 
 ## Documentation and claims

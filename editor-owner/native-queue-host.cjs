@@ -109,7 +109,7 @@ class NativeQueueHost {
   }
   async snapshot(threadId){
     if(!validId(threadId))throw error('Invalid chat ID.','invalid_native_queue_operation',400);
-    return this.withNative(async native=>{await native.coordinator.executionReady;const json=await this.readRows(native,threadId),rows=JSON.parse(json);if(rows.some(row=>!row||!validId(row.id)||typeof row.text!=='string')||new Set(rows.map(row=>row.id)).size!==rows.length)throw error('The native queue format changed.');return {queueEditingVersion,...(this.serverInterface(native)?{serverQueueVersion:1}:{}),...(this.dispatchInterface(native)?{nativeDispatchVersion:1}:{}),...(this.admissionInterface(native)?{nativeAdmissionVersion:2}:{}),revision:revision(json),ids:rows.map(row=>row.id),count:rows.length};});
+    return this.withNative(async native=>{await native.coordinator.executionReady;const json=await this.readRows(native,threadId),rows=JSON.parse(json);if(rows.some(row=>!row||!validId(row.id)||typeof row.text!=='string')||new Set(rows.map(row=>row.id)).size!==rows.length)throw error('The native queue format changed.');return {queueEditingVersion,protectedUploadsVersion:1,...(this.serverInterface(native)?{serverQueueVersion:1}:{}),...(this.dispatchInterface(native)?{nativeDispatchVersion:1}:{}),...(this.admissionInterface(native)?{nativeAdmissionVersion:2}:{}),revision:revision(json),ids:rows.map(row=>row.id),count:rows.length};});
   }
   dispatchInterface(native){
     this.validate(native);const {manager,coordinator}=native,execution=coordinator.execution;
@@ -125,13 +125,13 @@ class NativeQueueHost {
     if(native.admissionMethods&&(native.admissionMethods.dispatch!==dispatch||Object.keys(current).some(key=>native.admissionMethods[key]!==current[key])))throw error('The native admission interface changed.');
     return native.admissionMethods??={...current,dispatch};
   }
-  async admit(request){
+  async admit(request,{readImages}={}){
     request=validateAdmission(request);
     // Bound image preparation to one admission per extension host. Other native
     // work keeps running; only our incoming phone admissions are serialized.
     const previous=this.admissionTail||Promise.resolve();
     let nativeWork;
-    const operation=previous.catch(()=>{}).then(()=>this.withNative(native=>{nativeWork=this.admitNative(native,request);return nativeWork;},{mutating:true}));
+    const operation=previous.catch(()=>{}).then(()=>this.withNative(native=>{nativeWork=this.admitNative(native,request,readImages);return nativeWork;},{mutating:true}));
     // A transport timeout does not cancel native work. Keep later admissions
     // behind the actual completion, rather than starting another image load.
     const tail=operation.catch(()=>{}).then(()=>nativeWork).catch(()=>{});
@@ -139,7 +139,7 @@ class NativeQueueHost {
     tail.then(()=>{if(this.admissionTail===tail)this.admissionTail=null;});
     return operation;
   }
-  async admitNative(native,request){
+  async admitNative(native,request,readImages){
       await native.coordinator.executionReady;
       const methods=this.admissionInterface(native);if(!methods)throw error('Native queue admission is unavailable.');
       const {manager,coordinator,locks}=native;
@@ -156,8 +156,9 @@ class NativeQueueHost {
         if(existing.context?.prompt!==request.text||JSON.stringify((existing.context.imageAttachments||[]).map(image=>image.id))!==JSON.stringify(request.attachments))throw error('That message identity is already in use.','native_queue_conflict');
         return {status:'queued',messageId:request.id,revision:revision(JSON.stringify(rows))};
       }
-      if(request.attachments.length&&typeof this.loadImages!=='function')throw error('Native image admission is unavailable.');
-      const images=request.attachments.length?await this.loadImages(request.attachments):[];
+      const loadImages=readImages||this.loadImages;
+      if(request.attachments.length&&typeof loadImages!=='function')throw error('Native image admission is unavailable.');
+      const images=request.attachments.length?await loadImages(request.attachments):[];
       let held=false,deferral,committing=false;
       const lock={conversationId:request.threadId,messageId:request.id,lockId:crypto.randomUUID()};
       try{

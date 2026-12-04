@@ -21,7 +21,7 @@ The Bridge is an agent-control surface. Prompt injection in repository content o
 | Local owner relay | Separate random backend token; loopback-only bearer-authenticated channel; browser Origin rejected | Local processes running as the same user are trusted. A compromised local account can read tokens and chats. |
 | Delivery | Durable request IDs and fingerprints; uncertain actions are not automatically resent | Protects against duplicate delivery; does not make unrelated native commands transactional. |
 | Pending callbacks | Relay snapshot held only in memory, bounded to 512 requests / 16 MiB; exact native identities preserved across reconnect. Complete snapshots reconcile offline answers; overflow marks recovery incomplete. | Losing the relay process can lose its in-memory snapshot. Existing relays load updates on their next normal connector start. |
-| Storage | Ignored runtime; restrictive Windows ACLs during setup/install; no runtime in releases | Schedules and native queue records contain prompts/photos. Logs and receipts may include private backend messages. Treat the entire runtime directory as sensitive. Data at rest is not separately encrypted by the app. |
+| Storage | Server-side AES-256-GCM records inside binary protobuf; current-user DPAPI-wrapped key; encrypted Bridge schedules, receipts, uploads, private diagnostics and backup contents | Same-user processes and authenticated clients can still obtain readable data. Native application stores and required bootstrap/token metadata keep upstream formats. See [Protected storage](PROTECTED-STORAGE.md). |
 
 ## Framework mapping
 
@@ -50,7 +50,7 @@ Queue edits check the revision inside the native manager's serialized operation.
 
 Stored-message dispatch uses the original native preparation path. Its request identifies the message, queue revision and, for Steer, exact active turn. It cannot supply replacement permissions or executable source.
 
-New-input admission accepts a thread ID, original request ID, bounded text and up to four upload UUIDs. The companion resolves images within the real upload root, validates type/size, and checks native execution readiness before persistence. It captures the current native Plan choice and thread permission defaults. Known refusal before persistence can use the backend queue; an unknown acknowledgement cannot.
+New-input admission accepts a thread ID, original request ID, bounded text and up to four upload UUIDs. The server resolves and decrypts images, validates their actual type/size, and grants a compatible companion one read per attachment under that pending admission. Bytes cross the existing authenticated encrypted channel. The companion checks native execution readiness before persistence and captures current native Plan choice and thread permission defaults. Older companions refuse protected image admission before mutation so the server can use its existing safe backend fallback. Unknown acknowledgements cannot authorize another send.
 
 ## Recovery and upstream dependencies
 

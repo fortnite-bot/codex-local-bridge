@@ -1,19 +1,29 @@
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
+import {
+  journalMagic,
+  isProtectedJournal,
+  isProtected,
+  protectedPurpose
+} from './protected-storage.mjs';
+
+export const receiptPurpose = (index, previous) =>
+  'receipts:' + index + ':' + (previous || '0'.repeat(64));
+export const receiptHash = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
 
 const damaged = (line) =>
   Error(
     `Receipt storage is damaged at line ${line}. Reconcile delivery history before restoring a consistent backup; do not delete receipts to retry.`
   );
-export function readReceiptFile(file) {
+export function readReceiptFile(file, { cipher, plaintext } = {}) {
   const entries = new Map();
   let records = 0,
     bytes = 0,
     line = 0,
     partial = '',
     trailingNewline = true;
-  if (!fs.existsSync(file)) return { entries, records, bytes, trailingNewline };
+  if (!plaintext && !fs.existsSync(file)) return { entries, records, bytes, trailingNewline };
   const consume = (text) => {
     line++;
     if (!text.trim()) return;
@@ -41,6 +51,69 @@ export function readReceiptFile(file) {
     entries.set(record.id, record);
     records++;
   };
+  if (plaintext) {
+    const text = plaintext.toString('utf8');
+    for (const line of text.split('\n')) {
+      if (line.length > 8 * 1024 * 1024) throw damaged(records + 1);
+      consume(line);
+    }
+    return {
+      entries,
+      records,
+      bytes: plaintext.length,
+      trailingNewline: text.endsWith('\n'),
+      needsRewrite: true
+    };
+  }
+  const probe = fs.openSync(file, 'r'),
+    header = Buffer.alloc(8);
+  let headerBytes;
+  try {
+    headerBytes = fs.readSync(probe, header, 0, 8, 0);
+  } finally {
+    fs.closeSync(probe);
+  }
+  if (isProtected(header)) {
+    if (!cipher) throw Error('Protected receipts require server-side storage access.');
+    return readReceiptFile(file, {
+      plaintext: cipher.open(fs.readFileSync(file), protectedPurpose(file))
+    });
+  }
+  if (isProtectedJournal(header)) {
+    if (!cipher) throw Error('Protected receipts require server-side storage access.');
+    const fd = fs.openSync(file, 'r');
+    let position = 8,
+      cryptoTail = null;
+    const exact = (size) => {
+      const value = Buffer.alloc(size);
+      let read = 0;
+      while (read < size) {
+        const got = fs.readSync(fd, value, read, size - read, position + read);
+        if (!got) throw damaged(records + 1);
+        read += got;
+      }
+      position += size;
+      return value;
+    };
+    try {
+      const size = fs.fstatSync(fd).size;
+      while (position < size) {
+        const length = exact(4).readUInt32BE();
+        if (length < 8 || length > 8 * 1024 * 1024 + 1024 || position + length > size)
+          throw damaged(records + 1);
+        const record = exact(length),
+          plain = cipher.open(record, receiptPurpose(records, cryptoTail));
+        if (!plain.length || plain.length > 8 * 1024 * 1024 || !plain.toString('utf8').trim())
+          throw damaged(records + 1);
+        consume(plain.toString('utf8'));
+        cryptoTail = receiptHash(record);
+      }
+      return { entries, records, bytes: position, trailingNewline: true, cryptoTail };
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+  if (cipher && headerBytes) throw Error('Plaintext receipt downgrade refused.');
   const fd = fs.openSync(file, 'r'),
     buffer = Buffer.alloc(64 * 1024),
     decoder = new StringDecoder('utf8');
@@ -65,13 +138,26 @@ export function readReceiptFile(file) {
   return { entries, records, bytes, trailingNewline };
 }
 
-export async function writeReceiptSnapshot(file, entries) {
+export async function writeReceiptSnapshot(file, entries, { cipher } = {}) {
   const temporary = file + '.' + crypto.randomUUID() + '.compact',
     handle = await fs.promises.open(temporary, 'wx', 0o600);
   let bytes = 0;
   try {
+    let index = 0,
+      previous = null;
+    if (cipher) {
+      await handle.writeFile(journalMagic);
+      bytes = journalMagic.length;
+    }
     for (const entry of entries) {
-      const line = JSON.stringify(entry) + '\n';
+      let line = JSON.stringify(entry) + '\n';
+      if (cipher) {
+        const record = cipher.seal(Buffer.from(line), receiptPurpose(index++, previous)),
+          length = Buffer.alloc(4);
+        length.writeUInt32BE(record.length);
+        line = Buffer.concat([length, record]);
+        previous = receiptHash(record);
+      }
       await handle.writeFile(line);
       bytes += Buffer.byteLength(line);
     }

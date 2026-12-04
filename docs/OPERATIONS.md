@@ -111,7 +111,7 @@ node scripts/state-maintenance.mjs backup --runtime "$env:LOCALAPPDATA\CodexBrid
 
 The returned backup ID identifies `runtime/backups/<id>/`. A staged `.partial` directory is not a completed backup. Completed snapshots contain configuration, credentials, delivery receipts, signed schedules and their signing key, and uploads. They exclude process IDs, native Codex/VS Code databases and application binaries. This is a Bridge-state backup, not a whole-PC or native-conversation backup.
 
-Backups are signed, not encrypted. Store the complete directory privately and protect it like the access code and private signing key. Keep a trusted public-key copy and latest audit/checkpoint separately; a key taken only from an untrusted backup does not establish authenticity. Verify or restore with that separately trusted key:
+Backups are signed, with sensitive contents encrypted by the server. Keep the complete directory and its protected storage key privately. The default key wrapper is bound to the original Windows user; export a password-protected recovery key before relying on off-machine restoration. See [Protected storage](PROTECTED-STORAGE.md) for key recovery, migration and limits. Keep a trusted public-key copy and latest audit/checkpoint separately; a key taken only from an untrusted backup does not establish authenticity. Verify or restore with that separately trusted key:
 
 ```powershell
 node scripts/state-maintenance.mjs verify --backup <backup-directory> --trusted-key <trusted-public-key.pem>

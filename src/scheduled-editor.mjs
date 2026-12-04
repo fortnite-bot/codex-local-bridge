@@ -6,6 +6,7 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {checkId} from './service.mjs';
 import {ROOT} from './config.mjs';
+import {readProtectedFile,writeProtectedFile} from './protected-storage.mjs';
 
 export function findScheduledEditor(env=process.env) {
   const roots=[env.LOCALAPPDATA&&path.join(env.LOCALAPPDATA,'Programs','Microsoft VS Code'),env.ProgramFiles&&path.join(env.ProgramFiles,'Microsoft VS Code')];
@@ -35,11 +36,11 @@ export function scheduledEditorEnv(env=process.env) {
 }
 
 export class ScheduledEditor {
-  constructor({file,hasOwner,workspace,launch,running,now=Date.now,find=findScheduledEditor}){
-    Object.assign(this,{file,hasOwner,workspace,launch,running,now,find});this.inflight=new Map();this.launchTail=Promise.resolve();this.state={version:1,windows:{},threads:{}};
-    try{const saved=JSON.parse(fs.readFileSync(file,'utf8'));if(saved.version===1&&saved.windows&&saved.threads)this.state=saved;}catch{}
+  constructor({file,cipher,hasOwner,workspace,launch,running,now=Date.now,find=findScheduledEditor}){
+    Object.assign(this,{file,cipher,hasOwner,workspace,launch,running,now,find});this.inflight=new Map();this.launchTail=Promise.resolve();this.state={version:1,windows:{},threads:{}};
+    try{const saved=JSON.parse(readProtectedFile(file,cipher));if(saved.version===1&&saved.windows&&saved.threads)this.state=saved;}catch(error){if(cipher&&error.code!=='ENOENT')throw error;}
   }
-  save(){const temporary=this.file+'.tmp';fs.writeFileSync(temporary,JSON.stringify(this.state),{mode:0o600});fs.renameSync(temporary,this.file);}
+  save(){writeProtectedFile(this.file,JSON.stringify(this.state),this.cipher);}
   async prepare(job){
     checkId(job.threadId);
     if(this.hasOwner(job.threadId))return;

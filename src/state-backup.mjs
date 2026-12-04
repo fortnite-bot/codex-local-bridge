@@ -4,8 +4,18 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { canonical, ScheduleStore } from './schedule-integrity.mjs';
 import { readReceiptFile } from './receipt-store.mjs';
+import {
+  loadStorageCipher,
+  isProtected,
+  isProtectedJournal,
+  readProtectedFile,
+  protectedPurpose
+} from './protected-storage.mjs';
 
 const stateFiles = new Set([
+  'storage-key.dpapi',
+  'storage-policy.json',
+  'prior-manifest.cbe',
   'config.json',
   'access-token',
   'backend-token',
@@ -64,11 +74,24 @@ async function exclusiveWrite(file, value) {
 
 // Caller must quiesce Bridge writers. Backups exclude process identities,
 // native Codex/VS Code databases and application binaries deliberately.
-export async function createStateBackup(runtime, { version, purpose = 'manual' }) {
+export async function createStateBackup(
+  runtime,
+  {
+    version,
+    purpose = 'manual',
+    cipher,
+    destinationRoot,
+    backupId = crypto.randomUUID(),
+    keySource,
+    priorManifest,
+    encryptedFrom,
+    createdAt = new Date().toISOString()
+  }
+) {
   if (!['manual', 'automatic'].includes(purpose)) throw Error('Invalid backup purpose.');
   runtime = await fs.realpath(runtime);
   if (
-    JSON.parse(await fs.readFile(path.join(runtime, 'config.json'), 'utf8'))
+    JSON.parse(readProtectedFile(path.join(runtime, 'config.json'), cipher, { legacy: true }))
       .restoreReviewRequired === true
   )
     throw Error('Restored state requires reconciliation before backup.');
@@ -89,12 +112,13 @@ export async function createStateBackup(runtime, { version, purpose = 'manual' }
     'schedule-signing-key.pem'
   ])
     if (!files.includes(required)) throw Error('Required Bridge state is unavailable for backup.');
-  const root = path.join(runtime, 'backups');
+  const root = destinationRoot ? path.resolve(destinationRoot) : path.join(runtime, 'backups');
   await fs.mkdir(root, { recursive: true, mode: 0o700 });
   if ((await fs.lstat(root)).isSymbolicLink())
     throw Error('Backup storage cannot be a symbolic link.');
-  const backupId = crypto.randomUUID(),
-    stage = path.join(root, backupId + '.partial'),
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(backupId))
+    throw Error('Invalid backup identity.');
+  const stage = path.join(root, backupId + '.partial'),
     target = path.join(root, backupId);
   await fs.mkdir(stage, { mode: 0o700 });
   const entries = [];
@@ -103,7 +127,15 @@ export async function createStateBackup(runtime, { version, purpose = 'manual' }
       destination = path.join(stage, name),
       before = await digest(source);
     await fs.mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
-    await fs.copyFile(source, destination);
+    const sourceBytes = await fs.readFile(source),
+      sealed =
+        cipher &&
+        !['storage-key.dpapi', 'storage-policy.json'].includes(name) &&
+        !isProtected(sourceBytes) &&
+        !isProtectedJournal(sourceBytes)
+          ? cipher.seal(sourceBytes, protectedPurpose(source))
+          : sourceBytes;
+    await exclusiveWrite(destination, sealed);
     await fs.chmod(destination, 0o600);
     const handle = await fs.open(destination, 'r+');
     try {
@@ -113,7 +145,7 @@ export async function createStateBackup(runtime, { version, purpose = 'manual' }
     }
     const after = await digest(source),
       copied = await digest(destination);
-    if (before !== after || copied !== before)
+    if (before !== after || copied !== crypto.createHash('sha256').update(sealed).digest('hex'))
       throw Error(
         'Bridge state changed while creating the backup. The partial backup was not activated.'
       );
@@ -121,8 +153,28 @@ export async function createStateBackup(runtime, { version, purpose = 'manual' }
   }
   if (JSON.stringify(files) !== JSON.stringify(await inventory(runtime)))
     throw Error('Bridge state inventory changed during backup.');
+  if (cipher && keySource && !files.includes('storage-key.dpapi')) {
+    const bytes = await fs.readFile(keySource);
+    await exclusiveWrite(path.join(stage, 'storage-key.dpapi'), bytes);
+    entries.push({
+      name: 'storage-key.dpapi',
+      sha256: crypto.createHash('sha256').update(bytes).digest('hex'),
+      bytes: bytes.length
+    });
+  }
+  if (priorManifest) {
+    const bytes = cipher.seal(priorManifest, 'file:prior-manifest.cbe');
+    await exclusiveWrite(path.join(stage, 'prior-manifest.cbe'), bytes);
+    entries.push({
+      name: 'prior-manifest.cbe',
+      sha256: crypto.createHash('sha256').update(bytes).digest('hex'),
+      bytes: bytes.length
+    });
+  }
   const privateKey = crypto.createPrivateKey(
-      await fs.readFile(path.join(runtime, 'schedule-signing-key.pem'))
+      readProtectedFile(path.join(runtime, 'schedule-signing-key.pem'), cipher, {
+        legacy: Boolean(encryptedFrom)
+      })
     ),
     publicKey = crypto
       .createPublicKey(privateKey)
@@ -131,25 +183,27 @@ export async function createStateBackup(runtime, { version, purpose = 'manual' }
   const body = {
     format: 'codex-bridge-state-backup-v1',
     backupId,
-    createdAt: new Date().toISOString(),
+    createdAt,
     version,
     purpose,
     publicKey,
-    files: entries
+    files: entries,
+    ...(cipher ? { protection: { version: 1, keyId: cipher.keyId.toString('hex') } } : {}),
+    ...(encryptedFrom ? { encryptedFrom } : {})
   };
   const manifest = {
     ...body,
     signature: crypto.sign(null, Buffer.from(canonical(body)), privateKey).toString('hex')
   };
   await exclusiveWrite(path.join(stage, 'manifest.json'), JSON.stringify(manifest, null, 2));
-  await verifyStateBackup(stage, publicKey);
+  await verifyStateBackup(stage, publicKey, { cipher });
   await fs.rename(stage, target);
   return { backupId, fileCount: entries.length, createdAt: body.createdAt, publicKey };
 }
 
 // Only verified, explicitly automatic generations are eligible for retention.
 // Manual snapshots, damaged directories and partial work are never removed.
-export async function automaticBackups(runtime, trustedPublicKey) {
+export async function automaticBackups(runtime, trustedPublicKey, { cipher } = {}) {
   const root = path.join(await fs.realpath(runtime), 'backups');
   let names;
   try {
@@ -166,7 +220,7 @@ export async function automaticBackups(runtime, trustedPublicKey) {
       const directory = path.join(root, id),
         stat = await fs.lstat(directory);
       if (!stat.isDirectory() || stat.isSymbolicLink()) continue;
-      const manifest = await verifyStateBackup(directory, trustedPublicKey);
+      const manifest = await verifyStateBackup(directory, trustedPublicKey, { cipher });
       if (
         manifest.backupId === id &&
         manifest.purpose === 'automatic' &&
@@ -183,9 +237,9 @@ export async function automaticBackups(runtime, trustedPublicKey) {
   );
 }
 
-export async function pruneAutomaticBackups(runtime, trustedPublicKey, keep = 3) {
+export async function pruneAutomaticBackups(runtime, trustedPublicKey, keep = 3, { cipher } = {}) {
   if (!Number.isInteger(keep) || keep < 1) throw Error('Keep at least one verified backup.');
-  const snapshots = await automaticBackups(runtime, trustedPublicKey);
+  const snapshots = await automaticBackups(runtime, trustedPublicKey, { cipher });
   if (snapshots.length <= keep) return 0;
   const root = await fs.realpath(path.join(runtime, 'backups'));
   let removed = 0;
@@ -197,7 +251,7 @@ export async function pruneAutomaticBackups(runtime, trustedPublicKey, keep = 3)
       (await fs.lstat(old.directory)).isSymbolicLink()
     )
       throw Error('Unexpected backup retention path.');
-    const confirmed = await verifyStateBackup(actual, trustedPublicKey);
+    const confirmed = await verifyStateBackup(actual, trustedPublicKey, { cipher });
     if (confirmed.purpose !== 'automatic' || confirmed.backupId !== old.backupId)
       throw Error('Backup changed during retention.');
     await fs.rm(actual, { recursive: true });
@@ -206,7 +260,7 @@ export async function pruneAutomaticBackups(runtime, trustedPublicKey, keep = 3)
   return removed;
 }
 
-export async function verifyStateBackup(backup, trustedPublicKey) {
+export async function verifyStateBackup(backup, trustedPublicKey, { cipher } = {}) {
   backup = await fs.realpath(backup);
   if ((await regular(path.join(backup, 'manifest.json'))).size > 16 * 1024 * 1024)
     throw Error('Backup manifest is too large.');
@@ -263,21 +317,66 @@ export async function verifyStateBackup(backup, trustedPublicKey) {
   const expected = manifest.files.map((entry) => entry.name).sort();
   if (JSON.stringify(expected) !== JSON.stringify(await inventory(backup)))
     throw Error('Backup inventory does not match its signed manifest.');
-  readReceiptFile(path.join(backup, 'receipts.jsonl'));
+  if (manifest.protection) {
+    cipher ||= loadStorageCipher(backup);
+    if (
+      manifest.protection.version !== 1 ||
+      manifest.protection.keyId !== cipher.keyId.toString('hex')
+    )
+      throw Error('Backup protection key does not match.');
+    for (const entry of manifest.files)
+      if (!['storage-key.dpapi', 'storage-policy.json'].includes(entry.name)) {
+        const head = await fs.readFile(path.join(backup, entry.name));
+        if (!isProtected(head) && !(entry.name === 'receipts.jsonl' && isProtectedJournal(head)))
+          throw Error('Protected backup contains a plaintext downgrade.');
+      }
+  }
+  readReceiptFile(path.join(backup, 'receipts.jsonl'), {
+    cipher: manifest.protection ? cipher : undefined
+  });
   const schedules = new ScheduleStore(
     path.join(backup, 'schedules.json'),
-    path.join(backup, 'schedule-signing-key.pem')
+    path.join(backup, 'schedule-signing-key.pem'),
+    { cipher: manifest.protection ? cipher : undefined }
   );
   schedules.read();
   if (schedules.publicKey !== publicKey)
     throw Error('Backup schedule signatures do not match its trusted identity.');
+  if (manifest.encryptedFrom) {
+    if (!cipher) throw Error('Backup origin requires protected storage.');
+    const bytes = readProtectedFile(path.join(backup, 'prior-manifest.cbe'), cipher);
+    if (
+      crypto.createHash('sha256').update(bytes).digest('hex') !==
+      manifest.encryptedFrom.manifestSha256
+    )
+      throw Error('Backup origin differs.');
+    const old = JSON.parse(bytes),
+      { signature, ...body } = old;
+    if (
+      old.backupId !== manifest.backupId ||
+      old.publicKey !== publicKey ||
+      !crypto.verify(null, Buffer.from(canonical(body)), key, Buffer.from(signature, 'hex'))
+    )
+      throw Error('Original backup signature differs.');
+    for (const entry of old.files) {
+      if (!allowed(entry.name)) throw Error('Invalid original backup entry.');
+      const raw = await fs.readFile(path.join(backup, entry.name));
+      const hash = (value) => crypto.createHash('sha256').update(value).digest('hex');
+      if (
+        hash(raw) !== entry.sha256 &&
+        (!isProtected(raw) || hash(cipher.open(raw, protectedPurpose(entry.name))) !== entry.sha256)
+      )
+        throw Error('Original backup data differs.');
+    }
+  }
   return manifest;
 }
 
 // Restores into a new, empty destination only. The guard is written first and
 // remains even after success: an old backup must never silently resume work.
-export async function restoreStateBackup(backup, destination, trustedPublicKey) {
-  const manifest = await verifyStateBackup(backup, trustedPublicKey);
+export async function restoreStateBackup(backup, destination, trustedPublicKey, { cipher } = {}) {
+  const manifest = await verifyStateBackup(backup, trustedPublicKey, { cipher });
+  if (manifest.protection) cipher ||= loadStorageCipher(backup);
   destination = path.resolve(destination);
   const relative = path.relative(await fs.realpath(backup), destination);
   if (
@@ -300,7 +399,14 @@ export async function restoreStateBackup(backup, destination, trustedPublicKey) 
     if (entry.name === 'config.json') continue;
     const target = path.join(destination, entry.name);
     await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
-    await fs.copyFile(path.join(backup, entry.name), target);
+    const original = await fs.readFile(path.join(backup, entry.name));
+    if (crypto.createHash('sha256').update(original).digest('hex') !== entry.sha256)
+      throw Error('Backup changed during restore.');
+    const output =
+      cipher && ['access-token', 'backend-token'].includes(entry.name)
+        ? cipher.open(original, protectedPurpose(entry.name))
+        : original;
+    await exclusiveWrite(target, output);
     await fs.chmod(target, 0o600);
     const handle = await fs.open(target, 'r+');
     try {
@@ -308,7 +414,10 @@ export async function restoreStateBackup(backup, destination, trustedPublicKey) 
     } finally {
       await handle.close();
     }
-    if ((await digest(target)) !== entry.sha256)
+    if (
+      !['access-token', 'backend-token'].includes(entry.name) &&
+      (await digest(target)) !== entry.sha256
+    )
       throw Error('Restored file integrity verification failed. Delivery remains disabled.');
   }
   const configBytes = await fs.readFile(path.join(backup, 'config.json'));
@@ -317,7 +426,9 @@ export async function restoreStateBackup(backup, destination, trustedPublicKey) 
     manifest.files.find((entry) => entry.name === 'config.json').sha256
   )
     throw Error('Backup configuration changed during restore. Delivery remains disabled.');
-  const config = JSON.parse(configBytes.toString('utf8'));
+  const config = JSON.parse(
+    (cipher ? cipher.open(configBytes, 'file:config.json') : configBytes).toString('utf8')
+  );
   if (!config || typeof config !== 'object' || Array.isArray(config))
     throw Error('Restored configuration is invalid. Delivery remains disabled.');
   await exclusiveWrite(

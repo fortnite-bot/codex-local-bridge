@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { readProtectedFile } from './protected-storage.mjs';
 import { automaticBackups, pruneAutomaticBackups } from './state-backup.mjs';
 
 // Startup and durable changes are wakeups. No repeating timer scans idle state.
@@ -38,12 +39,19 @@ export class AutomaticMaintenance {
         let publicKey;
         try {
           publicKey = crypto
-            .createPublicKey(await fs.readFile(path.join(runtime, 'schedule-signing-key.pem')))
+            .createPublicKey(
+              readProtectedFile(
+                path.join(runtime, 'schedule-signing-key.pem'),
+                this.maintenance.cipher
+              )
+            )
             .export({ format: 'pem', type: 'spki' });
         } catch (error) {
           if (error.code !== 'ENOENT') throw error;
         }
-        const existing = publicKey ? await automaticBackups(runtime, publicKey) : [];
+        const existing = publicKey
+          ? await automaticBackups(runtime, publicKey, { cipher: this.maintenance.cipher })
+          : [];
         if (existing.length)
           this.lastBackupAt = Math.max(this.lastBackupAt, Date.parse(existing[0].createdAt));
         if (
@@ -58,7 +66,9 @@ export class AutomaticMaintenance {
         this.lastBackupAt = this.now();
         this.nextAttemptAt = 0;
         this.error = null;
-        await pruneAutomaticBackups(runtime, backup.publicKey, 3);
+        await pruneAutomaticBackups(runtime, backup.publicKey, 3, {
+          cipher: this.maintenance.cipher
+        });
       })
       .catch(() => {
         this.nextAttemptAt = this.now() + 300000;

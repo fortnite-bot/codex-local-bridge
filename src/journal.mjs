@@ -1,7 +1,13 @@
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { readReceiptFile, writeReceiptSnapshot } from './receipt-store.mjs';
+import {
+  readReceiptFile,
+  writeReceiptSnapshot,
+  receiptPurpose,
+  receiptHash
+} from './receipt-store.mjs';
+import { journalMagic } from './protected-storage.mjs';
 
 export class HttpError extends Error {
   constructor(status, message, code = 'request_failed') {
@@ -14,14 +20,17 @@ export class HttpError extends Error {
 // Persist receipts, never prompt text or credentials. An interrupted delivery is
 // deliberately NOT retried after restart: it may already have reached Codex.
 export class Journal extends EventEmitter {
-  constructor(file, { compactAfterBytes = 4 * 1024 * 1024, autoCompact = true } = {}) {
+  constructor(file, { compactAfterBytes = 4 * 1024 * 1024, autoCompact = true, cipher } = {}) {
     super();
     this.file = file;
+    this.cipher = cipher;
     this.inflight = new Map();
     this.writing = Promise.resolve();
     this.compactAfterBytes = compactAfterBytes;
     this.autoCompact = autoCompact;
-    Object.assign(this, readReceiptFile(file));
+    Object.assign(this, readReceiptFile(file, { cipher }));
+    if (this.needsRewrite)
+      throw Error('Protected legacy receipts require migration before delivery.');
     queueMicrotask(() => this.maybeCompact());
   }
   maybeCompact() {
@@ -39,10 +48,14 @@ export class Journal extends EventEmitter {
   compact() {
     if (this.compacting) return this.compacting;
     const task = this.writing.then(async () => {
-      const current = readReceiptFile(this.file);
+      const current = readReceiptFile(this.file, { cipher: this.cipher });
       if (JSON.stringify([...current.entries]) !== JSON.stringify([...this.entries]))
         throw Error('Receipt storage changed outside its writer; compaction refused.');
-      const bytes = await writeReceiptSnapshot(this.file, this.entries.values());
+      const bytes = await writeReceiptSnapshot(this.file, this.entries.values(), {
+        cipher: this.cipher
+      });
+      if (this.cipher)
+        this.cryptoTail = readReceiptFile(this.file, { cipher: this.cipher }).cryptoTail;
       const before = this.records;
       this.records = this.entries.size;
       this.bytes = bytes;
@@ -59,12 +72,24 @@ export class Journal extends EventEmitter {
   append(e) {
     // Keep on-disk ordering and crash durability without blocking WebSocket I/O.
     const write = this.writing.then(async () => {
-      const line = (this.trailingNewline ? '' : '\n') + JSON.stringify(e) + '\n';
+      let line = (this.trailingNewline ? '' : '\n') + JSON.stringify(e) + '\n',
+        tail;
+      if (this.cipher) {
+        const record = this.cipher.seal(
+            Buffer.from(JSON.stringify(e)),
+            receiptPurpose(this.records, this.cryptoTail)
+          ),
+          length = Buffer.alloc(4);
+        length.writeUInt32BE(record.length);
+        line = Buffer.concat([...(this.bytes === 0 ? [journalMagic] : []), length, record]);
+        tail = receiptHash(record);
+      }
       await fs.promises.appendFile(this.file, line, { mode: 0o600, flush: true });
       this.entries.set(e.id, e);
       this.trailingNewline = true;
       this.records++;
       this.bytes += Buffer.byteLength(line);
+      if (this.cipher) this.cryptoTail = tail;
       this.maybeCompact();
     });
     this.writing = write.catch(() => {});

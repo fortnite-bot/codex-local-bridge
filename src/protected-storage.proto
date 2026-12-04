@@ -1,0 +1,22 @@
+syntax = "proto3";
+package codex.bridge.storage;
+// Preceded on disk by ASCII CBSTORE1. AEAD additional data binds the version,
+// key identity and server-selected purpose. Unknown/duplicate fields are refused.
+message EncryptedRecord {
+  uint32 version = 1;
+  bytes key_id = 2;
+  string purpose = 3;
+  bytes nonce = 4;
+  bytes ciphertext = 5;
+  bytes authentication_tag = 6;
+}
+// Receipt journals start with CBJRNL01. Each entry is a 4-byte big-endian size
+// followed by EncryptedRecord. Its purpose binds its index and previous digest.
+// Recovery files start with CBKEY001. scrypt parameters are fixed server-side:
+// N=131072, r=8, p=1, output=32 bytes. encrypted_key is an EncryptedRecord.
+message RecoveryKey {
+  uint32 version = 1;
+  bytes key_id = 2;
+  bytes salt = 3;
+  bytes encrypted_key = 4;
+}

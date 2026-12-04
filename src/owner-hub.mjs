@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import {WebSocketServer,WebSocket} from 'ws';
 import {RpcError} from './rpc.mjs';
 import {PendingNativeRequests} from './pending-native-requests.mjs';
+import {writeProtectedFile} from './protected-storage.mjs';
 
 const scoped=(owner,id)=>JSON.stringify(['owner',owner,id]);
 function unscoped(id){try{const v=JSON.parse(id);return v[0]==='owner'?v:null;}catch{return null;}}
@@ -11,8 +12,8 @@ function unscoped(id){try{const v=JSON.parse(id);return v[0]==='owner'?v:null;}c
 // The editor keeps its own matching Codex executable and initialization. This
 // connection branches JSON-RPC at the stdio boundary, never the webview DOM.
 export class OwnerHub extends EventEmitter {
-  constructor(server,token,{statusFile}={}){
-    super();this.owners=new Map();this.routes=new Map();this.sequence=0;this.statusFile=statusFile;
+  constructor(server,token,{statusFile,cipher}={}){
+    super();this.owners=new Map();this.routes=new Map();this.sequence=0;this.statusFile=statusFile;this.cipher=cipher;
     const wss=this.wss=new WebSocketServer({noServer:true,maxPayload:64*1024*1024,perMessageDeflate:false});
     server.on('upgrade',(req,socket,head)=>{
       if(req.url!=='/api/owner')return;
@@ -82,7 +83,7 @@ export class OwnerHub extends EventEmitter {
     owner.threads.add(id);
     if(this.routes.get(id)!==owner){this.routes.set(id,owner);this.saveStatus();this.emit('routeChanged',id);}
   }
-  saveStatus(){if(this.statusFile)try{fs.writeFileSync(this.statusFile,JSON.stringify({updatedAt:new Date().toISOString(),owners:[...this.owners.values()].map(o=>({id:o.id,version:o.version,threads:[...o.threads]}))}));}catch{}}
+  saveStatus(){if(this.statusFile)try{writeProtectedFile(this.statusFile,JSON.stringify({updatedAt:new Date().toISOString(),owners:[...this.owners.values()].map(o=>({id:o.id,version:o.version,threads:[...o.threads]}))}),this.cipher);}catch{}}
   request(owner,method,params,timeout=30000){
     if(owner.ws.readyState!==WebSocket.OPEN)return Promise.reject(Error('The editor is reconnecting.'));
     const id=++this.sequence;
