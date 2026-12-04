@@ -10,7 +10,8 @@ export class StateMaintenance {
     service,
     version,
     restoreBlocked = false,
-    pendingBackground = () => []
+    pendingBackground = () => [],
+    onIdle = () => {}
   }) {
     Object.assign(this, {
       runtime,
@@ -20,7 +21,8 @@ export class StateMaintenance {
       service,
       version,
       restoreBlocked,
-      pendingBackground
+      pendingBackground,
+      onIdle
     });
     this.busy = false;
   }
@@ -103,6 +105,7 @@ export class StateMaintenance {
         }
       if (!this.restoreBlocked && wasStarted && !this.scheduler?.storage?.failed)
         this.scheduler?.start();
+      this.onIdle();
     }
   }
 }

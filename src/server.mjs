@@ -33,6 +33,7 @@ import {acquireStorageStartup} from './storage-startup.mjs';
 import {loadStorageCipher,readProtectedFile} from './protected-storage.mjs';
 import {DeviceAttribution} from './device-attribution.mjs';
 import {createSessionCodec} from './browser-session.mjs';
+import {BridgeSupervisor} from './chat-supervisor.mjs';
 import {installProtectedLogging,appendProtectedLog} from './protected-logging.mjs';
 
 const config = loadConfig();
@@ -86,7 +87,7 @@ function refreshPublicConfig() {
     configModified = modified;
   }
 }
-let service, rpc, backendState, backendError = 'Connecting to the local Codex backend…';
+let service, rpc, backendState, supervisor, backendError = 'Connecting to the local Codex backend…';
 const attention=new AttentionIndex({service:()=>service});
 attention.on('changed',value=>publish({method:'bridge/attention',params:value}));
 attention.on('unavailable',()=>publish({method:'bridge/attentionUnavailable',params:{}}));
@@ -115,13 +116,14 @@ if(!restoreBlocked)try {
   scheduler.on('changed', params => publish({ method: 'bridge/schedulesChanged', params }));
   scheduler.on('fault', error => { schedulerError = error.message; scheduler.stop(); console.error('Schedule storage error: ' + error.message); });
 } catch (e) { schedulerError = e.message; console.error('Schedule delivery disabled: ' + e.message); }
-const maintenance=new StateMaintenance({runtime:RUNTIME,cipher:storageCipher,journal,scheduler,service:()=>service,version,restoreBlocked,pendingBackground:()=>[...nativeFallback.pending.values(),...[...browserMutations].filter(operation=>operation!==activeMaintenanceMutation)]});
+const maintenance=new StateMaintenance({runtime:RUNTIME,cipher:storageCipher,journal,scheduler,service:()=>service,version,restoreBlocked,pendingBackground:()=>[...nativeFallback.pending.values(),...[...browserMutations].filter(operation=>operation!==activeMaintenanceMutation)],onIdle:()=>supervisor?.flush()});
 let deviceAttribution;
 if(!restoreBlocked&&scheduler){
   scheduler.storage.export();
   deviceAttribution=new DeviceAttribution({runtime:RUNTIME,cipher:storageCipher,signingKey:readProtectedFile(path.join(RUNTIME,'schedule-signing-key.pem'),storageCipher),origin:[...(config.publicOrigin?[config.publicOrigin]:[]),`http://127.0.0.1:${config.webPort}`,`http://localhost:${config.webPort}`,...(config.webHost==='::1'?[`http://[::1]:${config.webPort}`]:[])]});
 }
 const automaticMaintenance=new AutomaticMaintenance(maintenance,{enabled:config.automaticBackups!==false});
+if(!restoreBlocked)supervisor=new BridgeSupervisor({runtime:RUNTIME,cipher:storageCipher,service:()=>service,emit:event=>publish(event),isMaintenance:()=>maintenance.busy});
 const cookieName = 'codex_bridge';
 const sessionSeconds=365*86400;
 const sessionCodec=createSessionCodec(accessToken,{sessionSeconds});
@@ -152,6 +154,7 @@ async function body(req) {
   catch { throw new HttpError(400, 'Invalid JSON body.'); }
 }
 function publish(event) {
+  try{supervisor?.observe(event);}catch{console.error('Supervisor status could not be saved; existing chats were kept.');}
   if(/^(?:bridge\/(?:approval|requestResolved|ownerChanged)|serverRequest\/resolved|thread\/(?:status|name)\/)/.test(event.method))attention.invalidate();
   const stamped = { ...event, streamId, revision: nextRevision() };
   const threadId = event.params?.threadId || event.params?.thread?.id;
@@ -301,6 +304,15 @@ async function dispatchAction(req, method, url, getBody) {
     return await journal.run(b.requestId, operation, b, action, clientSurface(req));
   }
   requireBackend();
+  if(url.pathname==='/api/supervisors'&&method==='GET')return supervisor.list(url.searchParams.get('parentThreadId')||undefined);
+  if(url.pathname==='/api/supervisors'&&method==='POST'){
+    const b=await getBody();return journal.run(b.requestId,'supervisor:create',b,()=>supervisor.create(b),clientSurface(req));
+  }
+  const supervisorAction=/^\/api\/supervisors\/([a-zA-Z0-9_-]+)\/(prompt|stop|close)$/.exec(url.pathname);
+  if(supervisorAction&&method==='POST'){
+    const b=await getBody(),parent=supervisorAction[1],action=supervisorAction[2];
+    return journal.run(b.requestId,`supervisor:${action}:${parent}`,b,()=>supervisor[action](parent,b),clientSurface(req));
+  }
   if(url.pathname==='/api/attention'&&method==='GET')return attention.snapshot();
   if(url.pathname==='/api/uploads' && method==='POST') {
     const value=await getBody();return uploadImage(value.binary);

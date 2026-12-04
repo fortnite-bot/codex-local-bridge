@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.5.0-dev.1
+
+Development build; no published installer is implied.
+
+- Add explicit Bridge supervision using real chats, with one main chat, at most three subchats, memory checks, encrypted task state and queued follow-ups. Normal Codex agents remain a separate feature.
+- Preserve supervisor identities through restart and leave uncertain creation or delivery for reconciliation instead of automatically repeating work. Local PC controls use the existing signed-action route.
+
 ## 0.4.0-alpha.2
 
 First downloadable 0.4 source prerelease. The earlier alpha.1 source tag was not published as a release.

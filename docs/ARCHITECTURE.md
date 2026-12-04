@@ -68,6 +68,8 @@ Web recovery and native engine lifetime are separate. A web-service restart disc
 Browser controls additionally pass through `DeviceAttribution`: a separate encrypted registry and signed evidence log validate approved browser keys and exact action proofs. Per-frame immutable actor context avoids sharing authority across concurrent socket requests. `DeviceIdentity` retains the browser signing key and uses the existing socket for nonce housekeeping when available; the HTTP alternate path signs the same durable action identity with a fresh nonce. Cookie renewal retains the authenticated session identity. Native relay channels remain separate. [Browser attribution](DEVICE-ATTRIBUTION.md) documents enrollment, evidence verification and limits.
 ## Design decisions to preserve
 
+The development supervisor in `src/chat-supervisor.mjs` coordinates real app-server chats through existing service ports. It requires explicit activation, serializes team admission, checks available memory and binds each child identity before starting its first turn. `scripts/chat-supervisor.mjs` uses the signed local operator interface and the existing encrypted live socket; it never creates native Codex subagents. Supervisor task state is encrypted and included in guarded backups. Native status updates defer their disk writes during maintenance while the live view can continue receiving status.
+
 - **Native editor ownership:** observing a chat must not change its execution ownership or permissions.
 - **No uncertain replay:** reconnection favors preserving delivery uncertainty over silently risking a duplicate agent action.
 - **Private control surface:** the supported deployment is one trusted Windows user behind private HTTPS, with loopback local transports.

@@ -349,6 +349,42 @@ test(
     const list = await (await fetch(base + '/api/schedules', { headers })).json();
     assert.equal(list.data.length, 1);
     assert.equal(list.data[0].text, secret);
+    const supervisorList = await (await fetch(base + '/api/supervisors', { headers })).json();
+    assert.deepEqual(supervisorList.data, []);
+    const supervisorBody = {
+      requestId: crypto.randomUUID(),
+      parentThreadId: 'fixture_thread',
+      workspace: root,
+      workers: [{ title: 'Synthetic worker', text: 'Never submitted in this test' }]
+    };
+    assert.equal(
+      (
+        await fetch(base + '/api/supervisors', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(supervisorBody)
+        })
+      ).status,
+      403
+    );
+    await assert.rejects(
+      deviceRequest('/api/supervisors', supervisorBody),
+      (error) => error.status === 400
+    );
+    await assert.rejects(
+      deviceRequest('/api/supervisors', {
+        ...supervisorBody,
+        requestId: crypto.randomUUID(),
+        activation: 'bridge-supervisor',
+        workers: Array(4).fill(supervisorBody.workers[0])
+      }),
+      (error) => error.status === 400
+    );
+    assert.equal(
+      backendCalls.includes('thread/start'),
+      false,
+      'Invalid supervisor requests must not create real chats.'
+    );
     const cipher = loadStorageCipher(runtime),
       schedules = fs.readFileSync(path.join(runtime, 'schedules.json'));
     assert.ok(isProtected(schedules));

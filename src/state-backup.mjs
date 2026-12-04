@@ -28,7 +28,8 @@ const stateFiles = new Set([
   'devices.json',
   'device-audit.jsonl',
   'local-action-key.pem',
-  'local-action-device.json'
+  'local-action-device.json',
+  'supervisors.json'
 ]);
 const allowed = (name) =>
   stateFiles.has(name) || /^uploads\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(name);

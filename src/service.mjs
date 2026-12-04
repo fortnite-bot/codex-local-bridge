@@ -651,7 +651,7 @@ export class BridgeService extends EventEmitter {
     };
   }
 
-  async create({ workspace, title, text, model }) {
+  async create({ workspace, title, text, model }, { onCreated } = {}) {
     checkText(text);
     if (
       typeof workspace !== 'string' ||
@@ -673,6 +673,9 @@ export class BridgeService extends EventEmitter {
     const id = started.thread.id;
     this.subscribed.set(id, this.rpc.epoch);
     try {
+      // Supervisors bind the real thread before its first turn can emit output.
+      // This callback is internal, never supplied by a browser request.
+      onCreated?.(id);
       if (title?.trim())
         await this.rpc.request('thread/name/set', {
           threadId: id,
