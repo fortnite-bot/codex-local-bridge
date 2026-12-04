@@ -57,13 +57,14 @@
               </button>
               <div id="composer-options" class="composer-options" hidden>
                 <button id="add-images" type="button">Add photos</button>
+                <button id="enable-plan" type="button">Plan mode</button>
                 <button id="delivery-history" type="button">History</button>
                 <button id="followup-preference" type="button" hidden>Use Steer by default</button>
                 <button id="schedule" type="button">Schedule a message</button>
                 <button id="steer" type="submit" value="steer" hidden disabled><span id="alternate-label">Steer now</span> <kbd id="steer-shortcut"></kbd></button>
               </div>
             </div>
-            <button id="plan-mode" type="button" class="subtle plan-mode" aria-pressed="false" title="Enable Plan mode">Plan</button>
+            <button id="plan-mode" type="button" class="subtle plan-mode" aria-pressed="false" title="Turn Plan mode off" hidden>Plan ×</button>
             <button id="stop" type="button" class="round-action" aria-label="Stop response" title="Stop response" hidden>
               <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/></svg>
             </button>
@@ -89,7 +90,7 @@
     <div id="usage-content" role="status"></div>
     <button id="refresh-usage" class="subtle" type="button">Refresh</button>
   </dialog>
-  <dialog id="new-dialog"><form id="create-form"><span class="eyebrow">ON YOUR COMPUTER</span><h2>Start a local chat</h2><label for="workspace">Workspace</label><select id="workspace" required></select><label for="title">Chat name <span class="muted">(optional)</span></label><input id="title" maxlength="160" placeholder="What are you working on?"><label for="first-message">Instruction</label><textarea id="first-message" rows="5" required placeholder="Tell Codex what to do…"></textarea><div class="dialog-actions"><button type="button" id="cancel-new" class="subtle">Cancel</button><button id="create">Start chat</button></div></form></dialog>
+  <dialog id="new-dialog"><form id="create-form"><span class="eyebrow">ON YOUR COMPUTER</span><h2>Start a local chat</h2><label for="workspace">Workspace</label><select id="workspace" required></select><label for="title">Chat name <span class="muted">(optional)</span></label><input id="title" maxlength="160" placeholder="What are you working on?"><label for="first-message">Instruction</label><textarea id="first-message" rows="5" required placeholder="Tell Codex what to do…"></textarea><label><input id="new-plan-mode" type="checkbox"> Plan mode — research and prepare before implementation</label><div class="dialog-actions"><button type="button" id="cancel-new" class="subtle">Cancel</button><button id="create">Start chat</button></div></form></dialog>
   <dialog id="phone-dialog"><span class="eyebrow">TAKE YOUR WORK WITH YOU</span><h2>Connect your phone</h2><p id="phone-help"></p><img id="phone-qr" alt="Scan to open your private Codex Bridge" width="280" height="280" hidden><p><a id="phone-link" hidden>Open the private bridge</a></p><p id="phone-private" class="muted" hidden>This code grants control of your local Codex sessions. Keep it private.</p><div class="dialog-actions"><button id="close-phone" class="subtle">Close</button></div></dialog>
   <dialog id="schedule-dialog"><form id="schedule-form"><span class="eyebrow">DELIVER LATER</span><h2 id="schedule-heading">Schedule a message</h2><p id="schedule-chat" class="muted"></p><label for="schedule-message">Message</label><textarea id="schedule-message" rows="4" required maxlength="50000"></textarea><label for="schedule-when">When</label><select id="schedule-when"><option value="custom">Custom date and time</option><option value="now">Now</option><option value="reset">Usage Reset</option></select><p id="schedule-shortcut-note" class="muted"></p><div class="schedule-fields"><div><label for="schedule-time">Date and time</label><input id="schedule-time" type="datetime-local" step="1" required></div><div><label for="schedule-mode">Delivery</label><select id="schedule-mode"><option value="queue">Queue</option><option value="steer">Steer</option></select></div></div><p id="schedule-zone" class="muted"></p><p id="schedule-explanation"></p><p id="schedule-error" role="alert" hidden></p><div class="dialog-actions"><button id="cancel-schedule-dialog" class="subtle" type="button">Cancel</button><button id="save-schedule">Schedule</button></div></form></dialog>
   <dialog id="schedules-dialog"><span class="eyebrow">YOUR LOCAL CHATS</span><h2>Scheduled messages</h2><div id="all-scheduled-messages" class="schedule-list"></div><div class="dialog-actions"><button id="export-schedule-audit" class="subtle" type="button">Export audit</button><button id="close-schedules" class="subtle">Close</button></div></dialog>

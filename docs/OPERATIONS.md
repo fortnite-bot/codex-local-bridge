@@ -2,6 +2,12 @@
 
 Use this guide to diagnose a local installation, update it safely, manage its data, or remove phone access.
 
+## Planning and safety reviews
+
+Choose **Plan mode** from the composer's **+** menu to research and prepare before implementation. The Plan chip turns the mode off. A completed current plan offers **Yes, implement this plan**; this starts a normal turn with “Please implement the plan.” You can instead describe changes in the composer. New-chat setup also offers Plan mode.
+
+A native **Chat paused as a precaution** notice requires reviewing the flagged findings in Codex. It is a safety review, not Plan mode or an ordinary queue pause. Bridge does not disable that review or acknowledge it on your behalf. Review its findings in the native app before explicitly continuing; other chats can keep working.
+
 ## Identify the running installation
 
 Initial source setup keeps configuration under the checkout's `runtime/`. The optional managed installer copies the app to `%LOCALAPPDATA%\CodexBridge` and records `runtime/installed-location.json` in the source checkout. Launch/phone scripts follow that record. Inspect the active installation before editing configuration or diagnosing an old source copy.

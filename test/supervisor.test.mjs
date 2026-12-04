@@ -186,3 +186,22 @@ test('native status changes stay live but defer disk updates during backup', asy
   assert.notDeepEqual(fs.readFileSync(file), before);
   assert.equal(new BridgeSupervisor(f.options).group('main_thread').workers[0].state, 'idle');
 });
+
+test('followup content survives uncertain delivery encrypted and a fast next turn stays complete', async t=>{
+  const f=fixture(t),g=await f.manager.create(f.body),w=g.workers[0];
+  f.service.send=async()=>{
+    const stored=fs.readFileSync(path.join(f.runtime,'supervisors.json'));
+    assert.equal(stored.includes(Buffer.from('Retained followup')),false);
+    assert.equal(f.manager.group(g.parentThreadId).workers[0].pendingTask.text,'Retained followup');
+    f.manager.observe({method:'turn/started',params:{threadId:w.threadId,turn:{id:'next_turn'}}});
+    f.manager.observe({method:'turn/completed',params:{threadId:w.threadId,turn:{id:'next_turn',status:'completed'}}});
+    return {queuedId:'next_queue'};
+  };
+  await f.manager.prompt(g.parentThreadId,{threadId:w.threadId,text:'Retained followup',requestId:'request_1234567890'});
+  assert.equal(f.manager.group(g.parentThreadId).workers[0].state,'idle');
+  assert.equal(f.manager.group(g.parentThreadId).workers[0].pendingTask,undefined);
+  f.service.send=async()=>{throw Error('ack lost');};
+  await assert.rejects(f.manager.prompt(g.parentThreadId,{threadId:w.threadId,text:'Retained followup',requestId:'request_1234567891'}));
+  const restarted=new BridgeSupervisor(f.options).group(g.parentThreadId).workers[0];
+  assert.equal(restarted.state,'uncertain');assert.equal(restarted.pendingTask.text,'Retained followup');
+});

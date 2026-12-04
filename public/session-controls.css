@@ -6,6 +6,12 @@
 .goal-actions { display:flex; gap:8px; flex-wrap:wrap; padding:8px 12px; }
 .plan-mode { border:0; background:transparent; min-width:44px; padding:8px; color:var(--muted); font-size:12px; }
 .plan-mode[aria-pressed=true] { color:var(--accent); background:#c6e5ad18; }
+.plan-ready { margin:6px max(16px,calc((100% - 800px)/2)); padding:12px; border:1px solid var(--line); border-radius:12px; flex-shrink:0; animation:plan-enter 160ms ease-out; }
+.plan-ready strong { display:block; margin-bottom:8px; }
+.plan-ready button { min-height:44px; margin:4px; }
+.plan-mode:not([hidden]) { animation:plan-enter 140ms ease-out; }
+@keyframes plan-enter { from { opacity:0; transform:translateY(4px); } to { opacity:1; transform:translateY(0); } }
+@media(prefers-reduced-motion:reduce) { .plan-ready,.plan-mode:not([hidden]) { animation:none; } }
 .image-drafts { display:flex; gap:8px; padding:6px; overflow-x:auto; }
 .image-draft { position:relative; flex-shrink:0; width:88px; }
 .image-draft img { width:80px; height:80px; object-fit:cover; border-radius:9px; }

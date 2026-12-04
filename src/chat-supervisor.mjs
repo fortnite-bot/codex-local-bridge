@@ -223,6 +223,9 @@ export class BridgeSupervisor {
       checkText(body.text);
       const previous = worker.state;
       worker.state = 'sending';
+      worker.pendingTask = { text: body.text, requestId: body.requestId };
+      const eventVersion = worker.eventVersion || 0;
+      const previousTurnId = worker.turnId;
       this.changed(group);
       try {
         const result = await this.service().send(worker.threadId, {
@@ -230,8 +233,11 @@ export class BridgeSupervisor {
           mode: 'queue',
           requestId: body.requestId
         });
-        worker.state = result.turnId ? 'running' : 'queued';
+        // A fast turn can start and finish before admission acknowledges it.
+        if ((worker.eventVersion || 0) === eventVersion || worker.turnId === previousTurnId)
+          worker.state = result.turnId ? 'running' : 'queued';
         worker.turnId = result.turnId || worker.turnId;
+        delete worker.pendingTask;
         this.changed(group);
         return result;
       } catch (error) {
@@ -277,6 +283,7 @@ export class BridgeSupervisor {
     const worker = group.workers.find((w) => w.threadId === id),
       turn = event.params?.turn;
     if (event.method === 'turn/started') {
+      worker.eventVersion = (worker.eventVersion || 0) + 1;
       worker.state = 'running';
       worker.turnId = turn?.id || event.params.turnId;
       this.changed(group, true);
@@ -284,6 +291,7 @@ export class BridgeSupervisor {
       event.method === 'turn/completed' &&
       (!worker.turnId || worker.turnId === (turn?.id || event.params.turnId))
     ) {
+      worker.eventVersion = (worker.eventVersion || 0) + 1;
       if (worker.state !== 'queued')
         worker.state =
           turn?.status === 'failed'

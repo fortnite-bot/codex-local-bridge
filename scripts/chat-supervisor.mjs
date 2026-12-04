@@ -34,7 +34,7 @@ export async function supervisorMain(args = process.argv.slice(2)) {
           memory: result.memory,
           data: result.data.map((g) => ({
             ...g,
-            workers: g.workers.map(({ taskText, ...w }) => w)
+            workers: g.workers.map(({ taskText, pendingTask, ...w }) => w)
           }))
         },
         null,
@@ -80,9 +80,13 @@ export async function supervisorMain(args = process.argv.slice(2)) {
           }
           const frame = await channel.open(bytes),
             e = frame.event;
-          if (e?.method.startsWith('bridge/supervisor')) {
+          if (['bridge/supervisorChanged', 'bridge/supervisorFault'].includes(e?.method)) {
             const value = structuredClone(e);
-            if (value.params.group) for (const w of value.params.group.workers) delete w.taskText;
+            if (value.params.group)
+              for (const w of value.params.group.workers) {
+                delete w.taskText;
+                delete w.pendingTask;
+              }
             console.log(JSON.stringify(value));
           }
         } catch {

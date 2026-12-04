@@ -333,7 +333,7 @@ async function dispatchAction(req, method, url, getBody) {
     }
     return details;
   }
-  const match = /^\/api\/threads\/([a-zA-Z0-9_-]+)(?:\/(send|stop|attach|resume-goal|queue|history|goal|settings|archive))?$/.exec(url.pathname);
+  const match = /^\/api\/threads\/([a-zA-Z0-9_-]+)(?:\/(send|stop|attach|resume-goal|queue|history|goal|settings|implement-plan|archive))?$/.exec(url.pathname);
   if (match?.[2] === 'history' && method === 'GET') {
     const cursor = url.searchParams.get('cursor');
     if (!cursor) throw new HttpError(400, 'A history cursor is required.');
@@ -356,6 +356,7 @@ async function dispatchAction(req, method, url, getBody) {
     else if (match?.[2] === 'queue') { operation = `queue:${match[1]}`; action = () => service.changeQueued(match[1],b); }
     else if (match?.[2] === 'goal') {operation='goal:'+match[1];action=()=>service.goal(match[1],b);}
     else if (match?.[2] === 'settings') {operation='settings:'+match[1];action=()=>service.setPlanMode(match[1],b.planMode);}
+    else if (match?.[2] === 'implement-plan') {operation='implement-plan:'+match[1];action=()=>service.implementPlan(match[1],b);}
     else if (match?.[2] === 'archive') {operation='archive:'+match[1];action=()=>service.archive(match[1]);}
     else if (match?.[2] === 'stop') { operation = `stop:${match[1]}`; action = () => service.stop(match[1], b.turnId); }
     else if (match?.[2] === 'resume-goal') { operation = `resume-goal:${match[1]}`; action = () => service.resumeGoal(match[1]); }

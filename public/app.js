@@ -430,8 +430,8 @@ $('new-chat').onclick = newChat; $('empty-new').onclick = newChat; $('cancel-new
 $('create-form').addEventListener('submit', async e => {
   e.preventDefault(); if (busy) return; busy = true; $('create').disabled = true;
   try {
-    const result = await api('/api/threads', { requestId: id(), workspace: $('workspace').value, title: $('title').value, text: $('first-message').value });
-    $('new-dialog').close(); $('title').value = ''; $('first-message').value = ''; await openThread(result.threadId); notice('Started on your PC.');
+    const result = await api('/api/threads', { requestId: id(), workspace: $('workspace').value, title: $('title').value, text: $('first-message').value, planMode:$('new-plan-mode').checked });
+    $('new-dialog').close(); $('title').value = ''; $('first-message').value = ''; $('new-plan-mode').checked=false; await openThread(result.threadId); notice('Started on your PC.');
   } catch (e) {
     if (e.threadId) { $('new-dialog').close(); await openThread(e.threadId); }
     notice(e.message, true);

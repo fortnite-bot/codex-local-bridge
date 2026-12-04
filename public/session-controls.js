@@ -38,12 +38,27 @@ export function sessionControls({api,getDetail,refresh,notice,requestId,archived
     catch(error){notice(error.message,true);}
     finally{archiving=false;byId('archive-chat').disabled=!getDetail()?.thread.id;}
   };
-  byId('plan-mode').onclick=async()=>{
+  const changePlan=async enabled=>{
     const detail=getDetail();if(!detail?.controlled)return;
     byId('plan-mode').disabled=true;
-    try{await api('/api/threads/'+detail.thread.id+'/settings',{requestId:requestId(),planMode:detail.settings?.collaborationMode?.mode!=='plan'});await refresh();}
+    try{await api('/api/threads/'+detail.thread.id+'/settings',{requestId:requestId(),planMode:enabled});byId('composer-options').hidden=true;byId('composer-more').setAttribute('aria-expanded','false');await refresh();}
     catch(error){notice(error.message,true);}
     finally{byId('plan-mode').disabled=false;}
+  };
+  byId('plan-mode').onclick=()=>changePlan(false);
+  byId('enable-plan').onclick=()=>changePlan(true);
+  const ready=document.createElement('section');ready.className='plan-ready';ready.hidden=true;ready.setAttribute('aria-label','Implement this plan');
+  const title=document.createElement('strong');title.textContent='Implement this plan?';
+  const implement=document.createElement('button');implement.type='button';implement.textContent='Yes, implement this plan';
+  const revise=document.createElement('button');revise.type='button';revise.className='subtle';revise.textContent='No, tell Codex what to do differently';
+  ready.append(title,implement,revise);byId('composer').before(ready);
+  let candidate=null,implementing=false;const dismissed=new Set();
+  revise.onclick=()=>{if(candidate)dismissed.add(candidate.planId);ready.hidden=true;byId('message').focus();};
+  implement.onclick=async()=>{
+    if(!candidate||implementing)return;const chosen={...candidate};implementing=true;implement.disabled=true;
+    try{await api('/api/threads/'+chosen.threadId+'/implement-plan',{requestId:requestId(),planId:chosen.planId,turnId:chosen.turnId});dismissed.add(chosen.planId);await refresh();}
+    catch(error){notice(error.message,true);}
+    finally{implementing=false;implement.disabled=false;}
   };
   return detail=>{
     byId('archive-chat').disabled=archiving||!detail?.thread.id;
@@ -63,6 +78,13 @@ export function sessionControls({api,getDetail,refresh,notice,requestId,archived
     const plan=detail?.settings?.collaborationMode?.mode==='plan';
     byId('plan-mode').setAttribute('aria-pressed',String(plan));
     byId('plan-mode').title=(plan?'Disable':'Enable')+' Plan mode';
-    byId('plan-mode').hidden=!detail?.controlled;
+    byId('plan-mode').hidden=!detail?.controlled||!plan;
+    byId('enable-plan').hidden=plan;byId('enable-plan').disabled=!detail?.controlled;
+    byId('message').placeholder=plan?'Describe your task to generate a plan…':'Work with Codex';
+    const latest=detail?.turns?.[0];
+    const entry=detail?.items?.find(entry=>{const item=entry.item||entry;return item.type==='plan'&&(entry.turnId||item.bridgeTurnId)===latest?.id;});
+    candidate=entry?{threadId:detail.thread.id,turnId:latest.id,planId:(entry.item||entry).id}:null;
+    ready.hidden=!candidate||Boolean(detail?.activeTurn)||latest?.status!=='completed'||dismissed.has(candidate.planId);
+    implement.disabled=implementing||!detail?.controlled;
   };
 }

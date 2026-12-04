@@ -651,8 +651,9 @@ export class BridgeService extends EventEmitter {
     };
   }
 
-  async create({ workspace, title, text, model }, { onCreated } = {}) {
+  async create({ workspace, title, text, model, planMode = false }, { onCreated } = {}) {
     checkText(text);
+    if (typeof planMode !== 'boolean') throw new HttpError(400, 'Choose a plan mode.');
     if (
       typeof workspace !== 'string' ||
       (title != null && typeof title !== 'string') ||
@@ -681,6 +682,13 @@ export class BridgeService extends EventEmitter {
           threadId: id,
           name: title.trim().slice(0, 160)
         });
+      if (planMode) {
+        this.settings.set(id, {
+          model: started.model,
+          collaborationMode: started.collaborationMode
+        });
+        await this.setPlanMode(id, true);
+      }
       const result = await this.rpc.request('turn/start', { threadId: id, input: textInput(text) });
       return { threadId: id, turnId: result.turn.id, status: result.turn.status };
     } catch (e) {
@@ -1291,16 +1299,22 @@ export class BridgeService extends EventEmitter {
     if (typeof enabled !== 'boolean') throw new HttpError(400, 'Choose a plan mode.');
     await this.attach(id);
     const saved = this.settings.get(id);
+    const model =
+      saved?.collaborationMode?.settings?.model ||
+      saved?.model ||
+      (await this.rpc.request('thread/read', { threadId: id, includeTurns: false })).thread.model ||
+      this.config.model;
+    if (!model)
+      throw new HttpError(
+        409,
+        'The current model is unavailable. Reconnect before changing Plan mode.'
+      );
     const mode = {
       mode: enabled ? 'plan' : 'default',
       settings: {
-        model:
-          saved?.model ||
-          (await this.rpc.request('thread/read', { threadId: id, includeTurns: false })).thread
-            .model ||
-          this.config.model ||
-          'gpt-6.2-sol',
-        reasoning_effort: null,
+        model,
+        reasoning_effort:
+          saved?.collaborationMode?.settings?.reasoning_effort ?? saved?.effort ?? null,
         developer_instructions: null
       }
     };
@@ -1308,6 +1322,25 @@ export class BridgeService extends EventEmitter {
     this.settings.set(id, { ...saved, collaborationMode: mode });
     this.emit('event', { method: 'bridge/settingsChanged', params: { threadId: id } });
     return { planMode: enabled };
+  }
+
+  async implementPlan(id, { planId, turnId, requestId }) {
+    checkId(id);
+    checkId(planId);
+    checkId(turnId);
+    // The browser supplies identities, never a trusted "ready" flag or plan text.
+    const detail = await this.read(id);
+    const latest = detail.turns[0];
+    const plan = detail.items.find((entry) => {
+      const item = entry.item || entry;
+      return (
+        item.type === 'plan' && item.id === planId && (entry.turnId || item.bridgeTurnId) === turnId
+      );
+    });
+    if (detail.activeTurn || latest?.id !== turnId || latest?.status !== 'completed' || !plan)
+      throw new HttpError(409, 'The plan changed or work is running. Refresh before implementing.');
+    await this.setPlanMode(id, false);
+    return this.send(id, { text: 'Please implement the plan.', mode: 'start', requestId });
   }
 
   async archive(id) {
