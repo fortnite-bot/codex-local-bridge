@@ -52,6 +52,7 @@ jobs:
       - run: node scripts/approval-browser-check.mjs --webkit
       - run: node scripts/history-browser-check.mjs --webkit
       - run: node scripts/plan-browser-check.mjs --webkit
+      - run: node scripts/live-ui-browser-check.mjs --webkit
       - run: node scripts/queue-browser-check.mjs --webkit
       - run: node scripts/device-browser-check.mjs --webkit
   secrets:
