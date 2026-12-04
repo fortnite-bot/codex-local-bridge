@@ -28,6 +28,10 @@ try{
       if(!channel.ready){socket.send(Buffer.from(await channel.handshake(raw)));return;}
       const frame=await channel.open(raw);
       if(frame.subscribe){await push();return send({id:frame.id,result:{threadId:frame.subscribe}});}
+      if(frame.path==='/api/threads/fixture/send'){
+        rows=[...rows,{id:'editor-'+frame.body.requestId,clientUserMessageId:frame.body.requestId,source:'editor',input:[{type:'text',text:frame.body.text}]}];
+        await push();return send({id:frame.id,result:{status:'queued',queuedId:frame.body.requestId,source:'native'}});
+      }
       if(frame.path==='/api/threads/fixture/queue'&&frame.body){actions.push(frame.body);return send({id:frame.id,result:{status:frame.body.action}});}
       if(frame.path.startsWith('/api/threads/fixture'))return send({id:frame.id,result:detail()});
       return send({id:frame.id,result:{data:frame.path.startsWith('/api/threads?')?[thread]:[]}});
@@ -47,6 +51,8 @@ try{
   rows=rows.map(row=>row.source==='editor'?{...row,nativeDispatch:true}:row);await push();await card.getByRole('button',{name:'Send now',exact:true}).click();await page.getByText('Response started.',{exact:true}).waitFor();assert.equal(actions[3].action,'start');assert.equal(actions[3].nativeRevision,nativeRevision);assert.equal(actions[3].queuedId,'editor-one');
   activeTurn={id:'exact_native_turn'};await push();await card.getByRole('button',{name:'Steer',exact:true}).click();await page.getByText('Steer delivered.',{exact:true}).waitFor();assert.equal(actions[4].action,'steer');assert.equal(actions[4].expectedTurnId,activeTurn.id);assert.equal(actions[4].nativeRevision,nativeRevision);
   rows=rows.map(row=>row.source==='editor'?{...row,nativeControls:false}:row);await push();await card.getByRole('button',{name:'Move',exact:true}).waitFor({state:'detached'});
+  await page.locator('#message').fill('New phone native queue input');await page.locator('#queue').click();await page.waitForFunction(()=>document.querySelector('#message').value==='');
+  const admitted=page.locator('.queued-card').filter({hasText:'New phone native queue input'});assert.equal(await admitted.count(),1,'A native snapshot preceding its receipt must not leave a duplicate optimistic row');assert.ok((await admitted.getAttribute('data-queued-id')).startsWith('editor-'));
   assert.equal(await card.getByRole('button').count(),0);assert.equal(sockets,1);assert.equal(requests.filter(p=>p.endsWith('/queue')).length,0);assert.deepEqual(errors,[]);
   console.log('PASS iPhone 13 Pro native queue photo, revision-aware edit/priority, global displayed positions with native group bounds and capability downgrade; one encrypted socket, zero HTTP control requests');
 }finally{await browser.close();}

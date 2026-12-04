@@ -364,7 +364,7 @@ $('composer').addEventListener('submit', async e => {
   try {
     const result = await api('/api/threads/'+deliveryThread+'/send',body);
     if(state.threadId!==deliveryThread){sendAttempt=null;notice(result.status==='queued'?'Queued in the previous chat.':'Instruction delivered to the previous chat.');return;}
-    if(result.status==='queued')queuedMessages.accept({id:result.queuedId,input:[{type:'text',text}],clientUserMessageId:requestId});
+    if(result.status==='queued')queuedMessages.accept({id:result.queuedId,input:[{type:'text',text}],clientUserMessageId:requestId,...(result.source==='native'?{source:'editor'}:{})});
     attachments.clear(body.attachments || []);
     sendAttempt=null;
     if ($('message').value === text) $('message').value = '';
