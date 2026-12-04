@@ -11,7 +11,8 @@ try{
   const page=await context.newPage(),errors=[],requests=[],history=[];let send,sockets=0,revision=0;
   page.on('pageerror',error=>errors.push(error.message));
   const thread={id:'fixture',name:'History fixture',cwd:'fixture'},latest={id:'latest',type:'agentMessage',text:'Latest saved message'};
-  const detail=()=>({thread,controlled:true,activeTurn:{id:'running'},goal:null,items:[{item:latest}],approvals:[],turns:[],queue:{data:[]},nextCursor:'first',historyView:'full'});
+  let extraItems=[];
+  const detail=()=>({thread,controlled:true,activeTurn:{id:'running'},goal:null,items:[...extraItems,{item:latest}],approvals:[],turns:[],queue:{data:[]},nextCursor:'first',historyView:'full'});
   const push=()=>send({event:{method:'bridge/threadSnapshot',streamId:'fixture',revision:++revision,params:{threadId:'fixture',detail:detail()}}});
   await page.route(origin+'/**',async route=>{
     const p=new URL(route.request().url()).pathname;if(p.startsWith('/api/'))requests.push(p);
@@ -47,7 +48,14 @@ try{
   latest.text='After-history snapshot received';await push();
   await page.waitForFunction(()=>document.querySelector('[data-item="latest"] .body')?.textContent==='After-history snapshot received');
   assert.equal(await page.locator('#older').isHidden(),true);
+  const user=id=>({item:{id,type:'userMessage',clientId:'identity-client',content:[{type:'text',text:'Identity fixture prompt'}]}}),agent=id=>({item:{id,type:'agentMessage',text:'Identity fixture reply'}});
+  extraItems=[agent('native-agent'),agent('item-51'),user('raw-user'),user('item-50')];await push();
+  await page.waitForFunction(()=>[...document.querySelectorAll('.message.user .body')].filter(node=>node.textContent==='Identity fixture prompt').length===2);
+  extraItems=[{item:{...agent('native-agent').item,bridgeLegacyId:'item-51'}},{item:{...user('bridge-user-stable').item,bridgeIdentity:true}}];await push();
+  await page.waitForFunction(()=>[...document.querySelectorAll('.message.user .body')].filter(node=>node.textContent==='Identity fixture prompt').length===1);
+  assert.equal(await page.getByText('Identity fixture reply',{exact:true}).count(),1);
   assert.equal(await page.locator('[data-item="earlier"]').count(),1);assert.equal(requests.length,reads);assert.equal(sockets,1);assert.deepEqual(errors,[]);
   console.log('PASS Concurrent live output cannot stop history on an invisible page; the next older page renders and a later snapshot cannot reopen exhausted history.');
   console.log('PASS iPhone 13 Pro history uses one encrypted socket, zero HTTP checks and no page reopening.');
+  console.log('PASS Confirmed native message identities remove old projected duplicates from an already-open conversation.');
 }finally{await browser.close();}

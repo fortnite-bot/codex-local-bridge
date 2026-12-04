@@ -20,12 +20,16 @@ export class LiveState {
   snapshot(entries, revision = 0) {
     for (const entry of entries) {
       const item = entry.item || entry;
+      if(item.bridgeLegacyId&&item.bridgeLegacyId!==item.id)this.items.delete(item.bridgeLegacyId);
       if(item.hidden){this.items.delete(item.id);continue;}
       if (!item.id || !visibleTypes.has(item.type) || (this.revisions.get(item.id) || 0) > revision) continue;
       this.items.set(item.id, item); this.revisions.set(item.id, revision);
     }
   }
   orderSaved(){
+    const identities=new Map([...this.items.values()].filter(item=>item.type==='userMessage'&&item.clientId&&item.bridgeIdentity).map(item=>[item.clientId,item.id]));
+    for(const item of this.items.values())if(item.type==='userMessage'&&item.clientId&&item.id.startsWith('saved-row-')&&identities.has(item.clientId))identities.set(item.clientId,item.id);
+    for(const [id,item]of this.items)if(item.type==='userMessage'&&identities.has(item.clientId)&&identities.get(item.clientId)!==id)this.items.delete(id);
     const nativeUsers=new Set([...this.items.values()].filter(i=>i.type==='userMessage' && i.clientId && !i.id.startsWith('bridge-user-')).map(i=>i.clientId));
     for(const [id,item]of this.items)if(id.startsWith('bridge-user-') && nativeUsers.has(item.clientId))this.items.delete(id);
     if(!this.items.size || [...this.items.keys()].some(id=>!/^saved-row-\d+$/.test(id)))return;

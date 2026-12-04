@@ -6,6 +6,7 @@ import { SavedQuestions, validateQuestionAnswers } from './saved-questions.mjs';
 import {messageInput} from './uploads.mjs';
 import {ItemHistory} from './item-history.mjs';
 import {reviewPermissions,approvalChoices} from '../public/permission-profile.js';
+import {mergeHistory} from './merge-history.mjs';
 
 const textInput = text => [{ type: 'text', text, text_elements: [] }];
 const requestKey = id => JSON.stringify(id);
@@ -217,21 +218,20 @@ export class BridgeService extends EventEmitter {
     ]);
     const timeline = !controlled && this.savedQuestions.files?.get(id)?.timeline;
     const history = nativeHistory ?? (timeline?.messageCount && (!cursor || cursor.startsWith('saved:')) ? timeline.page(cursor) : await this.history(id,cursor));
-    let entries = history.items;
+    const identify=entry=>entry.item?{...entry,item:this.identifyItem(id,entry.item,entry.turnId)}:this.identifyItem(id,entry);
+    let entries = history.items.map(identify);
     const activeTurn = controlled ? this.active.get(id) || (thread.status?.type==='active'?turns.data.find(t => t.status === 'inProgress'):null) || null : null;
     if (!cursor && controlled) {
       const live = this.liveItems.get(id);
       if (live?.size) {
-        const savedIds = new Set(entries.map(entry => (entry.item || entry).id));
-        const pending = [...live.values()].filter(entry => !savedIds.has(entry.item.id)).reverse();
-        entries = [...pending, ...entries.map(entry => live.get((entry.item || entry).id) || entry)];
+        entries=mergeHistory(entries,[...live.values()].reverse().map(identify));
       }
       const latestUser=this.savedQuestions.files?.get(id)?.latestUser;
       if(latestUser && !entries.some(r=>(r.item || r).type==='userMessage'))entries.push({item:latestUser});
     }
     return limitOutput({
-      thread, controlled, activeTurn, nativeDraft:this.editorDrafts?.read(id)||null, goal: goalReply.goal || null, settings:this.settings.get(id) || null, turns: turns.data, historyView:history.historyView,
-      items: entries.map(entry=>entry.item?{...entry,item:this.publicItem(id,entry.item)}:this.publicItem(id,entry)), nextCursor: history.nextCursor, queue,
+      thread, controlled, activeTurn, nativeIdentityRefresh:history.items.some(entry=>/^item-\d+$/.test((entry.item||entry).id)), nativeDraft:this.editorDrafts?.read(id)||null, goal: goalReply.goal || null, settings:this.settings.get(id) || null, turns: turns.data, historyView:history.historyView,
+      items: entries.map(entry=>entry.item?{...entry,item:this.publicItem(id,entry.item,entry.turnId)}:this.publicItem(id,entry)), nextCursor: history.nextCursor, queue,
       approvals: this.approvalViews(id).concat(savedApprovals)
     });
   }
@@ -270,7 +270,13 @@ export class BridgeService extends EventEmitter {
     if(!mime)throw new HttpError(415,'Unsupported image.');
     return {bytes,mime};
   }
-  publicItem(threadId,item) {
+  identifyItem(threadId,item,turnId){
+    if(item.type==='userMessage'&&typeof item.clientId==='string'&&item.clientId&&!item.id.startsWith('saved-row-'))return {...item,id:'bridge-user-'+crypto.createHash('sha256').update(JSON.stringify([threadId,item.clientId])).digest('hex').slice(0,40),bridgeIdentity:true};
+    const id=this.savedQuestions.files?.get(threadId)?.messageIds?.resolve(item,turnId)||item.id;
+    return id===item.id?item:{...item,id,bridgeLegacyId:item.id};
+  }
+  publicItem(threadId,item,turnId) {
+    item=this.identifyItem(threadId,item,turnId);
     if(item.type==='imageView' || item.type==='userMessage' && item.content?.some(c=>['localImage','image'].includes(c.type))) {
       this.mediaItems.set(threadId+'/'+item.id,item);
       while(this.mediaItems.size>100)this.mediaItems.delete(this.mediaItems.keys().next().value);

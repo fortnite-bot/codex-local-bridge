@@ -92,6 +92,8 @@ The editor keeps its own backend. The relay forwards native input and output and
 
 Live native events feed the conversation directly. Filesystem notifications cover persisted queue, draft, and saved-state changes; healthy conversation updates do not rely on interval refreshes. Connection heartbeats and recovery timers still exist. Read-only saved progress is available when the owning live connection is unavailable.
 
+For older native history projections, user submission IDs and confirmed saved assistant identities reconcile live events with history so a delivered message does not appear twice. Assistant IDs are replaced only when the saved ordinal, turn, phase, and exact content agree. A file-commit notification refreshes those identities if persistence follows the native event. Unmatched records are retained rather than merged by similar text.
+
 When a backend explicitly rejects `thread/items/list` as unimplemented, the website and shared editor connector can page full native turns instead. The adapter preserves item identities, outputs, photos, and forward/reverse cursors. Working native item endpoints pass through unchanged; support is checked again after reconnection. Connector changes apply to new editor connections without restarting running engines.
 
 A running relay keeps its loaded code. Relay updates take effect when the editor next starts that connector process; installing the Bridge does not reload active editor work.
