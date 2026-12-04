@@ -74,6 +74,20 @@ test('native history replaces a latest-user anchor without displaying the instru
   assert.deepEqual([...live.items.keys()],['native-id']);
 });
 
+test('confirmed native identities replace projected duplicates in an already-open view',()=>{
+  const live=new LiveState();live.snapshot([{id:'item-2',type:'agentMessage',text:'Reply'},{id:'raw-live-user',type:'userMessage',clientId:'client'}],1);
+  live.snapshot([{id:'native-message',bridgeLegacyId:'item-2',type:'agentMessage',text:'Reply'},{id:'bridge-user-stable',bridgeIdentity:true,type:'userMessage',clientId:'client'}],2);live.orderSaved();
+  assert.deepEqual([...live.items.keys()],['native-message','bridge-user-stable']);
+});
+
+test('controlled legacy history refreshes identities on file commits without observing a foreign writer',async t=>{
+  const file=fixture(t);fs.writeFileSync(file,'{}\n');let revision=0,text='Before';
+  const streams=new ThreadStreams({interval:10,revision:()=>++revision,read:async()=>({thread:{id:'thread',path:file},controlled:true,nativeIdentityRefresh:true,items:[{id:'m',type:'agentMessage',text}]})});
+  t.after(()=>streams.stop());const events=[];streams.subscribe('thread',event=>events.push(event));await until(()=>events.length>0);
+  text='Committed';fs.appendFileSync(file,'{}\n');await until(()=>events.at(-1)?.params.detail.items[0].text==='Committed');
+  assert.equal(events.at(-1).params.detail.observed,undefined);
+});
+
 test('rollout activity handles partial writes and never exposes reasoning or tool arguments',async t=>{
   const file=fixture(t),activity=new RolloutActivity();
   fs.writeFileSync(file,line('event_msg',{type:'task_started',turn_id:'t1'})+line('response_item',{type:'reasoning',text:'SECRET_REASONING'})+line('response_item',{type:'custom_tool_call',name:'tool',input:'SECRET_ARGUMENT'}));

@@ -147,6 +147,15 @@ test('live running commands are visible before saved history catches up', async 
   assert.equal((await s.read('thread1')).items[0].item.status,'completed','Completed events remain visible while saved history catches up');
 });
 
+test('native user identity remains stable across projected IDs and retains the original image bytes',async()=>{
+  const service=new BridgeService(new FakeRpc(),{workspaces:[]}),content=[{type:'text',text:'Picture'},{type:'image',url:'data:image/png;base64,aGVsbG8='}];
+  const live=service.publicItem('thread1',{id:'native-user',type:'userMessage',clientId:'same-submission',content});
+  const saved=service.publicItem('thread1',{id:'item-1',type:'userMessage',clientId:'same-submission',content});
+  assert.equal(live.id,saved.id);assert.equal(live.clientId,'same-submission');assert.equal(live.content[1].url,saved.content[1].url);
+  assert.equal((await service.image('thread1',live.id,0)).bytes.toString(),'hello');
+  const other=service.publicItem('thread1',{id:'second-user',type:'userMessage',clientId:'different-submission',content});assert.notEqual(other.id,live.id);
+});
+
 test('background saved-progress snapshots never request the other app writer', async () => {
   const rpc=new FakeRpc();
   rpc.request=async(method,params)=>{

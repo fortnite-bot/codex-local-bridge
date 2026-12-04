@@ -137,10 +137,10 @@ export class ThreadStreams {
       const detail = !connect && this.readSaved && !previous?.controlled && previous?.historyView === 'saved'
         ? await this.readSaved(previous) : await this.read(w.id,{connect});
       if (!w.listeners.size) return;
-      const file = detail.controlled ? null : detail.thread?.path;
+      const file = detail.controlled&&!detail.nativeIdentityRefresh ? null : detail.thread?.path;
       try {
         this.observe(w,file);
-        if (file) detail.observed = {...await w.activity.read(file, await fs.stat(file))};
+        if (file&&!detail.controlled) detail.observed = {...await w.activity.read(file, await fs.stat(file))};
         if (!detail.controlled && !w.watcher) retry = true;
       } catch { retry = true; }
       if (w.queueUpdate?.revision > revision) {

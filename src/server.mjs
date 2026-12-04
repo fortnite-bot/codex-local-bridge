@@ -141,7 +141,7 @@ function publish(event) {
       !(['item/started','item/completed'].includes(event.method) && visibleItems.includes(event.params?.item?.type))) return;
   // Bound only public frames that will actually be forwarded.
   if (!clients.size) return;
-  const publicEvent=stamped.params?.item ? {...stamped,params:{...stamped.params,item:service.publicItem(threadId,stamped.params.item)}}:stamped;
+  const publicEvent=stamped.params?.item ? {...stamped,params:{...stamped.params,item:service.publicItem(threadId,stamped.params.item,stamped.params.turnId)}}:stamped;
   const frame = event.method.startsWith('bridge/') ? publicEvent : limitOutput(publicEvent);
   for (const client of clients) {
     if (threadId && threadId !== client.threadId && event.method !== 'bridge/schedulesChanged') continue;
@@ -216,7 +216,7 @@ async function dispatch(req, method, url, getBody) {
     const cursor = url.searchParams.get('cursor');
     if (!cursor) throw new HttpError(400, 'A history cursor is required.');
     const page = await service.history(match[1], cursor);
-    return { ...page, items:limitOutput(page.items), revision:nextRevision(), streamId };
+    return { ...page, items:limitOutput(page.items.map(entry=>entry.item?{...entry,item:service.publicItem(match[1],entry.item,entry.turnId)}:service.publicItem(match[1],entry))), revision:nextRevision(), streamId };
   }
   if (match?.[2] === 'queue' && method === 'GET') return await service.queue(match[1],url.searchParams.get('cursor'));
   if (match && !match[2] && method === 'GET') {

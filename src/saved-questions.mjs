@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 import { EventEmitter } from 'node:events';
 import { HttpError } from './journal.mjs';
+import {ProjectedMessageIds} from './projected-message-ids.mjs';
 
 const MAX_LINE = 256 * 1024;
 const questionId = (threadId, callId) => 'saved_' + crypto.createHash('sha256').update(JSON.stringify([threadId, callId])).digest('hex').slice(0, 40);
@@ -40,7 +41,7 @@ export class SavedQuestions extends EventEmitter {
     if (!thread?.path?.endsWith('.jsonl')) return [];
     let file = this.files.get(thread.id);
     if (!file || file.path !== thread.path) {
-      file = { threadId:thread.id, path:thread.path, offset:0, partial:'', skipping:false, decoder:new StringDecoder('utf8'), calls:new Map() };
+      file = { threadId:thread.id, path:thread.path, offset:0, partial:'', skipping:false, decoder:new StringDecoder('utf8'), calls:new Map(),messageIds:new ProjectedMessageIds() };
       this.files.set(thread.id, file);
       while (this.files.size > 100) this.files.delete(this.files.keys().next().value);
     }
@@ -49,7 +50,7 @@ export class SavedQuestions extends EventEmitter {
     const current = previous.catch(() => {}).then(() => {
       if (timeline && !file.timeline) {
         file.timeline = new SavedTimeline(thread.id,this.redact);
-        Object.assign(file,{offset:0,lineStart:0,partial:'',skipping:false,decoder:new StringDecoder('utf8'),calls:new Map()});
+        Object.assign(file,{offset:0,lineStart:0,partial:'',skipping:false,decoder:new StringDecoder('utf8'),calls:new Map(),messageIds:new ProjectedMessageIds()});
       }
       return this.scan(file);
     }); file.busy = current;
@@ -60,7 +61,7 @@ export class SavedQuestions extends EventEmitter {
     const handle = await fs.open(file.path, 'r');
     try {
       const stat = await handle.stat(); if (!stat.isFile()) return;
-      if (stat.size < file.offset) Object.assign(file, { timeline:file.timeline ? new SavedTimeline(file.threadId,this.redact) : null, offset:0,lineStart:0,partial:'',skipping:false,decoder:new StringDecoder('utf8'),calls:new Map() });
+      if (stat.size < file.offset) Object.assign(file, { timeline:file.timeline ? new SavedTimeline(file.threadId,this.redact) : null, offset:0,lineStart:0,partial:'',skipping:false,decoder:new StringDecoder('utf8'),calls:new Map(),messageIds:new ProjectedMessageIds() });
       const end = stat.size, buffer = Buffer.alloc(64 * 1024);
       while (file.offset < end) {
         const {bytesRead} = await handle.read(buffer,0,Math.min(buffer.length,end-file.offset),file.offset);
@@ -91,6 +92,7 @@ export class SavedQuestions extends EventEmitter {
   }
   consume(file, line, range) {
     let record; try { record = JSON.parse(line); } catch { return; }
+    file.messageIds.consume(record);
     file.timeline?.consume(record,range);
     const p = record.payload || {};
     if(record.type==='event_msg' && p.type==='user_message' && typeof p.message==='string' && p.message.trim() && !/^\s*<(?:codex_internal_context|external_goal_objective|external_codex_apps_|environment_context)/.test(p.message)){
