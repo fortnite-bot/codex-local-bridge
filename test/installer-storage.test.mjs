@@ -33,7 +33,7 @@ async function fixture(t) {
   await fs.mkdir(to);
   await fs.writeFile(
     script,
-    `param([string]$From,[string]$To)\n$ErrorActionPreference='Stop'\n${helper}\nAssert-BridgeStateCopySafe $From $To @('schedules.json','storage-key.dpapi','storage-policy.json') @('uploads','backups')\n`
+    `param([string]$From,[string]$To)\n$ErrorActionPreference='Stop'\n${helper}\nAssert-BridgeStateCopySafe $From $To @('schedules.json','storage-key.dpapi','storage-policy.json') @('uploads','backups','drafts')\n`
   );
   return {
     root,
@@ -63,7 +63,10 @@ test('installer preflights state before writes and preserves encrypted files and
     'server-private.cblog'
   ])
     assert.ok(installer.slice(0, start).includes(`'${name}'`), name);
-  assert.match(installer, /\$bridgeDurableDirectories=@\('uploads','backups'\)/);
+  const directories = /\$bridgeDurableDirectories=@\(([^)]+)\)/.exec(installer)?.[1];
+  assert.ok(directories);
+  for (const name of ['uploads', 'backups', 'drafts'])
+    assert.ok(directories.includes("'" + name + "'"), name);
   assert.match(installer, /foreach\(\$bridgeDirectory in \$bridgeDurableDirectories\)/);
   assert.match(installer, /Copy-BridgeFolder \$bridgeFrom \$bridgeTo/);
 });
@@ -130,5 +133,19 @@ test(
       await fs.readFile(path.join(f.from, 'uploads', 'existing'), 'utf8'),
       'retained photo'
     );
+  }
+);
+
+test(
+  'installer refuses an independent destination draft store and retains its exact bytes',
+  { skip: process.platform !== 'win32' },
+  async (t) => {
+    const f = await fixture(t);
+    await fs.mkdir(path.join(f.to, 'drafts'));
+    const file = path.join(f.to, 'drafts', 'synthetic.cbe');
+    await fs.writeFile(file, 'existing encrypted draft');
+    assert.throws(() => f.check());
+    assert.equal(await fs.readFile(file, 'utf8'), 'existing encrypted draft');
+    assert.deepEqual(await fs.readdir(f.from), []);
   }
 );

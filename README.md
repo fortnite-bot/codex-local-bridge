@@ -32,7 +32,7 @@ Set it up once on your PC, then keep using the same private link from your phone
 3. Follow the [PC setup guide](docs/GETTING-STARTED.md). You'll also need Node.js 22.13+ and Python 3; the guide covers the requirements and commands.
 4. Open your private link on your phone and choose a chat.
 
-Setup currently involves PowerShell commands. There is no one-click installer download yet. If something goes wrong, start with [troubleshooting](docs/OPERATIONS.md#troubleshooting).
+The source setup guide uses PowerShell. Packaged Windows setup is experimental; use only the assets attached to a named release. If something goes wrong, start with [troubleshooting](docs/OPERATIONS.md#troubleshooting).
 
 ## Using it
 

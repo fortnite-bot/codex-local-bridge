@@ -12,6 +12,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // schema. Extra optional upstream fields are compatible; new required ones are not.
 export const contract = {
   initialize: ['clientInfo', 'capabilities'],
+  'account/read': ['refreshToken'],
   'thread/read': ['threadId', 'includeTurns'],
   'thread/loaded/list': ['cursor', 'limit'],
   'thread/queue/add': ['threadId', 'clientUserMessageId', 'input', 'responsesapiClientMetadata'],

@@ -22,6 +22,7 @@ export class SavedTimeline {
     this.callRows = new Map();
     this.turnId = null;
     this.messageCount = 0;
+    this.projectionOrdinal = 0;
     this.version=0;this.changed=new Map();
   }
   touch(item){if(item)this.changed.set(item.id,++this.version);}
@@ -46,6 +47,7 @@ export class SavedTimeline {
       if (p.type === 'task_started') this.turnId = p.turn_id;
       if (p.type === 'user_message' && typeof p.message==='string' && !internalUser.test(p.message)) {
         let row;
+        if(p.message.trim()||['images','local_images','audio','local_audio'].some(key=>p[key]?.length))this.projectionOrdinal++;
         if(p.message.trim()){
           this.add({type:'userMessage',clientId:p.client_id,content:[{type:'text',text:bounded(p.message,18000)}]},at);
           row=this.rows.at(-1);this.messageCount++;
@@ -53,7 +55,7 @@ export class SavedTimeline {
         if(p.message.trim()||['images','local_images','audio','local_audio'].some(key=>p[key]?.length))this.projectedTools.message(row,p.message);
       }
       if (p.type === 'agent_message' && [undefined,null,'commentary','final_answer'].includes(p.phase) && p.message) {
-        this.add({type:'agentMessage',text:bounded(p.message,18000)},at);
+        this.add({type:'agentMessage',text:bounded(p.message,18000),phase:p.phase,bridgeProjectedOrdinal:++this.projectionOrdinal},at);
         this.projectedTools.message(this.rows.at(-1),p.message,p.phase);
         this.messageCount++;
       }

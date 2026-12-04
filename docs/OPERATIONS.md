@@ -2,6 +2,12 @@
 
 Use this guide to diagnose a local installation, update it safely, manage its data, or remove phone access.
 
+## Planning and safety reviews
+
+Choose **Plan mode** from the composer's **+** menu to research and prepare before implementation. The Plan chip turns the mode off. A completed current plan offers **Yes, implement this plan**; this starts a normal turn with “Please implement the plan.” You can instead describe changes in the composer. New-chat setup also offers Plan mode.
+
+A native **Chat paused as a precaution** notice requires reviewing the flagged findings in Codex. It is a safety review, not Plan mode or an ordinary queue pause. Bridge does not disable that review or acknowledge it on your behalf. Review its findings in the native app before explicitly continuing; other chats can keep working.
+
 ## Identify the running installation
 
 Initial source setup keeps configuration under the checkout's `runtime/`. The optional managed installer copies the app to `%LOCALAPPDATA%\CodexBridge` and records `runtime/installed-location.json` in the source checkout. Launch/phone scripts follow that record. Inspect the active installation before editing configuration or diagnosing an old source copy.
@@ -27,7 +33,7 @@ The background supervisor maintains a local health stream, attempts web recovery
 | Symptom | Inspect and next step |
 | --- | --- |
 | Controls say to pair or approve this browser | Refresh to the current app, open Pair browser and approve its key from an approved browser or the local operator. Shared-account reading still works. See [Browser attribution](DEVICE-ATTRIBUTION.md). Do not use a fingerprint match to bypass pairing. |
-| Setup reports an invalid or missing executable | Check the absolute `--codex` path and architecture against the installed official extension. An upstream update may move it. Setup does not replace an existing config file. |
+| Setup reports an invalid or missing executable | Use [executable repair](#executable-repair) after checking the matching installed official extension. An upstream update may move its CLI. Initial setup preserves existing configuration. |
 | Configuration cannot be read or parsed | Inspect the active `runtime/config.json` locally, check valid JSON and the [configuration reference](CONFIGURATION.md), and restore the intended fields without publishing the file. |
 | Receipt storage is damaged or has an invalid record | Delivery is intentionally blocked rather than treating missing identities as unsent work. Preserve the file, reconcile pending actions against native history, and restore a consistent receipt/schedule snapshot. Do not remove the offending line or delete the journal just to retry. |
 | Web service does not start | Inspect `runtime/bridge.err.log` for a source launch, or `runtime/web.log` and `runtime/supervisor.log` for a managed launch. Check the configured port before starting another instance. |
@@ -53,7 +59,25 @@ The PC cannot execute work while powered off, and a graphical VS Code session re
 
 Starting an editor is separate from sending a message. Requests with uncertain delivery are not automatically repeated after a restart. Canceling a schedule while the editor opens prevents its message from being sent.
 
+The schedule dialog suggests your phone's time zone unless an installation default was chosen. Use **Time zone** to change it for that message. Editing an existing schedule keeps its saved zone, including when you travel. Dates are interpreted in the selected zone; a missing or repeated local time during a daylight-saving change requires choosing another time. **Usage Reset** stays tied to the actual reset instant when changing zones.
+
+## Executable repair
+
+After an official extension update moves its CLI, use the existing supported executable:
+
+```powershell
+node scripts/setup.mjs --repair-codex --codex "<absolute-path-to-codex.exe>"
+```
+
+Repair follows `runtime/installed-location.json`, validates the replacement as an existing absolute file and the resulting configuration, and atomically updates only `codexPath`. It preserves unknown settings and credential bytes. It does not compile, install, rotate tokens, probe upstream compatibility or restart sessions. An unverified active-location record, damaged credentials or invalid configuration stops repair. Other executable paths and already running engines keep their existing lifecycle.
+
+## Credential repair
+
+Startup validates both credentials before storage mutation, listening or backend startup. Setup and managed upgrade refuse an established installation with a missing or damaged token instead of silently generating a replacement. Restore the original matching pair from protected backup; do not rotate a backend credential while native connections depend on it. Error output names the credential/action without displaying its contents. Current 32-byte base64url and legacy hexadecimal or padded standard-base64 encodings are preserved without re-encoding. Follow [Security](../SECURITY.md) for deliberate access revocation or rotation.
+
 ## Upgrading an installation
+
+Managed upgrade reads configuration and isolated-editor settings from the active managed target, even when the new source checkout has different defaults. Migration from an unversioned configuration to `configVersion: 1` only adds the version and preserves unknown settings. A custom supervisor port is retained. Missing/damaged active settings or unsupported versions are not replaced with source defaults. The legacy script still copies code in place; see the [versioned lifecycle boundary](INSTALLATION-LIFECYCLE.md) for the separate graphical versioned installation. Existing legacy installations are not adopted by that setup.
 
 1. Record the source revision with `git rev-parse HEAD`, current companion versions, and the official extension version. Read changes and compatibility notes before updating.
 2. Verify the candidate source in a separate clean checkout using [Contributing](../CONTRIBUTING.md). Do not build a public archive from a running installation.
@@ -81,6 +105,10 @@ Include `runtime/schedule-signing-key.pem`, signed schedules and delivery receip
 
 ## Local data and retention
 
+Disposable encrypted server diagnostics are limited to 8 MiB; phone-read diagnostics to 2 MiB. Appending a record triggers retention of the newest whole authenticated records, with no idle polling. This rule never applies to receipts or signed audit history. Damaged logs are left intact for investigation. The authenticated `/api/storage` read reports category sizes, warning budgets and whether its bounded metadata scan was incomplete; it never includes private paths or message contents. Budgets for durable state and media are warnings, not permission to delete work.
+
+Static browser build caches are checked on application startup. The current build, two newest generations and builds requested in the last 30 days are retained. Only recognized generated files are removed; unknown entries, links and incomplete scans are preserved. Browser requests renew old-build leases without an interval timer. Uploaded images remain separate durable data: the Bridge cannot prove that a native draft or historical conversation no longer references them, so age alone never authorizes image deletion.
+
 | Location | Contents and implications |
 | --- | --- |
 | `runtime/config.json` | Private executable/workspace paths, allowed hosts, origin, and feature choices. |
@@ -89,6 +117,7 @@ Include `runtime/schedule-signing-key.pem`, signed schedules and delivery receip
 | `runtime/schedules.json` | Schedule state, message text, and signed revision history. An old restored copy can contain work whose later outcome is missing. |
 | `runtime/schedule-signing-key.pem`, `runtime/schedules.json.unsigned-backup` | Private signing authority and the original unsigned migration snapshot. Protect them as sensitive data; do not delete or publish them. |
 | `runtime/uploads/` | Uploaded images. Pending/native work may still refer to these files. |
+| `runtime/drafts/`, `runtime/supervisor-request-*.cbe` | Encrypted unsent drafts and original prepared worker requests. Consistent backups retain them, including their original delivery identities; restoration does not submit them. |
 | `runtime/phone-read-events.jsonl` | Local read-event metadata including thread identities; not anonymous public telemetry. |
 | `runtime/*.log` | Diagnostics. Review and sanitize before sharing any excerpt. |
 | `runtime/web-builds/` | Static browser assets identified by content-derived build IDs. |
@@ -126,6 +155,10 @@ Before activation, keep phone access disabled, reconcile native message outcomes
 Also reconcile restored browser approvals and revocations against the latest retained device-audit checkpoint. A valid older backup may precede a device revocation; successful decryption is not permission to reactivate that key.
 
 ## Removing phone access or uninstalling
+
+To disable browser access from the local PC without stopping native work, use the active installation's bundled Node with `scripts/phone-access.mjs disable --runtime <absolute-active-runtime-directory>`. The protected policy is saved before connected browsers are closed. Bridge and its recovery process cannot silently re-enable it.
+
+The explicit local `re-pair` action on the same script creates a new browser access code and requires restarting only the owned Bridge web process. Existing browser cookies and the old link then stop working; use Connect phone to obtain the replacement link. Backend credentials, native sessions, queue identities and stored prompts are preserved. Do not edit or delete the protected policy to bypass re-pairing. These are local operator commands for a source installation.
 
 Disable the configured Serve route, using the port chosen during phone setup:
 

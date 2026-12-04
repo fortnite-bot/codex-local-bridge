@@ -10,7 +10,9 @@ export class StateMaintenance {
     service,
     version,
     restoreBlocked = false,
-    pendingBackground = () => []
+    pendingBackground = () => [],
+    pendingPromptWrites = () => [],
+    onIdle = () => {}
   }) {
     Object.assign(this, {
       runtime,
@@ -20,7 +22,9 @@ export class StateMaintenance {
       service,
       version,
       restoreBlocked,
-      pendingBackground
+      pendingBackground,
+      pendingPromptWrites,
+      onIdle
     });
     this.busy = false;
   }
@@ -56,7 +60,7 @@ export class StateMaintenance {
                   ...(service?.queueOperations.values() || []),
                   ...(this.service()?.queueOperations.values() || [])
                 ],
-                background = this.pendingBackground();
+                background = [...this.pendingBackground(), ...this.pendingPromptWrites()];
               if (!requests.length && !queues.length && !background.length) break;
               await Promise.allSettled([...requests, ...queues, ...background]);
             }
@@ -103,6 +107,7 @@ export class StateMaintenance {
         }
       if (!this.restoreBlocked && wasStarted && !this.scheduler?.storage?.failed)
         this.scheduler?.start();
+      this.onIdle();
     }
   }
 }

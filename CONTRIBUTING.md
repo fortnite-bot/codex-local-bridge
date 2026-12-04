@@ -29,6 +29,7 @@ npm run check
 | `npm run check:docs` | Check local Markdown file/directory targets; external URLs and anchor destinations still need manual review. |
 | `npm run check:format` | Enforce formatting of critical lifecycle and storage boundaries. |
 | `npm run check:distribution` | Build and verify the actual clean source archive in isolation (Python needed for ZIP extraction). |
+| `node scripts/check-native-drafts.mjs --extension <official-extension-directory>` | Inspect exact native draft artifact/method fingerprints without loading the extension or touching native state; matching persisted CAS evidence still leaves composer writes disabled. |
 | `npm run check:upstream -- --codex <path>` | Check the exact declared upstream CLI without an account or model calls. |
 | `npm run check:release` | Check tracked and nonignored new source files against the source/privacy policy. It is not a full secret detector. |
 | `npm audit --audit-level=moderate` | Query dependency advisories; needs registry access and does not replace code review. |
@@ -37,13 +38,16 @@ Investigate a failing check before changing its expectation. Add regression cove
 
 ## Browser fixtures
 
-Install Playwright WebKit, then run all five maintained checks:
+Install Playwright WebKit, then run all six maintained checks:
 
 ```sh
 npx playwright install webkit
 node scripts/draft-browser-check.mjs --webkit
 node scripts/approval-browser-check.mjs --webkit
 node scripts/history-browser-check.mjs --webkit
+node scripts/plan-browser-check.mjs --webkit
+node scripts/live-ui-browser-check.mjs --webkit
+node scripts/child-stream-browser-check.mjs --webkit
 node scripts/queue-browser-check.mjs --webkit
 node scripts/device-browser-check.mjs --webkit
 ```
@@ -91,6 +95,8 @@ Keep changes focused. Explain the problem, resulting behavior, relevant tradeoff
 
 A native integration change should state its capability and upstream assumptions. Record exact versions and a synthetic scenario for any live compatibility claim. Test the relevant native workflow after upstream integration changes; account-free fixtures alone do not establish native-version compatibility.
 
+Dependabot groups only minor/patch formatting and Node type-definition updates. Runtime/protocol dependencies, Playwright, build tools, major changes and pinned Actions remain separately reviewable. Follow [GitHub's grouping reference](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference#groups); grouping does not authorize automatic merging or replace the required checks. A protocol, encryption, native adapter or bundled-runtime update needs its relevant compatibility, package and browser evidence in addition to the normal suite.
+
 Use synthetic chat IDs, reserved example domains, and temporary directories. Do not commit runtime files, account exports, local configuration, logs, personal device names, pairing links, or conversation screenshots. Public bug reports should contain the smallest sanitized reproduction and an account-free test when possible. Scan source and history with redacted Gitleaks output as described in the [release checklist](docs/RELEASE.md).
 
 AI-assisted work follows the same requirements: verify APIs and dependencies, read the resulting changes, test intended behavior, and provide evidence for completion claims. Use [AGENTS.md](AGENTS.md) as the repository entry point for agents; avoid pasting private chat logs or unverified generated reports into documentation.
@@ -101,4 +107,4 @@ AI-assisted work follows the same requirements: verify APIs and dependencies, re
 
 Do not reload editors, stop backends, change permissions, or submit prompts as a side effect of inspecting the repository. Native VS Code remains the primary interface. Capability detection should report unsupported features without changing native files or treating unknown delivery as safe to repeat.
 
-Main requires pull requests and the six strict CI contexts for administrators too. This solo project requires no independent approval; do not describe an automated pass or maintainer self-review as independent review. Changes to protection settings need an observed readback, not just documentation.
+Main requires pull requests and the eight strict CI contexts for administrators too. This solo project requires no independent approval; do not describe an automated pass or maintainer self-review as independent review. Changes to protection settings need an observed readback, not just documentation.

@@ -349,6 +349,45 @@ test(
     const list = await (await fetch(base + '/api/schedules', { headers })).json();
     assert.equal(list.data.length, 1);
     assert.equal(list.data[0].text, secret);
+    const storageUsage = await (await fetch(base + '/api/storage', { headers })).json();
+    assert.equal(typeof storageUsage.totalBytes, 'number');
+    assert.equal(JSON.stringify(storageUsage).includes(runtime), false);
+    const supervisorList = await (await fetch(base + '/api/supervisors', { headers })).json();
+    assert.deepEqual(supervisorList.data, []);
+    const supervisorBody = {
+      requestId: crypto.randomUUID(),
+      parentThreadId: 'fixture_thread',
+      workspace: root,
+      workers: [{ title: 'Synthetic worker', text: 'Never submitted in this test' }]
+    };
+    assert.equal(
+      (
+        await fetch(base + '/api/supervisors', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(supervisorBody)
+        })
+      ).status,
+      403
+    );
+    await assert.rejects(
+      deviceRequest('/api/supervisors', supervisorBody),
+      (error) => error.status === 400
+    );
+    await assert.rejects(
+      deviceRequest('/api/supervisors', {
+        ...supervisorBody,
+        requestId: crypto.randomUUID(),
+        activation: 'bridge-supervisor',
+        workers: Array(4).fill(supervisorBody.workers[0])
+      }),
+      (error) => error.status === 400
+    );
+    assert.equal(
+      backendCalls.includes('thread/start'),
+      false,
+      'Invalid supervisor requests must not create real chats.'
+    );
     const cipher = loadStorageCipher(runtime),
       schedules = fs.readFileSync(path.join(runtime, 'schedules.json'));
     assert.ok(isProtected(schedules));
@@ -457,6 +496,11 @@ test(
       ),
       false
     );
+    const draftTarget = '/api/threads/fixture_thread/draft',
+      draftBody = { requestId: crypto.randomUUID(), text: 'SYNTHETIC_PROTECTED_DRAFT_3947', attachments: [], expectedRevision: null },
+      savedDraft = await deviceRequest(draftTarget, draftBody);
+    assert.equal(savedDraft.draft.text, draftBody.text);
+    assert.equal(savedDraft.nativeWritable, false);
     // Hold an already-admitted control through journal settlement. Backup must
     // also wait for its outer device-audit outcome, rather than copying midway.
     const heldBody = { ...queuedBody, requestId: crypto.randomUUID() },
@@ -465,6 +509,8 @@ test(
       heldProof = await proof(target, heldBody),
       backupProof = await proof('/api/maintenance/backup', backupBody),
       blockedProof = await proof('/api/schedules', blockedBody),
+      blockedDraftBody = { ...draftBody, requestId: crypto.randomUUID(), expectedRevision: savedDraft.draft.revision },
+      blockedDraftProof = await proof(draftTarget, blockedDraftBody),
       enrollmentChallenge = await (
         await fetch(base + '/api/devices/challenge', { headers })
       ).json(),
@@ -537,6 +583,7 @@ test(
     const auditBefore = fs.readFileSync(path.join(runtime, 'device-audit.jsonl')),
       registryBefore = fs.readFileSync(path.join(runtime, 'devices.json'));
     for (const [pathName, value, extra] of [
+      [draftTarget, blockedDraftBody, { 'X-Bridge-Device-Proof': JSON.stringify(blockedDraftProof) }],
       ['/api/schedules', blockedBody, { 'X-Bridge-Device-Proof': JSON.stringify(blockedProof) }],
       ['/api/devices/enroll', enrollment, {}],
       ['/api/devices/operator/commit', operatorCommit, {}]
@@ -558,6 +605,8 @@ test(
       backupResult = await backupResponse.json();
     assert.equal(backupResponse.status, 200, JSON.stringify(backupResult));
     const backupDirectory = path.join(runtime, 'backups', backupResult.backupId);
+    const draftName = crypto.createHash('sha256').update('fixture_thread').digest('hex') + '.cbe';
+    assert.deepEqual(JSON.parse(readProtectedFile(path.join(backupDirectory, 'drafts', draftName), cipher)), savedDraft.draft);
     await verifyStateBackup(
       backupDirectory,
       trustedPublicKey.export({ format: 'pem', type: 'spki' }),

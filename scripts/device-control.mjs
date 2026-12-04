@@ -313,6 +313,14 @@ export async function localDeviceRequest(runtime, target, body = {}, binary, opt
   return ctx.request(target, body, binary, proof);
 }
 
+export async function localDeviceRead(runtime, target, options) {
+  return context(runtime, options).request(target);
+}
+
+export async function localDeviceOperator(runtime, action, deviceId, label, options) {
+  return operatorAction(context(runtime, options), action, deviceId, label);
+}
+
 export async function deviceControlMain(args = process.argv.slice(2)) {
   const [action, ...rest] = args,
     options = {};

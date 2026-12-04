@@ -1,13 +1,20 @@
 $ErrorActionPreference='Stop'
 $bridgeSource=$PSScriptRoot
 $bridgeTarget=Join-Path $env:LOCALAPPDATA 'CodexBridge'
-$bridgeConfig=Get-Content -LiteralPath (Join-Path $bridgeSource 'runtime\config.json') -Raw|ConvertFrom-Json
+. (Join-Path $bridgeSource 'scripts\Installation-State.ps1')
+$bridgeHadInstallation=Test-Path -LiteralPath (Join-Path $bridgeTarget 'runtime\installation.json')
+$bridgeConfig=Get-BridgeUpgradeConfig -SourceRoot $bridgeSource -TargetRoot $bridgeTarget
 if($bridgeSource -eq $bridgeTarget){throw 'Run the installer from the source project.'}
 if((Test-Path -LiteralPath $bridgeTarget) -and -not (Test-Path -LiteralPath (Join-Path $bridgeTarget 'runtime\installation.json'))){throw 'The installation folder already exists but is not a managed Bridge installation.'}
 $bridgeRuntime=Join-Path $bridgeTarget 'runtime'
-$bridgeStateRoot=if(Test-Path -LiteralPath (Join-Path $bridgeRuntime 'bridge.json')){$bridgeTarget}else{$bridgeSource}
-$bridgeDurableFiles=@('access-token','backend-token','backend.json','receipts.jsonl','schedules.json','storage-key.dpapi','storage-policy.json','schedule-signing-key.pem','schedules.json.unsigned-backup','restore-review.json','restored-manifest.json','phone-read-events.jsonl','native-owners.json','scheduled-editor-starts.json','server-private.cblog','devices.json','device-audit.jsonl','local-action-key.pem','local-action-device.json')
-$bridgeDurableDirectories=@('uploads','backups')
+$bridgeStateRoot=if($bridgeHadInstallation){$bridgeTarget}else{$bridgeSource}
+$bridgeDurableFiles=@('access-token','backend-token','backend.json','receipts.jsonl','schedules.json','storage-key.dpapi','storage-policy.json','schedule-signing-key.pem','schedules.json.unsigned-backup','restore-review.json','restored-manifest.json','phone-read-events.jsonl','native-owners.json','scheduled-editor-starts.json','server-private.cblog','devices.json','device-audit.jsonl','local-action-key.pem','local-action-device.json','supervisors.json')
+$bridgeDurableFiles+=@('phone-access.cbe')
+$bridgeDurableFiles+=@(Get-ChildItem -LiteralPath (Join-Path $bridgeStateRoot 'runtime') -Filter 'supervisor-request-*.cbe' -File | ForEach-Object {
+  if($_.Name -notmatch '^supervisor-request-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.cbe$'){throw 'Unrecognized prepared supervisor request. Preserve it for recovery before installing.'}
+  $_.Name
+})
+$bridgeDurableDirectories=@('uploads','backups','drafts')
 # Keep this preflight before installation writes. A partially migrated target
 # needs reconciliation, not a merge that could pair prompts with a foreign key.
 function Assert-BridgeStateCopySafe([string]$From,[string]$To,[string[]]$Files,[string[]]$Directories){
@@ -81,7 +88,7 @@ $bridgeExtension=Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $bri
 if(Test-Path -LiteralPath (Join-Path $bridgeExtension 'package.json')){Copy-BridgeFolder $bridgeExtension (Join-Path $bridgeRuntime ('extensions\'+(Split-Path -Leaf $bridgeExtension)))}
 if(Test-Path -LiteralPath (Join-Path $bridgeSource 'runtime\editor\Code.exe')){Copy-BridgeFolder (Join-Path $bridgeSource 'runtime\editor') (Join-Path $bridgeRuntime 'editor')}
 New-Item -ItemType Directory -Path (Join-Path $bridgeRuntime 'vscode-data\User') -Force|Out-Null
-$bridgeSettingsFile=Join-Path $bridgeSource 'runtime\vscode-data\User\settings.json'
+$bridgeSettingsFile=Join-Path $bridgeStateRoot 'runtime\vscode-data\User\settings.json'
 $bridgeSettings=Get-Content -LiteralPath $bridgeSettingsFile -Raw|ConvertFrom-Json
 $bridgeLauncherHash=(Get-FileHash -LiteralPath (Join-Path $bridgeTarget 'scripts\Launcher.cs')).Hash.ToLowerInvariant()
 $bridgeAdapter=Join-Path $bridgeTarget ('bin\codex-bridge-'+$bridgeLauncherHash.Substring(0,12)+'.exe')
@@ -118,8 +125,7 @@ if(-not [string]::Equals([IO.Path]::GetFullPath($bridgeStateRoot),[IO.Path]::Get
     if(Test-Path -LiteralPath $bridgeFrom){Copy-BridgeFolder $bridgeFrom $bridgeTo}
   }
 }
-$bridgeConfig.codexPath=$bridgePinnedEngine
-$bridgeConfig|Add-Member -NotePropertyName supervisorPort -NotePropertyValue 4864 -Force
+$bridgeConfig=Set-BridgeManagedEngine -Config $bridgeConfig -CodexPath $bridgePinnedEngine
 Write-BridgeJson (Join-Path $bridgeRuntime 'config.json') $bridgeConfig
 Write-BridgeJson (Join-Path $bridgeRuntime 'installation.json') @{sourceRoot=$bridgeSource;root=$bridgeTarget;installedAt=[DateTimeOffset]::UtcNow.ToString('o');nodePath=$bridgeNode;codexPath=$bridgePinnedEngine;publicOrigin=$bridgeConfig.publicOrigin}
 $bridgePowerShell=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'

@@ -11,6 +11,15 @@ import { messageInput, readUploadedImage } from './uploads.mjs';
 import { RUNTIME } from './config.mjs';
 import { ItemHistory } from './item-history.mjs';
 import { mergeHistory } from './merge-history.mjs';
+import {
+  visibleChildEvent,
+  visibleChildItem,
+  nativeAgentLinks,
+  ChildOutputVisibility
+} from './child-output.mjs';
+import { ThreadStatus } from './thread-status.mjs';
+import fs from 'node:fs/promises';
+import { nativeFallbackInput } from './native-fallback-input.mjs';
 import { queueControls, inputRevision, editableQueueText } from './queue-controls.mjs';
 
 const textInput = (text) => [{ type: 'text', text, text_elements: [] }];
@@ -34,7 +43,8 @@ export class BridgeService extends EventEmitter {
       editorQueue,
       editorDrafts,
       editorHosts,
-      journal
+      journal,
+      statusOptions
     } = {}
   ) {
     super();
@@ -47,6 +57,9 @@ export class BridgeService extends EventEmitter {
     this.rpc = rpc;
     this.config = config;
     this.subscribed = new Map();
+    // The upstream state index can lag a successful creation. Retain only
+    // bounded metadata until it appears there; never store the prompt here.
+    this.recentCreations = new Map();
     this.savedQuestions = savedQuestions;
     this.editorQueue = editorQueue;
     this.editorHosts = editorHosts;
@@ -79,8 +92,21 @@ export class BridgeService extends EventEmitter {
     });
     this.requests.on('event', (event) => this.emit('event', event));
     this.active = new Map();
+    this.completedTurnEvidence = new Map();
     this.liveItems = new Map();
+    this.agentLinks = new Map();
+    this.childVisibility = new ChildOutputVisibility();
+    this.threadStatuses = new ThreadStatus(rpc, {
+      ...statusOptions,
+      evidence: (id) => ({
+        active: this.active.get(id),
+        completed: this.completedTurnEvidence.get(id)
+      })
+    });
     listen('routeChanged', (id) => {
+      this.threadStatuses.unavailable(id);
+      this.childVisibility.forget(id);
+      this.completedTurnEvidence.delete(id);
       this.subscribed.delete(id);
       this.active.delete(id);
       this.liveItems.delete(id);
@@ -94,6 +120,10 @@ export class BridgeService extends EventEmitter {
       // Legacy mirrors duplicate native item events, sometimes with a full tool result.
       if (m.method.startsWith('codex/event/')) return;
       const p = m.params || {};
+      if (m.method === 'thread/archived') this.recentCreations.delete(p.threadId);
+      if (m.method === 'thread/name/updated' && this.recentCreations.has(p.threadId))
+        this.recentCreations.get(p.threadId).name =
+          typeof p.threadName === 'string' ? p.threadName : 'New chat';
       if (m.method === 'thread/settings/updated' && p.threadId)
         this.settings.set(p.threadId, p.threadSettings);
       if (m.method === 'turn/started' && p.threadId) this.queues.started(p.threadId, p.turn?.id);
@@ -109,6 +139,18 @@ export class BridgeService extends EventEmitter {
         this.active.get(p.threadId)?.id === p.turn?.id
       )
         this.active.delete(p.threadId);
+      if (m.method === 'turn/started' && p.threadId) this.completedTurnEvidence.delete(p.threadId);
+      if (
+        m.method === 'turn/completed' &&
+        p.threadId &&
+        p.turn?.id &&
+        !this.active.has(p.threadId)
+      ) {
+        this.completedTurnEvidence.delete(p.threadId);
+        this.completedTurnEvidence.set(p.threadId, p.turn.id);
+        while (this.completedTurnEvidence.size > 1000)
+          this.completedTurnEvidence.delete(this.completedTurnEvidence.keys().next().value);
+      }
       if (m.method === 'turn/completed' && p.threadId)
         this.queues.completed(p.threadId, p.turn?.id, p.turn?.status);
       if (p.threadId && m.method === 'item/started' && p.item?.id) {
@@ -148,6 +190,25 @@ export class BridgeService extends EventEmitter {
       while (live?.size > 60) live.delete(live.keys().next().value);
       while (this.liveItems.size > 100) this.liveItems.delete(this.liveItems.keys().next().value);
       if (m.method === 'serverRequest/resolved') this.requests.resolve(p.requestId);
+      if (p.item?.type === 'collabAgentToolCall') this.rememberAgents(p.threadId, p.item);
+      const output = visibleChildEvent(
+        m,
+        (item) => this.publicItem(p.threadId, item, p.turnId),
+        this.childVisibility
+      );
+      for (const link of this.agentLinks.get(p.threadId)?.values() || []) {
+        if (output)
+          this.emit('event', {
+            method: 'bridge/agentOutput',
+            params: {
+              threadId: link.parentThreadId,
+              childThreadId: p.threadId,
+              itemId: link.itemId,
+              output
+            }
+          });
+      }
+      this.threadStatuses.notify(m);
       this.emit('event', m);
     });
     listen('request', (m) => this.requests.receive(m));
@@ -159,6 +220,9 @@ export class BridgeService extends EventEmitter {
       this.queues.disconnect();
       this.requests.disconnect();
       this.subscribed.clear();
+      this.threadStatuses.unavailable();
+      this.childVisibility.clear();
+      this.completedTurnEvidence.clear();
       this.active.clear();
       this.liveItems.clear();
       this.emit('event', { method: 'bridge/disconnected', params: {} });
@@ -223,14 +287,30 @@ export class BridgeService extends EventEmitter {
       useStateDbOnly: true,
       ...(search ? { searchTerm: search.slice(0, 200) } : {})
     });
+    for (const row of result.data) this.recentCreations.delete(row.id);
+    const recent = cursor
+      ? []
+      : [...this.recentCreations.values()]
+          .reverse()
+          .filter(
+            (row) => !search || row.name.toLowerCase().includes(search.slice(0, 200).toLowerCase())
+          );
+    const data = await this.threadStatuses.rows([...recent, ...result.data]);
     return {
       ...result,
-      data: result.data.map((t) => ({
+      data: data.map((t) => ({
         id: t.id,
         name: t.name,
         preview: t.preview?.slice(0, 180),
         cwd: t.cwd,
         status: t.status,
+        statusKnown: t.statusKnown,
+        statusStale: t.statusStale,
+        statusCheckedAt: t.statusCheckedAt,
+        statusObservedAt: t.statusObservedAt,
+        statusFileUnavailable: t.statusFileUnavailable,
+        statusObserved: t.statusObserved,
+        statusSource: t.statusSource,
         updatedAt: t.updatedAt,
         source: t.source
       }))
@@ -242,10 +322,12 @@ export class BridgeService extends EventEmitter {
     if (this.subscribed.get(id) === (this.rpc.epochFor?.(id) ?? this.rpc.epoch)) return;
     try {
       const resumed = await this.rpc.request('thread/resume', { threadId: id, excludeTurns: true });
-      if (resumed.collaborationMode)
+      if (resumed.collaborationMode || resumed.model || resumed.reasoningEffort !== undefined)
         this.settings.set(id, {
-          collaborationMode: resumed.collaborationMode,
-          model: resumed.model
+          ...this.settings.get(id),
+          ...(resumed.collaborationMode ? { collaborationMode: resumed.collaborationMode } : {}),
+          ...(resumed.model ? { model: resumed.model } : {}),
+          ...(resumed.reasoningEffort !== undefined ? { effort: resumed.reasoningEffort } : {})
         });
       this.subscribed.set(id, this.rpc.epochFor?.(id) ?? this.rpc.epoch);
     } catch (e) {
@@ -451,6 +533,74 @@ export class BridgeService extends EventEmitter {
     });
   }
 
+  rememberAgents(parentThreadId, item) {
+    let changed = false;
+    for (const child of nativeAgentLinks(item)) {
+      if (child === parentThreadId) continue;
+      let links = this.agentLinks.get(child);
+      if (!links) this.agentLinks.set(child, (links = new Map()));
+      if (!links.has(parentThreadId)) changed = true;
+      links.set(parentThreadId, { parentThreadId, itemId: item.id });
+      while (links.size > 12) links.delete(links.keys().next().value);
+    }
+    while (this.agentLinks.size > 100) this.agentLinks.delete(this.agentLinks.keys().next().value);
+    if (changed)
+      this.emit('event', {
+        method: 'bridge/childLinksChanged',
+        params: { threadId: parentThreadId }
+      });
+  }
+  async transcript(id, cursor) {
+    checkId(id);
+    const { thread } = await this.rpc.request('thread/read', { threadId: id, includeTurns: false });
+    this.rememberHistoryThread(thread);
+    // No attach, resume, goal or queue calls on this observation path.
+    await this.savedQuestions.read(thread, { timeline: true });
+    let history;
+    try {
+      history = await this.history(id, cursor);
+    } catch (error) {
+      const timeline = this.savedQuestions.files?.get(id)?.timeline;
+      if (!timeline || (cursor && !cursor.startsWith('saved:'))) throw error;
+      history = timeline.page(cursor);
+    }
+    const savedTimeline = this.savedQuestions.files?.get(id)?.timeline;
+    if (!cursor && !history.items.length && savedTimeline?.rows.length)
+      history = savedTimeline.page();
+    const identify = (entry) =>
+      entry.item
+        ? { ...entry, item: this.identifyItem(id, entry.item, entry.turnId) }
+        : { item: this.identifyItem(id, entry) };
+    const entries = mergeHistory(
+      this.childVisibility
+        .snapshot(id, history.items, (item, turnId) => this.publicItem(id, item, turnId))
+        .map(identify),
+      this.childVisibility.current(id).reverse().map(identify)
+    );
+    return {
+      thread: {
+        id: thread.id,
+        name: thread.name || thread.agentNickname || 'Codex agent',
+        status: thread.status
+      },
+      items: entries
+        .map((entry) => {
+          const safe = visibleChildItem(entry.item || entry, (item) =>
+            this.publicItem(id, item, entry.turnId)
+          );
+          return safe
+            ? { turnId: entry.turnId, item: safe }
+            : (entry.item || entry).type === 'userMessage'
+              ? {
+                  promptBoundary: true,
+                  item: { id: (entry.item || entry).id, type: 'userMessage', content: [] }
+                }
+              : null;
+        })
+        .filter(Boolean),
+      nextCursor: history.nextCursor
+    };
+  }
   async toolDetails(id, rowId) {
     checkId(id);
     let file = this.savedQuestions.files.get(id);
@@ -470,6 +620,13 @@ export class BridgeService extends EventEmitter {
     checkId(id);
     if (!Number.isSafeInteger(index) || index < 0 || index > 20)
       throw new HttpError(400, 'Invalid image.');
+    if (/^draft-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(rowId)) {
+      const draft = this.bridgeDrafts?.read(id)?.draft;
+      const attachment =
+        index === 0 && draft?.attachments.includes(rowId.slice(6)) ? rowId.slice(6) : null;
+      if (!attachment) throw new HttpError(404, 'Draft image unavailable.');
+      return readUploadedImage(attachment);
+    }
     if (rowId.startsWith('saved-row-')) {
       await this.toolDetails(id, rowId);
       const file = this.savedQuestions.files.get(id);
@@ -537,10 +694,30 @@ export class BridgeService extends EventEmitter {
         bridgeIdentity: true
       };
     const id =
-      this.savedQuestions.files?.get(threadId)?.messageIds?.resolve(item, turnId) || item.id;
-    return id === item.id ? item : { ...item, id, bridgeLegacyId: item.id };
+      this.savedQuestions.files
+        ?.get(threadId)
+        ?.messageIds?.resolve(
+          item.type === 'agentMessage' && Number.isSafeInteger(item.bridgeProjectedOrdinal)
+            ? { ...item, id: 'item-' + item.bridgeProjectedOrdinal }
+            : item,
+          turnId
+        ) || item.id;
+    return id === item.id ||
+      (item.bridgeProjectedOrdinal && id === 'item-' + item.bridgeProjectedOrdinal)
+      ? item
+      : { ...item, id, bridgeLegacyId: item.id };
   }
   publicItem(threadId, item, turnId) {
+    if (item.type === 'collabAgentToolCall') {
+      this.rememberAgents(threadId, item);
+      return {
+        id: item.id,
+        type: item.type,
+        tool: item.tool,
+        status: item.status,
+        receiverThreadIds: nativeAgentLinks(item)
+      };
+    }
     item = this.identifyItem(threadId, item, turnId);
     if (turnId && !['userMessage', 'agentMessage'].includes(item.type))
       item = { ...item, bridgeTurnId: turnId };
@@ -586,6 +763,11 @@ export class BridgeService extends EventEmitter {
     return {
       ...previous,
       ...history,
+      items: history.items.map((entry) =>
+        entry.item
+          ? { ...entry, item: this.publicItem(thread.id, entry.item, entry.turnId) }
+          : this.publicItem(thread.id, entry)
+      ),
       queue,
       nativeDraft: this.editorDrafts?.read(thread.id) || null,
       goal: goal || null,
@@ -651,8 +833,9 @@ export class BridgeService extends EventEmitter {
     };
   }
 
-  async create({ workspace, title, text, model }) {
+  async create({ workspace, title, text, model, planMode = false }, { onCreated } = {}) {
     checkText(text);
+    if (typeof planMode !== 'boolean') throw new HttpError(400, 'Choose a plan mode.');
     if (
       typeof workspace !== 'string' ||
       (title != null && typeof title !== 'string') ||
@@ -673,12 +856,37 @@ export class BridgeService extends EventEmitter {
     const id = started.thread.id;
     this.subscribed.set(id, this.rpc.epoch);
     try {
+      // Supervisors bind the real thread before its first turn can emit output.
+      // This callback is internal, never supplied by a browser request.
+      onCreated?.(id);
       if (title?.trim())
         await this.rpc.request('thread/name/set', {
           threadId: id,
           name: title.trim().slice(0, 160)
         });
-      const result = await this.rpc.request('turn/start', { threadId: id, input: textInput(text) });
+      let collaborationMode;
+      if (planMode) {
+        this.settings.set(id, {
+          model: started.model,
+          effort: started.reasoningEffort
+        });
+        collaborationMode = await this.setPlanMode(id, true, { returnMode: true });
+      }
+      const result = await this.rpc.request('turn/start', {
+        threadId: id,
+        input: textInput(text),
+        ...(collaborationMode ? { collaborationMode } : {})
+      });
+      this.recentCreations.set(id, {
+        id,
+        name: title?.trim().slice(0, 160) || 'New chat',
+        cwd,
+        status: { type: 'active' },
+        updatedAt: Math.floor(Date.now() / 1000)
+      });
+      while (this.recentCreations.size > 100)
+        this.recentCreations.delete(this.recentCreations.keys().next().value);
+      this.emit('event', { method: 'bridge/threadsChanged', params: {} });
       return { threadId: id, turnId: result.turn.id, status: result.turn.status };
     } catch (e) {
       e.threadId = id;
@@ -750,44 +958,17 @@ export class BridgeService extends EventEmitter {
       options.permissionProfileId == null;
     if (
       options?.shouldSendPermissionOverrides ||
+      options?.permissionProfileId != null ||
+      (options?.permissionSelection != null && !serverDefaults) ||
       (options?.usePermissionSelection && !serverDefaults)
     )
       throw new HttpError(
         409,
         'Retry this message in VS Code to preserve its permission selection.'
       );
-    // Unknown rich context cannot silently disappear through a fallback.
-    const context = row.context || {};
-    for (const key of [
-      'addedFiles',
-      'fileAttachments',
-      'pastedTextAttachments',
-      'uploadedFileAttachments',
-      'commentAttachments',
-      'mcpAppModelContextAttachments',
-      'selectedTextAttachments',
-      'chatGptConversationContexts',
-      'threadReferences',
-      'appshotContexts'
-    ]) {
-      if (context[key]?.length)
-        throw new HttpError(
-          409,
-          'This failed message has additional context. Retry it in VS Code to preserve that context.'
-        );
-    }
-    if (typeof row.text !== 'string' || row.text.length > 50000)
-      throw new HttpError(400, 'Unsupported native queued message.');
-    const input = [...(row.text ? [{ type: 'text', text: row.text, text_elements: [] }] : [])];
-    for (const image of context.imageAttachments || []) {
-      if (
-        typeof image.src !== 'string' ||
-        !/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=\r\n]+$/.test(image.src)
-      )
-        throw new HttpError(400, 'A native photo is unavailable. Retry it in VS Code.');
-      input.push({ type: 'image', url: image.src });
-    }
-    if (!input.length) throw new HttpError(400, 'The native queued message is empty.');
+    const input = nativeFallbackInput(row, {
+      collaborationMode: this.settings.get(id)?.collaborationMode
+    });
     const existing = await this.rpc.request('thread/queue/list', { threadId: id, limit: 100 });
     const queued = existing.data.find((q) => q.clientUserMessageId === row.id);
     if (queued) {
@@ -831,6 +1012,8 @@ export class BridgeService extends EventEmitter {
     } catch (error) {
       if (error.code !== 'other_owner') throw error;
     }
+    // Reads can race a mode change; validate again immediately before submission.
+    nativeFallbackInput(row, { collaborationMode: this.settings.get(id)?.collaborationMode });
     if (
       row.submissionOptions?.collaborationMode?.mode === 'plan' &&
       this.settings.get(id)?.collaborationMode?.mode !== 'plan'
@@ -853,7 +1036,11 @@ export class BridgeService extends EventEmitter {
     return { threadId: id, queuedId: result.queuedSubmission.id, status: 'queued' };
   }
 
-  async send(id, { text = '', mode = 'auto', expectedTurnId, requestId, attachments = [] }) {
+  async send(
+    id,
+    { text = '', mode = 'auto', expectedTurnId, requestId, attachments = [] },
+    { collaborationMode } = {}
+  ) {
     checkId(id);
     const queueIntentVersion = this.queueIntentVersions.get(id) || 0;
     if (typeof text !== 'string') checkText(text);
@@ -949,7 +1136,8 @@ export class BridgeService extends EventEmitter {
     const result = await this.rpc.request('turn/start', {
       threadId: id,
       input,
-      clientUserMessageId: requestId
+      clientUserMessageId: requestId,
+      ...(collaborationMode ? { collaborationMode } : {})
     });
     return { threadId: id, turnId: result.turn.id, status: result.turn.status };
   }
@@ -963,6 +1151,7 @@ export class BridgeService extends EventEmitter {
     this.disposed = true;
     for (const [event, listener] of this.rpcListeners) this.rpc.off(event, listener);
     this.rpcListeners = [];
+    this.recentCreations.clear();
     this.requests.dispose();
     this.queues.dispose();
     this.removeAllListeners();
@@ -1283,33 +1472,90 @@ export class BridgeService extends EventEmitter {
     return { threadId: id, status: body.action };
   }
 
-  async setPlanMode(id, enabled) {
+  async setPlanMode(id, enabled, { returnMode = false } = {}) {
     checkId(id);
     if (typeof enabled !== 'boolean') throw new HttpError(400, 'Choose a plan mode.');
     await this.attach(id);
     const saved = this.settings.get(id);
+    const model =
+      saved?.collaborationMode?.settings?.model ||
+      saved?.model ||
+      (await this.rpc.request('thread/read', { threadId: id, includeTurns: false })).thread.model ||
+      this.config.model;
+    if (typeof model !== 'string' || !model.trim() || model.length > 200)
+      throw new HttpError(
+        409,
+        'The current model is unavailable. Reconnect before changing Plan mode.'
+      );
     const mode = {
       mode: enabled ? 'plan' : 'default',
       settings: {
-        model:
-          saved?.model ||
-          (await this.rpc.request('thread/read', { threadId: id, includeTurns: false })).thread
-            .model ||
-          this.config.model ||
-          'gpt-6.2-sol',
-        reasoning_effort: null,
+        model,
+        reasoning_effort:
+          saved?.collaborationMode?.settings?.reasoning_effort ?? saved?.effort ?? null,
         developer_instructions: null
       }
     };
     await this.rpc.request('thread/settings/update', { threadId: id, collaborationMode: mode });
-    this.settings.set(id, { ...saved, collaborationMode: mode });
+    // A native settings notification may already contain a later choice.
+    if (this.settings.get(id) === saved)
+      this.settings.set(id, { ...saved, collaborationMode: mode });
     this.emit('event', { method: 'bridge/settingsChanged', params: { threadId: id } });
-    return { planMode: enabled };
+    return returnMode ? mode : { planMode: enabled };
+  }
+
+  async implementPlan(id, { planId, turnId }) {
+    checkId(id);
+    checkId(planId);
+    checkId(turnId);
+    if (!this.journal) throw new HttpError(503, 'Durable delivery storage is unavailable.');
+    const executionId =
+      'plan_' +
+      crypto
+        .createHash('sha256')
+        .update(JSON.stringify([id, turnId, planId]))
+        .digest('hex');
+    const execute = async () => {
+      const collaborationMode = await this.setPlanMode(id, false, { returnMode: true });
+      return this.send(
+        id,
+        {
+          text: 'Please implement the plan.',
+          mode: 'start',
+          requestId: executionId
+        },
+        { collaborationMode }
+      );
+    };
+    const deliver = () =>
+      this.journal.run(executionId, 'plan-implementation:' + id, { planId, turnId }, execute);
+    if (this.journal.entries.has(executionId) || this.journal.inflight.has(executionId))
+      return deliver();
+    // The browser supplies identities, never a trusted "ready" flag or plan text.
+    const detail = await this.read(id);
+    const latest = detail.turns[0];
+    const plan = detail.items.find((entry) => {
+      const item = entry.item || entry;
+      return (
+        ['plan', 'userMessage'].includes(item.type) &&
+        (entry.turnId || item.bridgeTurnId) === turnId
+      );
+    });
+    if (
+      detail.activeTurn ||
+      latest?.id !== turnId ||
+      latest?.status !== 'completed' ||
+      (plan?.item || plan)?.type !== 'plan' ||
+      (plan?.item || plan)?.id !== planId
+    )
+      throw new HttpError(409, 'The plan changed or work is running. Refresh before implementing.');
+    return deliver();
   }
 
   async archive(id) {
     checkId(id);
     await this.rpc.request('thread/archive', { threadId: id });
+    this.recentCreations.delete(id);
     this.cancelQueueDeadline(id);
     this.waitingQueues.delete(id);
     this.acceptedQueueThreads.delete(id);

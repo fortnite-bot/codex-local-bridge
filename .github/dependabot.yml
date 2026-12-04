@@ -5,6 +5,17 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    groups:
+      formatting-and-node-types:
+        dependency-type: development
+        patterns:
+          - prettier
+          - '@types/node'
+        update-types:
+          - minor
+          - patch
+    # Runtime/protocol packages, browser tooling, compilers and Actions remain
+    # individual changes, including major updates to the grouped packages.
   - package-ecosystem: github-actions
     directory: /
     schedule:

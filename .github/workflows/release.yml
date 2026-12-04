@@ -16,6 +16,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -33,7 +35,20 @@ jobs:
           git merge-base --is-ancestor HEAD origin/main
           test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
       - run: node scripts/build-release.mjs --tag "$GITHUB_REF_NAME" --out dist
-      - name: Publish completed source assets
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-application
+          path: windows-application
+      - run: node scripts/collect-windows-release.mjs --from windows-application --out dist
+      - name: Attest the released application and source
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: |
+            dist/*-Setup.exe
+            dist/*-source.zip
+            dist/windows-release.json
+            dist/release-manifest.json
+      - name: Publish verified application and source assets
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -41,5 +56,5 @@ jobs:
           set -euo pipefail
           flags=()
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
-          gh release create "$GITHUB_REF_NAME" --verify-tag --draft "${flags[@]}" --title "Codex Local Bridge $GITHUB_REF_NAME" --notes-file dist/release-notes.md dist/*-source.zip dist/release-manifest.json dist/SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft "${flags[@]}" --title "Codex Local Bridge $GITHUB_REF_NAME" --notes-file dist/release-notes.md dist/*-source.zip dist/*-Setup.exe dist/windows-release.json dist/release-manifest.json dist/SHA256SUMS
           gh release edit "$GITHUB_REF_NAME" --draft=false

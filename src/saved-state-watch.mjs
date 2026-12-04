@@ -7,6 +7,7 @@ import path from 'node:path';
 // modify its databases, and discover versioned database names dynamically.
 export function watchSavedState(streams, {home=process.env.CODEX_HOME || path.join(os.homedir(),'.codex'), watchDirectory=watch}={}) {
   let watcher, retry, closed=false;
+  const status={state:'starting',lastSuccessAt:null,lastFailureAt:null};
   const connect=()=>{
     if(closed)return;
     try {
@@ -21,10 +22,12 @@ export function watchSavedState(streams, {home=process.env.CODEX_HOME || path.jo
           if(goal)streams.invalidate(id,0);
         }
       });
-      watcher.on('error',()=>{watcher.close();watcher=null;schedule();});
-    }catch{schedule();}
+      status.state='ready';status.lastSuccessAt=new Date().toISOString();
+      watcher.on('error',()=>{status.state='stale';status.lastFailureAt=new Date().toISOString();watcher.close();watcher=null;schedule();});
+    }catch{status.state='stale';status.lastFailureAt=new Date().toISOString();schedule();}
   };
   const schedule=()=>{clearTimeout(retry);if(!closed){retry=setTimeout(connect,5000);retry.unref();}};
   connect();
-  return ()=>{closed=true;clearTimeout(retry);watcher?.close();};
+  const stop=()=>{closed=true;status.state='stopped';clearTimeout(retry);watcher?.close();};
+  stop.status=()=>({...status});return stop;
 }

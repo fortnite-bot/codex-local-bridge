@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+## 0.5.0-alpha.1
+
+Experimental Windows application. Executables are unsigned; clean-machine, reboot and physical-phone acceptance remain unverified. Existing source-managed installations are not automatically migrated by graphical setup.
+
+- Bundle Node, web assets, launchers and generic companions in a graphical installer. Setup discovers VS Code/Codex, selects a workspace and guides private Tailscale/browser-key pairing.
+- Add local Start, Stop, settings, phone revocation, health, repair and uninstall. Verified versioned updates and rollback preserve persistent work and native sessions.
+- Add explicit supervision with real worker chats, native-style Plan/Implement transitions, saved child-output streaming, complete prompt-boundary history and stable running-chat positions.
+- Save protected browser drafts, import supported native text drafts once and preserve newer edits. Native composer write-back remains unavailable without a revision-safe upstream interface.
+- Preserve per-message scheduling zones, bound disposable logs/static-cache generations, and include prepared encrypted requests in guarded backups.
+
+- Refuse damaged/missing established credentials before startup/setup, retain supported legacy encodings, preserve active upgrade settings and provide focused executable-path repair.
+- Refuse unreviewed native fallback input shapes without submitting them.
+- Add manifest-verified versioned payloads, authenticated owned web lifecycle, native WinForms setup with discovery/folder selection/Tailscale pairing, and local settings/health/removal. Release CI builds an unsigned installer candidate with a bundled runtime; public distribution and human Windows/phone acceptance remain separate.
+
+## 0.5.0-dev.1
+
+Development build; no published installer is implied.
+
+- Add explicit Bridge supervision using real chats, with one main chat, at most three subchats, memory checks, encrypted task state and queued follow-ups. Normal Codex agents remain a separate feature.
+- Preserve supervisor identities through restart and leave uncertain creation or delivery for reconciliation instead of automatically repeating work. Local PC controls use the existing signed-action route.
+- Choose Plan mode from the composer menu; its chip is shown while enabled. Completed plans offer an explicit Implement action, which checks that the plan is still current and starts a normal turn. Switching mode retains the current model and reasoning effort.
+- Add persistent local phone-access disable and explicit re-pairing. Disabled browsers lose their streams; re-pairing replaces only the browser credential and requires an owned web restart, preserving native work and backend credentials.
+
 ## 0.4.0-alpha.2
 
 First downloadable 0.4 source prerelease. The earlier alpha.1 source tag was not published as a release.

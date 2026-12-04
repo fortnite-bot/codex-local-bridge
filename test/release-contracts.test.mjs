@@ -14,7 +14,7 @@ test('upstream checks reject missing methods, removed fields and new mandatory f
   const schema=names=>({oneOf:names.map(name=>({properties:{method:{enum:[name]}}}))});
   const server=schema(['item/commandExecution/requestApproval','item/fileChange/requestApproval','item/tool/requestUserInput','item/permissions/requestApproval']);
   const notifications=schema(['thread/queue/changed','turn/started','turn/completed','item/started','item/completed']);
-  assert.equal(verifyContracts(client,server,notifications).length,14);
+  assert.equal(verifyContracts(client,server,notifications).length,Object.keys(contract).length);
   for(const mutate of [s=>s.oneOf.shift(),s=>delete s.definitions.turn_steer.properties.expectedTurnId,s=>s.definitions.turn_start.required.push('newMandatory')]){const changed=structuredClone(client);mutate(changed);assert.throws(()=>verifyContracts(changed,server,notifications),/contract changed/);}
   assert.throws(()=>verifyContracts(client,{oneOf:[]},notifications),/approval contract missing/);
   assert.throws(()=>verifyContracts(client,server,{oneOf:[]}),/notification contract missing/);

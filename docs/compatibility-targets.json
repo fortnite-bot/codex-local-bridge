@@ -40,5 +40,37 @@
       "ownerCompanion": "1.0.0",
       "controlsCompanion": "1.3.1"
     }
+  },
+  "nativeDraft": {
+    "version": "26.1123.101703",
+    "extensionMainSha256": "c679ff4004db7b7f6c0bfc6a8323d73e6367255855d68b50219b27e0d0489d1c",
+    "methods": {
+      "updatePersistedAtomValue": "69adc42102b7e31d400dfc71f95cad930edb5eb90a048cfa553561b77eefcaeb",
+      "enqueueUpdate": "addbb5805fcffe55fa8f56851468dc943e430aa6d26940ad551eca9a045f22e9"
+    },
+    "recordKey": "composer-prompt-drafts-v2",
+    "legacyRecordKey": "composer-prompt-drafts-v1",
+    "retainedDocumentKey": "composer-retained-documents-v1",
+    "bufferedPublishMs": 250,
+    "persistedEntryGuard": "recordUpdate.entries[key].expectedValue",
+    "writeEnabled": false,
+    "missingGuarantees": [
+      "No named draft read/write operation in the current companion channel",
+      "No live-composer revision or pending-publish flush acknowledgement",
+      "No revision-checked attachment and retained-document snapshot"
+    ],
+    "nativeEditorClaim": false,
+    "wrapperReader": {
+      "asset": "webview/assets/app-initial-27b45ff4c7f9.js",
+      "assetSha256": "78c73ef394a9b7d8b21eb49bf10d63730d227ea3897233508e120c9a8bd7f345",
+      "function": "vJ",
+      "functionSha256": "38728b9e8b86e5d16648af1ad7dc737a7897c71a3d531a41a0fec3921df00646",
+      "supportedWrapperKeys": [
+        "draft",
+        "viewState"
+      ],
+      "unknownFields": "reject text import",
+      "context": "known attachment arrays remain native; text-only import disabled when populated"
+    }
   }
 }

@@ -1,0 +1,50 @@
+name: Windows application
+on:
+  workflow_call:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows-application:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Fetch pinned runtime and license
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'node-v24.22.3-win-x64.zip'
+          Invoke-WebRequest 'https://nodejs.org/dist/v24.22.3/node-v24.22.3-win-x64.zip' -OutFile $archive -TimeoutSec 120
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant() -ne 'e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f') { throw 'Runtime archive integrity mismatch' }
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP
+      - name: Build unsigned Windows application
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/windows-application" | Out-Null
+          & "$env:RUNNER_TEMP/node-v24.22.3-win-x64/node.exe" scripts/build-windows-payload.mjs --out "$env:RUNNER_TEMP/windows-application/payload"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - run: node scripts/check-windows-payload.mjs "$env:RUNNER_TEMP/windows-application/payload"
+      - run: node scripts/check-windows-installer.mjs --bundle "$env:RUNNER_TEMP/windows-application/payload"
+      - run: node scripts/check-windows-gui.mjs --bundle "$env:RUNNER_TEMP/windows-application/payload" --output "$env:RUNNER_TEMP/gui-render"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-application
+          path: |
+            ${{ runner.temp }}/windows-application/*-Setup.exe
+            ${{ runner.temp }}/windows-application/windows-release.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-gui-fixtures
+          path: |
+            ${{ runner.temp }}/gui-render/*.png
+            ${{ runner.temp }}/gui-render/self-test.json
+          if-no-files-found: error
+          retention-days: 7

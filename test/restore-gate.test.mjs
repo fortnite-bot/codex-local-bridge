@@ -28,7 +28,7 @@ for (const configGate of [false, true])
           !path.basename(resolved).startsWith('bridge-restore-gate-')
         )
           throw Error('Unexpected fixture');
-        fs.rmSync(resolved, { recursive: true, force: true });
+        await fs.promises.rm(resolved, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
       });
       for (const name of ['src', 'public', 'editor-owner'])
         fs.cpSync(name, path.join(root, name), { recursive: true });

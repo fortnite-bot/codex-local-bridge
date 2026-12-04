@@ -36,6 +36,8 @@ export function imageDrafts({upload,render,notice}) {
   };
   return {
     ids:()=>drafts.map(d=>d.id),
+    snapshot:()=>drafts.slice(),
+    restore(rows){drafts.splice(0,drafts.length,...rows);draw();},
     clear(ids){for(const draft of [...drafts])if(ids.includes(draft.id)){drafts.splice(drafts.indexOf(draft),1);URL.revokeObjectURL(draft.preview);}draw();}
   };
 }
