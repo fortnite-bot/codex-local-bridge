@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { diagnosticBudgets } from './protected-logging.mjs';
 
 export const runtimeBudgets = Object.freeze({
@@ -20,14 +21,20 @@ const stateNames = new Set([
 
 // Metadata only, bounded traversal; reports never contain private paths or names.
 // Budgets warn rather than deleting delivery identities or referenced media.
-export async function runtimeStorageUsage(runtime, { maxEntries = 20000, maxDepth = 8 } = {}) {
+export async function runtimeStorageUsage(
+  runtime,
+  { maxEntries = 20000, maxDepth = 8, maxDurationMs = 1000, now = () => performance.now() } = {}
+) {
   if (
     !Number.isSafeInteger(maxEntries) ||
     maxEntries < 1 ||
     maxEntries > 100000 ||
     !Number.isSafeInteger(maxDepth) ||
     maxDepth < 0 ||
-    maxDepth > 16
+    maxDepth > 16 ||
+    !Number.isSafeInteger(maxDurationMs) ||
+    maxDurationMs < 1 ||
+    maxDurationMs > 10000
   )
     throw Error('Invalid storage inspection limits.');
   const categories = Object.fromEntries(
@@ -39,6 +46,7 @@ export async function runtimeStorageUsage(runtime, { maxEntries = 20000, maxDept
   let entries = 0,
     incomplete = false,
     skipped = 0;
+  const deadline = now() + maxDurationMs;
   let root;
   try {
     root = await fs.realpath(runtime);
@@ -55,7 +63,7 @@ export async function runtimeStorageUsage(runtime, { maxEntries = 20000, maxDept
     }
     try {
       for await (const entry of handle) {
-        if (++entries > maxEntries) {
+        if (++entries > maxEntries || now() >= deadline) {
           incomplete = true;
           break;
         }
@@ -78,7 +86,7 @@ export async function runtimeStorageUsage(runtime, { maxEntries = 20000, maxDept
             continue;
           }
           await walk(file, rel, depth + 1);
-          if (entries > maxEntries) break;
+          if (entries > maxEntries || now() >= deadline) break;
           continue;
         }
         if (!stat.isFile()) {

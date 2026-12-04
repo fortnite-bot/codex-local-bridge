@@ -122,7 +122,7 @@ test('accumulated encrypted state survives startup, cache cleanup, compaction an
     );
   }
   assert.equal(pruneWebBuilds(cache, '00000000000000000014', ['app.js'], { now }).removed, 17);
-  const usage = await runtimeStorageUsage(runtime);
+  const usage = await runtimeStorageUsage(runtime, { maxDurationMs: 10000 });
   assert.equal(usage.incomplete, false);
   assert.equal(usage.categories.uploads.files, images.size);
   assert.equal(JSON.stringify(usage).includes('SYNTHETIC_UNSENT_'), false);

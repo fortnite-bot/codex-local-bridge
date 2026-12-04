@@ -385,7 +385,8 @@ export async function doctorSnapshot(){
     }else{installed=JSON.parse(fs.readFileSync(path.join(ROOT,'package.json'),'utf8')).version;installationReady=true;}
   }catch{}
   const watcher=stopSavedStateWatch.status?.();
-  let storage;try{storage=await runtimeStorageUsage(RUNTIME);}catch{}
+  // Disk measurement has its own bounded endpoint. Health must not perform a
+  // second traversal while the local app requests both reports concurrently.
   const components={
     web:{state:lifecycleMaintenance?'stopped':'ready',code:lifecycleMaintenance?'web_stopped':'web_ready'},
     backend:await backendHealth(rpc),
@@ -393,12 +394,12 @@ export async function doctorSnapshot(){
     tailscale:{state:config.publicOrigin?'partial':'missing',code:config.publicOrigin?'tailscale_unavailable':'tailscale_missing'},
     installation:{state:installationReady?'ready':'partial',code:installationReady?'installation_ready':'installation_pending'},
     configuration:{state:configurationStale?'stale':'ready',code:configurationStale?'configuration_invalid':'configuration_ready'},
-    storage:{state:restoreBlocked?'review_required':storageCipher&&storage?'ready':'failed',code:restoreBlocked?'storage_review':storageCipher&&storage?'storage_ready':'storage_failed'},
+    storage:{state:restoreBlocked?'review_required':storageCipher?'ready':'failed',code:restoreBlocked?'storage_review':storageCipher?'storage_ready':'storage_failed'},
     watchers:{state:watcher?.state==='ready'?'ready':'stale',code:watcher?.state==='ready'?'watcher_ready':'watcher_stale'},
     phone:{state:phoneAccess?.available()?'pending':'disabled',code:phoneAccess?.available()?'phone_pending':'phone_disabled'}
   };
   const oneVersion=rows=>{const values=[...new Set([...rows].map(row=>row.companionVersion).filter(Boolean))];return values.length===1?values[0]:null;};
-  return healthDisplay({components,storage,versions:{installed,running:version,node:process.version,ownerRunning:oneVersion(ownerHub.owners.values()),controlsRunning:oneVersion(editorHosts.hosts.values())}});
+  return healthDisplay({components,versions:{installed,running:version,node:process.version,ownerRunning:oneVersion(ownerHub.owners.values()),controlsRunning:oneVersion(editorHosts.hosts.values())}});
 }
 export const server = createBridgeServer({config,accessToken,boundary,installationRoot:ROOT,restoreBlocked,refreshPublicConfig,requireBackend,readImage:(...args)=>service.image(...args),dispatch,clients,threadStreams,streamId,nextRevision,
   localInstallation:managedId?{

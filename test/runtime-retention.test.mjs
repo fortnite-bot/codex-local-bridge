@@ -67,6 +67,12 @@ test('disk inspection is metadata-only, categorized and bounded with explicit pa
   assert.equal(JSON.stringify(report).includes('private-photo'), false);
   assert.equal((await runtimeStorageUsage(root, { maxEntries: 1 })).incomplete, true);
   await assert.rejects(runtimeStorageUsage(root, { maxEntries: Infinity }));
+  let time = 0;
+  const expired = await runtimeStorageUsage(root, { maxDurationMs: 1, now: () => time++ });
+  assert.equal(expired.incomplete, true);
+  assert.equal(expired.totalBytes, 0);
+  assert.equal(fs.readFileSync(path.join(root, 'receipts.jsonl'), 'utf8'), 'never parse me');
+  await assert.rejects(runtimeStorageUsage(root, { maxDurationMs: Infinity }));
 });
 
 test('append-triggered retention bounds disposable logs without an idle polling loop', (t) => {
