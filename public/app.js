@@ -454,13 +454,13 @@ $('schedule-when').onchange=async()=>{
   $('schedule-time').setCustomValidity('');
   $('schedule-shortcut-note').textContent=immediate?'Send as soon as the PC and chat are ready.':'Choose a time within one month.';
   if(choice!=='reset')return;
-  $('save-schedule').disabled=true;$('schedule-shortcut-note').textContent='Checking credits reset…';
+  $('save-schedule').disabled=true;$('schedule-shortcut-note').textContent='Checking usage reset…';
   try{
     const {windows}=await api('/api/usage');if(scheduleDraft!==draft||version!==scheduleResetVersion||$('schedule-when').value!=='reset')return;
     const reset=creditsResetTime(windows,Date.now()+(state.clockOffset||0));
-    if(!reset)throw Error('Credits reset time is unavailable. Choose a custom date and time.');
+    if(!reset)throw Error('Usage reset time is unavailable. Choose a custom date and time.');
     const value=localScheduleValue(new Date(reset),draft.timeZone);
-    if(value>$('schedule-time').max)throw Error('Credits reset is more than one month away. Choose a custom date and time.');
+    if(value>$('schedule-time').max)throw Error('Usage reset is more than one month away. Choose a custom date and time.');
     $('schedule-time').value=value;$('schedule-shortcut-note').textContent='One minute after the next reset, or after all exhausted limits reset.';
   }catch(e){if(scheduleDraft===draft&&version===scheduleResetVersion&&$('schedule-when').value==='reset'){$('schedule-when').value='custom';$('schedule-shortcut-note').textContent=e.message;}}
   finally{if(version===scheduleResetVersion&&!scheduleSaving)$('save-schedule').disabled=false;}
