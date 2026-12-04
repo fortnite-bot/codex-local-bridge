@@ -10,15 +10,17 @@ const STEER_GRACE_MS = 60000;
 const copy = value => structuredClone(value);
 export const deliveryId = id => `scheduled_${id}`;
 
-export function scheduleTime(local, zone = DEFAULT_TIME_ZONE, now = Date.now()) {
-  if (typeof local !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/.test(local)) throw new HttpError(400, 'Choose a valid date and time.');
+export function scheduleTime(local, zone = DEFAULT_TIME_ZONE, now = Date.now(), {immediate=false} = {}) {
+  if (!immediate && (typeof local !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/.test(local))) throw new HttpError(400, 'Choose a valid date and time.');
   if (typeof zone !== 'string' || zone.length > 100) throw new HttpError(400, 'Choose a valid time zone.');
   let time;
   try {
-    time = Temporal.ZonedDateTime.from(`${local}[${zone}]`, { disambiguation: 'reject', overflow: 'reject' });
+    time = immediate ? Temporal.Instant.fromEpochMilliseconds(now).toZonedDateTimeISO(zone) : Temporal.ZonedDateTime.from(`${local}[${zone}]`, { disambiguation: 'reject', overflow: 'reject' });
   } catch { throw new HttpError(400, 'That time is invalid or ambiguous because of a clock change. Choose another time.'); }
-  if (time.epochMilliseconds <= now) throw new HttpError(400, 'Choose a time in the future.');
-  return { dueAt: time.toInstant().toString(), dueLocal: local, timeZone: time.timeZoneId };
+  if (!immediate && time.epochMilliseconds <= now) throw new HttpError(400, 'Choose a time in the future.');
+  const maximum=Temporal.Instant.fromEpochMilliseconds(now).toZonedDateTimeISO(zone).add({months:1});
+  if(time.epochMilliseconds>maximum.epochMilliseconds)throw new HttpError(400,'Schedule messages no more than one month ahead.');
+  return { dueAt: time.toInstant().toString(), dueLocal: immediate?time.toPlainDateTime().toString({smallestUnit:'second'}):local, timeZone: time.timeZoneId };
 }
 
 // Claim on disk before dispatch. The delivery journal settles crash recovery:
@@ -79,10 +81,11 @@ export class MessageScheduler extends EventEmitter {
   fields(input) {
     checkId(input.threadId); checkText(input.text);
     if (!['queue', 'steer'].includes(input.mode)) throw new HttpError(400, 'Choose Queue or Steer.');
+    if(input.timing!==undefined&&!['now','custom'].includes(input.timing))throw new HttpError(400,'Choose a valid scheduling option.');
     return {
       threadId: input.threadId, threadTitle: String(input.threadTitle || 'Local chat').slice(0, 180),
       text: input.text, mode: input.mode,
-      ...scheduleTime(input.dueLocal, input.timeZone, this.now())
+      ...scheduleTime(input.dueLocal, input.timeZone, this.now(),{immediate:input.timing==='now'})
     };
   }
 

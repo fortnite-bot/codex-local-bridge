@@ -1,5 +1,7 @@
 # Changelog
 
+- Scheduling offers Now and Credits reset + 1 minute alongside custom dates, with a one-calendar-month limit on new and edited schedules.
+
 Changes on the current source branch are listed under Unreleased. There are no tagged releases yet.
 
 ## Unreleased

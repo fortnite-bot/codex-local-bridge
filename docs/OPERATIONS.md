@@ -44,6 +44,8 @@ The background supervisor maintains a local health stream, attempts web recovery
 
 ## Scheduled work while the PC is off
 
+The scheduler offers **Now**, **Credits reset + 1 minute**, and a custom date and time. The reset shortcut uses the next reported usage-window reset; if multiple limits are exhausted, it waits until all exhausted limits reset. If usage is unavailable, choose a custom time. New and edited schedules are limited to one calendar month ahead in the displayed time zone. Existing saved schedules are retained.
+
 Scheduled Queue messages remain stored if the laptop is off or disconnected. Once Windows is running, you are signed in, and Bridge's background recovery starts, overdue Queue messages catch up in due-time order. Bridge opens Microsoft VS Code and requests the scheduled conversation before submitting the message. An existing native owner is reused, and an editor-start failure leaves the message pending with a visible explanation.
 
 The PC cannot execute work while powered off, and a graphical VS Code session requires a Windows sign-in. Keep the managed background/startup installation enabled for unattended catch-up. Codex sign-in, approval requests and workspace access can still require attention. Missed Steer messages retain their one-minute cutoff rather than targeting a different response later; use Queue for work that should run after the laptop returns.

@@ -35,10 +35,27 @@ function simulateClaim(file) {
 }
 
 test('Amsterdam schedules resolve winter/summer offsets and reject ambiguous times', () => {
-  assert.equal(Date.parse(scheduleTime('2027-01-05T12:00','Europe/Amsterdam',START).dueAt),Date.parse('2027-01-05T11:00Z'));
-  assert.equal(Date.parse(scheduleTime('2027-07-05T12:00','Europe/Amsterdam',START).dueAt),Date.parse('2027-07-05T10:00Z'));
+  assert.equal(Date.parse(scheduleTime('2027-01-05T12:00','Europe/Amsterdam',Date.parse('2027-01-01T10:00Z')).dueAt),Date.parse('2027-01-05T11:00Z'));
+  assert.equal(Date.parse(scheduleTime('2027-07-05T12:00','Europe/Amsterdam',Date.parse('2027-07-01T10:00Z')).dueAt),Date.parse('2027-07-05T10:00Z'));
   for (const local of ['2027-03-28T02:30','2027-10-31T02:30','2027-02-30T12:00']) assert.throws(()=>scheduleTime(local,'Europe/Amsterdam',START),/invalid or ambiguous/);
   assert.throws(()=>scheduleTime('2026-12-03T10:59','Europe/Amsterdam',START),/future/);
+});
+
+test('one-calendar-month limit clamps month ends and uses the selected time zone across DST',()=>{
+  const now=Date.parse('2027-01-31T11:00:00Z');
+  assert.equal(scheduleTime('2027-02-28T12:00:00','Europe/Amsterdam',now).dueAt,'2027-02-28T11:00:00Z');
+  assert.throws(()=>scheduleTime('2027-02-28T12:00:01','Europe/Amsterdam',now),/one month/);
+  const spring=Date.parse('2027-03-15T11:00Z');
+  assert.equal(scheduleTime('2027-04-15T12:00','Europe/Amsterdam',spring).dueAt,'2027-04-15T10:00:00Z');
+  assert.throws(()=>scheduleTime('2027-04-15T12:01','Europe/Amsterdam',spring),/one month/);
+});
+
+test('Now is persisted as immediately due and dispatches once through the normal journal',async t=>{
+  const f=fixture(t),job=f.scheduler.create(message({timing:'now',dueLocal:''}));
+  assert.equal(Date.parse(job.dueAt),START);await f.scheduler.tick();await f.scheduler.tick();
+  assert.equal(f.calls.length,1);assert.equal(f.scheduler.get(job.id).status,'delivered');
+  assert.throws(()=>f.scheduler.create(message({timing:'invalid'})),/scheduling option/);
+  assert.throws(()=>f.scheduler.create(message({dueLocal:'2027-02-01T11:00'})),/one month/);
 });
 
 test('a scheduled message survives restart and overlapping ticks deliver it once', async t => {
