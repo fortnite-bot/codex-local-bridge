@@ -30,7 +30,9 @@ import {StateMaintenance} from './state-maintenance.mjs';
 import {AutomaticMaintenance} from './automatic-maintenance.mjs';
 import {openPromptStorage} from './prompt-storage.mjs';
 import {acquireStorageStartup} from './storage-startup.mjs';
-import {loadStorageCipher} from './protected-storage.mjs';
+import {loadStorageCipher,readProtectedFile} from './protected-storage.mjs';
+import {DeviceAttribution} from './device-attribution.mjs';
+import {createSessionCodec} from './browser-session.mjs';
 import {installProtectedLogging,appendProtectedLog} from './protected-logging.mjs';
 
 const config = loadConfig();
@@ -112,19 +114,19 @@ if(!restoreBlocked)try {
   scheduler.on('fault', error => { schedulerError = error.message; scheduler.stop(); console.error('Schedule storage error: ' + error.message); });
 } catch (e) { schedulerError = e.message; console.error('Schedule delivery disabled: ' + e.message); }
 const maintenance=new StateMaintenance({runtime:RUNTIME,cipher:storageCipher,journal,scheduler,service:()=>service,version,restoreBlocked,pendingBackground:()=>[...nativeFallback.pending.values()]});
+let deviceAttribution;
+if(!restoreBlocked&&scheduler){
+  scheduler.storage.export();
+  deviceAttribution=new DeviceAttribution({runtime:RUNTIME,cipher:storageCipher,signingKey:readProtectedFile(path.join(RUNTIME,'schedule-signing-key.pem'),storageCipher),origin:[...(config.publicOrigin?[config.publicOrigin]:[]),`http://127.0.0.1:${config.webPort}`,`http://localhost:${config.webPort}`,...(config.webHost==='::1'?[`http://[::1]:${config.webPort}`]:[])]});
+}
 const automaticMaintenance=new AutomaticMaintenance(maintenance,{enabled:config.automaticBackups!==false});
 const cookieName = 'codex_bridge';
 const sessionSeconds=365*86400;
+const sessionCodec=createSessionCodec(accessToken,{sessionSeconds});
 function equal(a, b) { if(typeof a!=='string'||typeof b!=='string')return false; const aa = Buffer.from(a), bb = Buffer.from(b); return aa.length === bb.length && crypto.timingSafeEqual(aa, bb); }
-function signature(payload) { return crypto.createHmac('sha256', accessToken).update(payload).digest('base64url'); }
-function newCookie() { const p = `${Date.now() + sessionSeconds*1000}.${crypto.randomBytes(16).toString('hex')}`; return `${p}.${signature(p)}`; }
 function requestCookie(req){return req.headers.cookie?.split(';').map(s=>s.trim()).find(s=>s.startsWith(cookieName+'='))?.slice(cookieName.length+1);}
-function setSession(req,res){res.setHeader('Set-Cookie',`${cookieName}=${newCookie()}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${sessionSeconds}${origin(req).startsWith('https:')?'; Secure':''}`);}
-function validCookie(value) {
-  if (!value || value.length > 300) return false;
-  const [exp, nonce, sig] = value.split('.');
-  return Number(exp) > Date.now() && equal(signature(`${exp}.${nonce}`), sig);
-}
+function setSession(req,res,{renew=false}={}){res.setHeader('Set-Cookie',`${cookieName}=${sessionCodec.newCookie({previous:requestCookie(req),renew})}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${sessionSeconds}${origin(req).startsWith('https:')?'; Secure':''}`);}
+const validCookie=value=>sessionCodec.validCookie(value);
 function loopback(req) { return ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress); }
 function origin(req) {
   if (loopback(req) && config.publicOrigin && (
@@ -191,7 +193,8 @@ function clientSurface(req) {
   const ua = req.headers['user-agent'] || '';
   return {
     surface: /iPhone|iPad|iPod/i.test(ua) ? 'ios_browser' : /Android/i.test(ua) ? 'android_browser' : 'other_client',
-    privateTailscaleProxy: Boolean(loopback(req) && req.headers['tailscale-user-login'])
+    privateTailscaleProxy: Boolean(loopback(req) && req.headers['tailscale-user-login']),
+    ...(req.deviceActor?{attribution:req.deviceActor}:{attribution:{kind:'system_or_legacy_unattributed'}})
   };
 }
 
@@ -202,19 +205,59 @@ function checkOrigin(req) {
   if (req.headers.origin && req.headers.origin !== origin(req)) throw new HttpError(403, 'Cross-origin requests are not allowed.');
 }
 
-async function dispatch(req, method, url, getBody) {
+function deviceSession(req){const auth=authorized(req);if(!auth)throw new HttpError(401,'Sign in.');return auth==='cookie'?sessionCodec.deviceSession(requestCookie(req)):crypto.createHmac('sha256',accessToken).update('device-session-bearer-v1\0'+req.headers.authorization).digest('hex');}
+function headerProof(req){const value=req.headers['x-bridge-device-proof'];if(value===undefined)return undefined;if(typeof value!=='string'||value.length>4096)throw new HttpError(400,'Invalid device proof.');try{return JSON.parse(value);}catch{throw new HttpError(400,'Invalid device proof.');}}
+function revokeConnections(id){for(const client of clients)if(client.deviceId===id)client.close?.();}
+async function dispatch(req,method,url,getBody,transport={}){
+  if(restoreBlocked)return dispatchAction(req,method,url,getBody);
+  const session=deviceSession(req),actualOrigin=origin(req),target=url.pathname+url.search;
+  if(deviceAttribution&&config.publicOrigin)deviceAttribution.origins.add(config.publicOrigin);
+  if(url.pathname.startsWith('/api/devices')){
+    if(!deviceAttribution)throw new HttpError(503,'Device attribution is unavailable.');
+    if(method==='GET'&&url.pathname==='/api/devices/challenge')return deviceAttribution.issueEnrollment(session,actualOrigin);
+    if(method==='GET'&&url.pathname==='/api/devices/nonces')return deviceAttribution.issueNonces(session,url.searchParams.get('deviceId'),actualOrigin,url.searchParams.has('count')?Number(url.searchParams.get('count')):32);
+    if(method==='GET'&&url.pathname==='/api/devices')return {data:deviceAttribution.list(),capacity:deviceAttribution.capacity};
+    if(method==='GET'&&url.pathname==='/api/devices/audit')return deviceAttribution.exportAudit();
+    if(method==='POST'&&url.pathname==='/api/devices/enroll'){const before=deviceAttribution.list().length,result=deviceAttribution.enroll(session,await getBody(),actualOrigin);if(deviceAttribution.list().length!==before)publish({method:'bridge/devicesChanged',params:{deviceId:result.id,status:result.status}});return result;}
+    if(method==='POST'&&url.pathname==='/api/devices/operator/challenge')return deviceAttribution.operatorChallenge(session,{...await getBody(),origin:actualOrigin});
+    if(method==='POST'&&url.pathname==='/api/devices/operator/commit'){
+      const actor=deviceAttribution.verifyOperatorAction(session,await getBody()),p=actor.proof.payload;
+      const result=p.action==='approve'?deviceAttribution.approve(actor,p.deviceId,p.label??undefined):deviceAttribution.revoke(actor,p.deviceId);
+      publish({method:'bridge/devicesChanged',params:{deviceId:result.id,status:result.status}});if(p.action==='revoke')revokeConnections(p.deviceId);deviceAttribution.recordOutcome(actor,{state:'complete'});return result;
+    }
+  }
+  if(method==='GET')return dispatchAction(req,method,url,getBody);
+  if(!deviceAttribution)throw new HttpError(503,'Signed device controls are unavailable.');
+  const value=transport.body??await getBody(),proof=transport.proof??headerProof(req);
+  if(!proof)throw new HttpError(403,'Pair and approve this browser in Devices before using controls.','device_pairing_required');
+  const actor=deviceAttribution.verify(session,{proof,method,path:target,body:value,binary:transport.binary,origin:actualOrigin}),scoped=Object.create(req);
+  Object.defineProperty(scoped,'deviceActor',{value:actor});transport.onActor?.(actor);
+  const priorReceipt=value.requestId?journal.entries.get(value.requestId):null;
+  let result;
+  try{
+    const match=/^\/api\/devices\/([a-f0-9-]{36})\/(approve|revoke)$/.exec(url.pathname);
+    if(method==='POST'&&match){result=match[2]==='approve'?deviceAttribution.approve(actor,match[1],value.label):deviceAttribution.revoke(actor,match[1]);publish({method:'bridge/devicesChanged',params:{deviceId:result.id,status:result.status}});if(match[2]==='revoke')revokeConnections(match[1]);}
+    else result=await dispatchAction(scoped,method,url,()=>url.pathname==='/api/uploads'?{...value,binary:transport.binary}:value);
+  }catch(error){try{deviceAttribution.recordOutcome(actor,{state:error.code!=='delivery_unknown'&&error.status&&error.status<500?'rejected':'uncertain',code:/^[a-zA-Z0-9_-]{1,80}$/.test(error.code||'')?error.code:'request_failed'});}catch{console.error('Device outcome evidence could not be committed.');}throw error;}
+  try{deviceAttribution.recordOutcome(actor,{state:'complete',...(priorReceipt?.state==='complete'?{code:'idempotent_replay'}:{}),resultHash:crypto.createHash('sha256').update(JSON.stringify(result??null)).digest('hex')});}
+  catch{throw new HttpError(503,'The action may have completed, but its audit outcome could not be saved. Check its original receipt before retrying.','delivery_unknown');}
+  return result;
+}
+
+async function dispatchAction(req, method, url, getBody) {
   if(restoreBlocked){
     if(url.pathname==='/api/status'&&method==='GET')return {backendReady:false,backendError:'Restored state requires delivery reconciliation.',workspaces:[],version,buildId,restoreReviewRequired:true,timeZone:DEFAULT_TIME_ZONE,serverNow:new Date().toISOString()};
     throw new HttpError(503,'Restored state requires delivery reconciliation. Data and agent controls are disabled.');
   }
   if(method!=='GET'&&maintenance.busy)throw new HttpError(503,'Bridge state maintenance is running. Try again after it completes.');
-  if(method==='POST'&&/^\/api\/maintenance\/(backup|compact)$/.test(url.pathname)){const body=await getBody();return maintenance.run(body.requestId,url.pathname.split('/').at(-1));}
+  if(method==='POST'&&url.pathname==='/api/uploads'){const value=await getBody();return uploadImage(value.binary);}
+  if(method==='POST'&&/^\/api\/maintenance\/(backup|compact)$/.test(url.pathname)){const body=await getBody();return maintenance.run(body.requestId,url.pathname.split('/').at(-1),{client:clientSurface(req)});}
   if (url.pathname === '/api/status' && method === 'GET') return {
     hostname: os.hostname(), backendReady: Boolean(rpc?.ready), backendPid: backendState?.pid,
     backendError: rpc?.ready ? null : backendError, workspaces: config.workspaces,
     publicOrigin: config.publicOrigin || null, version, buildId,
     timeZone: DEFAULT_TIME_ZONE, serverNow: new Date().toISOString(), schedulerError,
-    restoreReviewRequired:restoreBlocked,maintenance:maintenance.busy,storageProtection:storageCipher?{encrypted:true,format:'protobuf-aes256gcm-v1'}:null,receiptMaintenanceError:journal.maintenanceError||null,automaticBackupError:automaticMaintenance.error,lastAutomaticBackupAt:automaticMaintenance.lastBackupAt||null
+    restoreReviewRequired:restoreBlocked,deviceAttribution:{required:true,assurance:'approved_browser_key',namesVerified:false,readAccess:'shared_account',capacity:deviceAttribution?.capacity??null},maintenance:maintenance.busy,storageProtection:storageCipher?{encrypted:true,format:'protobuf-aes256gcm-v1'}:null,receiptMaintenanceError:journal.maintenanceError||null,automaticBackupError:automaticMaintenance.error,lastAutomaticBackupAt:automaticMaintenance.lastBackupAt||null
   };
   if(url.pathname==='/api/schedules/audit'&&method==='GET'){requireScheduler();return scheduler.storage.export();}
   if (url.pathname === '/api/schedules' && method === 'GET') {
@@ -348,7 +391,7 @@ export const server = http.createServer(async (req, res) => {
     }
     const auth = authorized(req);
     if (!auth) throw new HttpError(401, 'Connect using your bridge access code.');
-    if(auth==='cookie'&&url.pathname!=='/api/logout'&&Number(requestCookie(req).split('.')[0])<Date.now()+(sessionSeconds-86400)*1000)setSession(req,res);
+    if(auth==='cookie'&&url.pathname!=='/api/logout'&&Number(requestCookie(req).split('.')[0])<Date.now()+(sessionSeconds-86400)*1000)setSession(req,res,{renew:true});
     if (req.method !== 'GET' && auth === 'cookie' && req.headers.origin !== origin(req)) throw new HttpError(403, 'An origin header is required.');
     if (url.pathname === '/api/logout' && req.method === 'POST') {
       res.setHeader('Set-Cookie', `${cookieName}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`);
@@ -365,7 +408,7 @@ export const server = http.createServer(async (req, res) => {
       const threadId = url.searchParams.get('threadId'); if (threadId) checkId(threadId);
       res.writeHead(200, { 'Content-Type': 'text/event-stream', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
       res.write('retry: 1000\n\n');
-      const client = { threadId, send: event => {
+      const client = { threadId, close:()=>res.end(),send: event => {
         if (res.destroyed || res.writableEnded) return;
         if (res.writableLength > 1024 * 1024) { res.end(); return; }
         res.write(`data: ${JSON.stringify({ ...event, streamId })}\n\n`);
@@ -380,7 +423,7 @@ export const server = http.createServer(async (req, res) => {
     if(url.pathname==='/api/uploads' && req.method==='POST') {
       const chunks=[];let size=0;
       for await(const chunk of req){size+=chunk.length;if(size>imageLimit)throw new HttpError(413,'Choose an image up to 16 MB.');chunks.push(chunk);}
-      return json(res,200,await uploadImage(Buffer.concat(chunks)));
+      return json(res,200,await dispatch(req,'POST',url,()=>({mime:req.headers['content-type']||''}),{binary:Buffer.concat(chunks)}));
     }
     const media=/^\/api\/threads\/([\w-]+)\/media\/([\w-]+)\/(\d+)$/.exec(url.pathname);
     if(media && req.method==='GET'){

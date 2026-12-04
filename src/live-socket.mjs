@@ -38,7 +38,7 @@ export function installLiveSocket(server,{validate,authorized,clients,threadStre
       } else ws.send(ws.protocol === protocol ? encodeFrame(frame) : JSON.stringify(frame));
     };
     let savedHead, savedFields, patches=false;
-    const client = {threadId:null,send(event) {
+    const client = {threadId:null,close:()=>ws.close(1008,'Device controls revoked'),send(event) {
       if (event.method === 'bridge/threadSnapshot') {
         const detail = event.params.detail;
         if (detail.historyView === 'saved') {
@@ -123,7 +123,7 @@ export function installLiveSocket(server,{validate,authorized,clients,threadStre
           const post = frame.body !== undefined;
           if (post && (!frame.body || typeof frame.body !== 'object' || Array.isArray(frame.body))) throw new HttpError(400,'Invalid request body.');
           if(attachment && (!post || url.pathname!=='/api/uploads'))throw new HttpError(400,'Attachments require the upload endpoint.');
-          const result = await dispatch(req,post ? 'POST' : 'GET',url,() => ({...frame.body,...(frame.binary?{binary:frame.binary}:{})}));
+          const result = await dispatch(req,post ? 'POST' : 'GET',url,() => ({...frame.body,...(frame.binary?{binary:frame.binary}:{})}),{proof:frame.proof,body:frame.body,binary:frame.binary,onActor:actor=>{client.deviceId=actor.deviceId;}});
           send({id:frame.id,result});
         }
       } catch (e) {

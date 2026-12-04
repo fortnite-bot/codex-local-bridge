@@ -19,7 +19,9 @@ Runs on **Windows 10/11**. Open it in your phone's browser through a private Tai
 - Answer Codex's questions and approval requests from your phone.
 - Send photos, use Plan mode, schedule messages, and manage goals.
 
-Bridge encrypts its saved prompts and photos on your PC. Your phone works as before; see [storage protection and recovery](docs/PROTECTED-STORAGE.md) for what it covers.
+Bridge encrypts its saved prompts and photos on your PC. See [storage protection and recovery](docs/PROTECTED-STORAGE.md) for what it covers.
+
+Approve each browser once to use controls. Its key signs later actions automatically; [pairing and audit evidence](docs/DEVICE-ATTRIBUTION.md) explains the setup and limits.
 
 ## Quickstart
 

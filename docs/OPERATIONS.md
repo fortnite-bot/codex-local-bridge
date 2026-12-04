@@ -26,6 +26,7 @@ The background supervisor maintains a local health stream, attempts web recovery
 
 | Symptom | Inspect and next step |
 | --- | --- |
+| Controls say to pair or approve this browser | Refresh to the current app, open Pair browser and approve its key from an approved browser or the local operator. Shared-account reading still works. See [Browser attribution](DEVICE-ATTRIBUTION.md). Do not use a fingerprint match to bypass pairing. |
 | Setup reports an invalid or missing executable | Check the absolute `--codex` path and architecture against the installed official extension. An upstream update may move it. Setup does not replace an existing config file. |
 | Configuration cannot be read or parsed | Inspect the active `runtime/config.json` locally, check valid JSON and the [configuration reference](CONFIGURATION.md), and restore the intended fields without publishing the file. |
 | Receipt storage is damaged or has an invalid record | Delivery is intentionally blocked rather than treating missing identities as unsent work. Preserve the file, reconcile pending actions against native history, and restore a consistent receipt/schedule snapshot. Do not remove the offending line or delete the journal just to retry. |
@@ -121,6 +122,8 @@ node scripts/state-maintenance.mjs restore --backup <backup-directory> --trusted
 Restore refuses an existing destination, verifies the signed manifest and file hashes, and writes `restore-review.json` before any state files. It writes configuration last with `restoreReviewRequired: true`, so losing the marker alone cannot enable execution. Even a partially restored destination remains guarded or lacks a startable configuration. If started against guarded state, the current Bridge leaves backend recovery and agent controls disabled and does not expose restored API data or accept the old access code. Older application code is not a supported restore target.
 
 Before activation, keep phone access disabled, reconcile native message outcomes and latest separately retained receipts/checkpoints, resolve uncertain deliveries without resending, check configuration/executable paths, and replace restored access credentials so old revoked browser sessions cannot regain access. Preserve backend credentials only where current native sessions still require them; rotation has its own connection lifecycle. Clear `restoreReviewRequired` and remove the marker only after this review, then deliberately start the reconciled installation. There is no automatic command that declares an arbitrary old backup safe to replay. The `backupId` and restored manifest identify the source of the guarded restoration.
+
+Also reconcile restored browser approvals and revocations against the latest retained device-audit checkpoint. A valid older backup may precede a device revocation; successful decryption is not permission to reactivate that key.
 
 ## Removing phone access or uninstalling
 

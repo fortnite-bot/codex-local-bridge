@@ -5,6 +5,8 @@ import {sessionControls} from './session-controls.js';
 import {mobileLayout,fitPhoneViewport} from './viewport.js';
 import {toolCard} from './tool-card.js';
 import { LiveSocket } from './live-socket.js';
+import {DeviceIdentity} from './device-identity.js';
+import {installDevices} from './devices.js';
 import { LiveState,historyAddedVisibleItems } from './live-state.js';
 import { PendingRequestsView } from './requests.js';
 import { QueuedMessagesView, displayUserText } from './queue.js';
@@ -24,6 +26,7 @@ let sendAttempt=null, stopping=null;
 let pushedQueue=null;
 let listTimer;
 const loadedBuild=document.querySelector('meta[name="bridge-build"]')?.content;
+const deviceIdentity=new DeviceIdentity({transport:(path,body)=>socket?.ready?socket.request({path,body}):null,onChange:device=>{const button=$('devices');if(button){button.textContent=device?.status==='approved'?'Devices':'Pair browser';button.title=device?`Browser ${device.status}`:'Pair this browser';}}});
 
 let scheduleDraft = null, scheduleSaving = false, schedulesReading = false;
 let schedulesAgain = false;
@@ -79,35 +82,39 @@ $('queue-edit-form').onsubmit=e=>{
 
 const attachments=imageDrafts({render:renderHeader,notice,upload:async file=>{
   const binary=new Uint8Array(await file.arrayBuffer());
-  if(socket?.ready)return socket.request({path:'/api/uploads',body:{mime:file.type},binary});
-  const response=await fetch('/api/uploads',{method:'POST',headers:{'Content-Type':file.type},body:file});
+  const proof=await deviceIdentity.proof('/api/uploads',{mime:file.type},binary);
+  if(socket?.ready)return socket.request({path:'/api/uploads',body:{mime:file.type},binary,...(proof?{proof}:{})});
+  const response=await fetch('/api/uploads',{method:'POST',headers:{'Content-Type':file.type,...(proof?{'X-Bridge-Device-Proof':JSON.stringify(proof)}:{})},body:file});
   const result=await response.json();if(!response.ok)throw Error(result.error);return result;
 }});
 
-async function api(url, data) {
+async function api(url, data, proofRetried=false) {
   if (socket?.ready && !['/api/login','/api/logout','/api/connect'].includes(url)) {
     try {
-      const frame={path:url,body:data};
+      const proof=data?await deviceIdentity.proof(url,data):undefined;
+      const frame={path:url,body:data,...(proof?{proof}:{})};
       if (data?.mode==='queue' && data.requestId && url.endsWith('/send')) return await socket.queue(frame,()=>httpApi(url,data,true));
       return await socket.request(frame);
     }
-    catch (e) { if (e.status === 401) showLogin(); throw e; }
+    catch (e) { if(e.code==='device_nonce_invalid'&&data?.requestId&&!proofRetried){deviceIdentity.pool=[];return api(url,data,true);}if (e.status === 401) showLogin(); throw e; }
   }
   return httpApi(url,data);
 }
-async function httpApi(url,data,probe=false) {
+async function httpApi(url,data,probe=false,proofRetried=false) {
   let res,value;
+  const proof=data&&!['/api/login','/api/logout'].includes(url)?await deviceIdentity.proof(url,data):undefined;
   const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),data?45000:20000);
   try{
-    res = await fetch(url, { signal:controller.signal,credentials: 'same-origin', ...(data ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) } : {}) });
+    res = await fetch(url, { signal:controller.signal,credentials: 'same-origin', ...(data ? { method: 'POST', headers: { 'Content-Type': 'application/json',...(proof?{'X-Bridge-Device-Proof':JSON.stringify(proof)}:{}) }, body: JSON.stringify(data) } : {}) });
     value = await res.json();
   }catch{
     if(!probe)connectionLost();
     const error=new Error(data?'Connection lost. Check the chat before retrying. Your input is kept.':'Reconnecting to your PC…');error.network=true;throw error;
   }finally{clearTimeout(timeout);}
   if (!res.ok) {
+    if(value.code==='device_nonce_invalid'&&data?.requestId&&!proofRetried){deviceIdentity.pool=[];return httpApi(url,data,probe,true);}
     if (res.status === 401) showLogin();
-    const error = new Error(value.error || 'Request failed'); error.code = value.code; error.threadId = value.threadId; throw error;
+    const error = new Error(value.error || 'Request failed'); error.status=res.status;error.code = value.code; error.threadId = value.threadId; throw error;
   }
   return value;
 }
@@ -136,7 +143,11 @@ $('close-phone').onclick = () => $('phone-dialog').close();
 
 async function refreshStatus() {
   state.status = await api('/api/status');
+  deviceIdentity.enabled=state.status.deviceAttribution?.required===true;
+  $('devices').hidden=!deviceIdentity.enabled;
+  if(deviceIdentity.enabled)deviceIdentity.ensure().catch(error=>notice(error.message,true));
   state.clockOffset = Date.parse(state.status.serverNow)-Date.now();
+  deviceIdentity.clockOffset=state.clockOffset;
   $('reconnecting').hidden=true;maybeUpdate();
   $('host-label').textContent = state.status.backendReady ? `On ${state.status.hostname}` : 'Connecting to your PC…';
   $('connection-dot').classList.toggle('connected', state.status.backendReady);
@@ -145,6 +156,7 @@ async function refreshStatus() {
   if (state.status.workspaces.includes(current)) $('workspace').value = current;
   return state.status.backendReady;
 }
+const deviceViews=installDevices({identity:deviceIdentity,api,notice});
 async function refreshThreads(append = false) {
   const version = ++threadListVersion;
   const q = new URLSearchParams({ search: $('search').value });
@@ -581,6 +593,11 @@ function listChanged() {
 }
 function receiveEvent(m) {
   const p = m.params || {};
+  if(m.method==='bridge/devicesChanged'){
+    if(p.deviceId===deviceIdentity.current?.id){deviceIdentity.invalidate();deviceIdentity.ensure().catch(error=>notice(error.message,true));}
+    if($('devices-dialog').open)deviceViews.refresh().catch(()=>{});
+    return;
+  }
   if(m.method==='bridge/attention'){ $('attention-unavailable').textContent='Some chats could not be checked. Reconnecting…';$('attention-unavailable').hidden=Boolean(state.threadId)||!p.incomplete;homeAttention.receive(p,{home:!state.threadId});return;}
   if(m.method==='bridge/attentionUnavailable'){if(!state.threadId)$('attention-unavailable').hidden=false;return;}
   if (m.method === 'bridge/threadsChanged') { listChanged(); return; }

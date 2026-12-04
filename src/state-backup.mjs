@@ -4,6 +4,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { canonical, ScheduleStore } from './schedule-integrity.mjs';
 import { readReceiptFile } from './receipt-store.mjs';
+import { logMagic, readProtectedLog } from './protected-logging.mjs';
+import { verifyDeviceAudit } from './device-attribution.mjs';
 import {
   loadStorageCipher,
   isProtected,
@@ -22,7 +24,11 @@ const stateFiles = new Set([
   'receipts.jsonl',
   'schedules.json',
   'schedule-signing-key.pem',
-  'schedules.json.unsigned-backup'
+  'schedules.json.unsigned-backup',
+  'devices.json',
+  'device-audit.jsonl',
+  'local-action-key.pem',
+  'local-action-device.json'
 ]);
 const allowed = (name) =>
   stateFiles.has(name) || /^uploads\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(name);
@@ -132,7 +138,8 @@ export async function createStateBackup(
         cipher &&
         !['storage-key.dpapi', 'storage-policy.json'].includes(name) &&
         !isProtected(sourceBytes) &&
-        !isProtectedJournal(sourceBytes)
+        !isProtectedJournal(sourceBytes) &&
+        !(name === 'device-audit.jsonl' && sourceBytes.subarray(0, 8).equals(logMagic))
           ? cipher.seal(sourceBytes, protectedPurpose(source))
           : sourceBytes;
     await exclusiveWrite(destination, sealed);
@@ -327,7 +334,11 @@ export async function verifyStateBackup(backup, trustedPublicKey, { cipher } = {
     for (const entry of manifest.files)
       if (!['storage-key.dpapi', 'storage-policy.json'].includes(entry.name)) {
         const head = await fs.readFile(path.join(backup, entry.name));
-        if (!isProtected(head) && !(entry.name === 'receipts.jsonl' && isProtectedJournal(head)))
+        if (
+          !isProtected(head) &&
+          !(entry.name === 'receipts.jsonl' && isProtectedJournal(head)) &&
+          !(entry.name === 'device-audit.jsonl' && head.subarray(0, 8).equals(logMagic))
+        )
           throw Error('Protected backup contains a plaintext downgrade.');
       }
   }
@@ -342,6 +353,75 @@ export async function verifyStateBackup(backup, trustedPublicKey, { cipher } = {
   schedules.read();
   if (schedules.publicKey !== publicKey)
     throw Error('Backup schedule signatures do not match its trusted identity.');
+  const deviceFiles = ['devices.json', 'device-audit.jsonl'],
+    hasDeviceState = deviceFiles.some((name) =>
+      manifest.files.some((entry) => entry.name === name)
+    );
+  let deviceRegistry;
+  if (hasDeviceState) {
+    if (
+      !manifest.protection ||
+      !deviceFiles.every((name) => manifest.files.some((entry) => entry.name === name))
+    )
+      throw Error('Incomplete protected device attribution state.');
+    const registry = JSON.parse(readProtectedFile(path.join(backup, 'devices.json'), cipher)),
+      text = readProtectedLog(path.join(backup, 'device-audit.jsonl'), cipher).toString('utf8'),
+      entries = text.trim()
+        ? text
+            .trimEnd()
+            .split('\n')
+            .map((line) => JSON.parse(line))
+        : [],
+      audit = {
+        format: 'codex-bridge-device-audit-v1',
+        installationId: registry.installationId,
+        publicKey,
+        entries,
+        head: { sequence: entries.length, hash: entries.at(-1)?.hash ?? null }
+      },
+      verified = verifyDeviceAudit(audit, key);
+    if (
+      registry.version !== 1 ||
+      registry.installationId !== verified.installationId ||
+      canonical(registry.head) !== canonical(verified.head) ||
+      canonical(registry.devices) !== canonical([...verified.devices.values()])
+    )
+      throw Error('Backup device registry does not match its signed history.');
+    deviceRegistry = registry;
+  }
+  const localKey = manifest.files.some((entry) => entry.name === 'local-action-key.pem'),
+    localMarker = manifest.files.some((entry) => entry.name === 'local-action-device.json');
+  if (localKey || localMarker) {
+    if (!manifest.protection) throw Error('Local action keys require protected backup storage.');
+    let thumbprint;
+    if (localKey) {
+      const privateKey = crypto.createPrivateKey(
+        readProtectedFile(path.join(backup, 'local-action-key.pem'), cipher)
+      );
+      if (
+        privateKey.asymmetricKeyType !== 'ec' ||
+        privateKey.asymmetricKeyDetails?.namedCurve !== 'prime256v1'
+      )
+        throw Error('Invalid local action key.');
+      const { kty, crv, x, y } = crypto.createPublicKey(privateKey).export({ format: 'jwk' });
+      thumbprint = crypto.createHash('sha256').update(canonical({ kty, crv, x, y })).digest('hex');
+    }
+    if (localMarker) {
+      const marker = JSON.parse(
+        readProtectedFile(path.join(backup, 'local-action-device.json'), cipher)
+      );
+      if (
+        !localKey ||
+        marker.version !== 1 ||
+        marker.keyId !== thumbprint ||
+        typeof marker.deviceId !== 'string' ||
+        !deviceRegistry?.devices.some(
+          (device) => device.id === marker.deviceId && device.keyId === marker.keyId
+        )
+      )
+        throw Error('Local action key identity is incomplete or inconsistent.');
+    }
+  }
   if (manifest.encryptedFrom) {
     if (!cipher) throw Error('Backup origin requires protected storage.');
     const bytes = readProtectedFile(path.join(backup, 'prior-manifest.cbe'), cipher);

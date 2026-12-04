@@ -3,6 +3,9 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import {ROOT,RUNTIME} from './config.mjs';
 export const assets={
+  '/device-identity.js':['device-identity.js','text/javascript'],
+  '/device-fingerprint.js':['device-fingerprint.js','text/javascript'],
+  '/devices.js':['devices.js','text/javascript'],
   '/attention.js':['attention.js','text/javascript'],
   '/schedule-time.js':['schedule-time.js','text/javascript'],
   '/channel-crypto.js':['channel-crypto.js','text/javascript'],
