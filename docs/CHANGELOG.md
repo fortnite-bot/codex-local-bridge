@@ -18,7 +18,7 @@ This file records user-facing changes beginning with the repository-maturity wor
 - The release checklist describes the existing public source project and future intentional releases instead of repeating an initial private-to-public publication procedure.
 - Configuration rejects malformed field shapes and quoted boolean values, and reports missing or invalid JSON without echoing private contents. Existing valid configuration values and unknown future fields are preserved. See [Configuration](CONFIGURATION.md) before upgrading a hand-edited installation.
 - The managed installer includes the documentation, project license, security policy, and contribution guide.
-- Revocation guidance accounts for background recovery restoring a private route.
+- Revocation guidance accounts for startup entries, the PowerShell guardian, and the supervisor restoring the web service or private route.
 
 ### Fixed
 

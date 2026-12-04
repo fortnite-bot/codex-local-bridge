@@ -94,8 +94,11 @@ def main():
             package_file = "controls-package.json" if controls else "package.json"
             package = json.loads((snapshot / "editor-owner" / package_file).read_text(encoding="utf-8"))
             archive = snapshot / "runtime" / f"{package['name']}-{package['version']}.vsix"
-            require(completed.stdout.strip() == str(archive), "Packager did not report the expected temporary artifact")
             require(archive.is_file(), "Packager did not create its expected artifact")
+            reported = Path(completed.stdout.strip())
+            # The packager resolves its source root. Windows temporary paths can
+            # use an 8.3 alias, so compare file identity rather than path spelling.
+            require(reported.is_absolute() and reported.samefile(archive), "Packager did not report the expected temporary artifact")
             verify_archive(archive, snapshot, install, controls)
     print("Companion packaging checks passed; temporary artifacts removed. No extension was installed or executed.")
 

@@ -20,7 +20,7 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:4863/healthz' -TimeoutSec 3
 
 Use your configured port if it differs. A healthy response includes `ok: true`, `app: codex_local_bridge`, a static-asset `buildId`, and an installation identifier. This establishes that the web service responds; it does not prove that the Codex backend, native owner, or every queue capability is ready. Inspect the browser's connection state for those boundaries.
 
-The background supervisor maintains a local health stream, attempts web recovery, and checks its private Serve route. It requests that Windows stay awake, including on battery. Its singleton endpoint is local on the configured supervisor port (4864 by default).
+The background supervisor maintains a local health stream, attempts web recovery, and checks its private Serve route. Its singleton endpoint is local on the configured supervisor port (4864 by default). A separate PowerShell guardian runs `scripts/Start-Background.ps1`, restarts the supervisor after it exits, and requests that Windows stay awake, including on battery.
 
 ## Troubleshooting
 
@@ -80,8 +80,12 @@ Disable the configured Serve route, using the port chosen during phone setup:
 tailscale serve --https=8443 off
 ```
 
-A running supervisor can restore its configured private route. For lasting removal, also disable background recovery and clear the intended phone configuration after active work is safely handled.
+A running supervisor can restore its configured private route, and the PowerShell guardian can restart the supervisor. Removing startup entries alone does not stop either running process. For lasting removal, handle all recovery layers after reviewing active work:
 
-If background installation was enabled, remove the **Codex Bridge Background** task and the `Codex Bridge` user sign-in entry. Stop only the identified Bridge supervisor/web processes after reviewing active work. Uninstall the local companions and clear their `chatgpt.cliExecutable` override to restore the normal native launcher on the next editor connection. Keep or securely remove local data according to your needs; removing the source checkout alone does not remove a managed installation.
+1. Disable or remove this installation's **Codex Bridge Background** scheduled task and its `Codex Bridge` sign-in entry under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. Inspect their command paths first so another installation is not affected.
+2. Read the active installation's `runtime/guardian.json` locally. Verify that the recorded PID still belongs to PowerShell running that installation's `scripts/Start-Background.ps1`, then stop that guardian. A saved PID alone is insufficient because Windows can reuse it.
+3. Identify the supervisor and web processes using `runtime/supervisor.json` and `runtime/bridge.json`, verifying their executable and command paths against that installation's `src/supervisor.mjs` and `src/server.mjs`. Safely stop the supervisor before the web process. Do not terminate an unrelated Node process or the detached Codex engine.
+4. Confirm the intended Serve route is disabled; repeat the route-specific command above if recovery restored it during shutdown. For lasting phone removal, clear the active configuration's `publicOrigin` before deliberately restarting any recovery. Review [Configuration](CONFIGURATION.md) for reload behavior and separate credential handling.
+5. If uninstalling, remove the local companions and clear their `chatgpt.cliExecutable` override to restore the normal native launcher on the next editor connection. Keep or securely remove local data according to your needs; removing the source checkout alone does not remove a managed installation.
 
 For an exposed access code or stolen device, follow [SECURITY.md](../SECURITY.md). Disabling a route, logging out one browser, and rotating an access token have different effects; do not treat them as equivalent revocation.
