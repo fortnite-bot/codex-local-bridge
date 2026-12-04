@@ -6,7 +6,7 @@ import {assets,assetContents,buildId} from '../src/assets.mjs';
 const browser=process.argv.includes('--webkit')?await webkit.launch():await chromium.launch({channel:'chrome',headless:true}),origin='http://127.0.0.1:38919';
 try{
   const context=await browser.newContext({viewport:{width:390,height:844},deviceScaleFactor:3,isMobile:true,hasTouch:true,serviceWorkers:'block'});
-  const page=await context.newPage(),errors=[],actions=[],requests=[];let send,sockets=0,revision=0;
+  const page=await context.newPage(),errors=[],actions=[],requests=[],loadingFrames=[];let send,sockets=0,revision=0,holdLoading=true;
   page.on('pageerror',error=>errors.push(error.message));
   const thread={id:'fixture',name:'Native queue fixture',cwd:'fixture'},nativeRevision='a'.repeat(64);
   let rows=[{id:'editor-one',clientUserMessageId:'one',source:'editor',nativeControls:true,nativeRevision,input:[{type:'text',text:'Caption with photo'},{type:'image',url:'/api/threads/fixture/media/photo'}]},{id:'editor-two',source:'editor',nativeControls:true,nativeRevision,input:[{type:'text',text:'Second'}]},{id:'external',input:[{type:'text',text:'Bridge message'}]}];
@@ -27,6 +27,7 @@ try{
     socket.onMessage(async raw=>{
       if(!channel.ready){socket.send(Buffer.from(await channel.handshake(raw)));return;}
       const frame=await channel.open(raw);
+      if(holdLoading&&(frame.subscribe||frame.path==='/api/threads/fixture')){loadingFrames.push(frame);return;}
       if(frame.subscribe){await push();return send({id:frame.id,result:{threadId:frame.subscribe}});}
       if(frame.path==='/api/threads/fixture/send'){
         rows=[...rows,{id:'editor-'+frame.body.requestId,clientUserMessageId:frame.body.requestId,source:'editor',input:[{type:'text',text:frame.body.text}]}];
@@ -37,7 +38,9 @@ try{
       return send({id:frame.id,result:{data:frame.path.startsWith('/api/threads?')?[thread]:[]}});
     });
   });
-  await page.goto(origin+'/?chat=fixture');const card=page.locator('[data-queued-id="editor-one"]');await card.waitFor();
+  await page.goto(origin+'/?chat=fixture');await page.locator('#message').waitFor();assert.equal(await page.locator('#archive-chat').isDisabled(),true,'Archive must wait for the selected chat snapshot');
+  holdLoading=false;for(const frame of loadingFrames){if(frame.subscribe){await push();await send({id:frame.id,result:{threadId:frame.subscribe}});}else await send({id:frame.id,result:detail()});}
+  const card=page.locator('[data-queued-id="editor-one"]');await card.waitFor();assert.equal(await page.locator('#archive-chat').isDisabled(),false);
   assert.equal(await card.locator('img').count(),1);await card.locator('img').evaluate(async image=>{await image.decode();if(image.naturalWidth!==1)throw Error('Queued photo was not decoded');});assert.equal(await card.getByRole('button',{name:'Send now',exact:true}).count(),0);
   await card.getByRole('spinbutton').fill('2');await card.getByRole('button',{name:'Move',exact:true}).click();
   await page.waitForFunction(()=>document.querySelector('[data-queued-id="editor-one"] button')?.disabled===false);
