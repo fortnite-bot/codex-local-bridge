@@ -57,6 +57,12 @@ export class QueuedMessagesView {
     if(interrupted && rows.length && detail.controlled)this.help.textContent='Queue paused after Stop. Choose Send now to continue.';
     const signature=JSON.stringify([rows,detail.controlled,detail.activeTurn?.id]);if(signature===this.signature)return;this.signature=signature;
     this.list.replaceChildren();
+    const groups=new Map();
+    for(const [position,row]of rows.entries()){
+      if(row.starting)continue;
+      const source=row.source==='editor',group=groups.get(source)||{order:[],offset:position,contiguous:true};
+      group.contiguous&&=position===group.offset+group.order.length;group.order.push(row.id);groups.set(source,group);
+    }
     for(const [index,q]of rows.entries()){
       const card=el('article','queued-card');card.dataset.queuedId=q.id;
       card.append(el('h4','',`${index+1} · ${q.starting?'Starting…':q.source==='editor'?'Waiting in VS Code':'Waiting'}`));
@@ -69,12 +75,15 @@ export class QueuedMessagesView {
       }
       if (!this.onAction || q.starting || (q.source==='editor'&&!q.nativeControls)) continue;
       const actions=el('div','queued-actions');
-      const order=rows.filter(row=>(row.source==='editor')===(q.source==='editor')&&!row.starting).map(row=>row.id);
-      if(order.length>1){
-        const label=el('label','queue-position',rows.some(row=>(row.source==='editor')!==(q.source==='editor'))?(q.source==='editor'?'VS Code position ':'Bridge position '):'Position '),position=el('input');
-        position.type='number';position.inputMode='numeric';position.min='1';position.max=String(order.length);position.step='1';position.value=String(order.indexOf(q.id)+1);position.setAttribute('aria-label','Send position for queued message '+(index+1));
+      const {order,offset,contiguous}=groups.get(q.source==='editor');
+      // Codex keeps the two sources in separate groups. Show the real list
+      // position, then translate to the source-relative native reorder API.
+      // An optimistic entry between groups settles on the next live snapshot.
+      if(order.length>1&&contiguous){
+        const label=el('label','queue-position','Position '),position=el('input');
+        position.type='number';position.inputMode='numeric';position.min=String(offset+1);position.max=String(offset+order.length);position.step='1';position.value=String(index+1);position.setAttribute('aria-label','Send position for queued message '+(index+1));
         const save=el('button','subtle','Move');save.type='button';
-        save.onclick=async()=>{if(!position.reportValidity())return;save.disabled=true;try{await this.onAction('reorder',q,detail,{position:Number(position.value),expectedOrder:order});}finally{save.disabled=false;}};
+        save.onclick=async()=>{if(!position.reportValidity())return;save.disabled=true;try{await this.onAction('reorder',q,detail,{position:Number(position.value)-offset,expectedOrder:order});}finally{save.disabled=false;}};
         label.append(position);actions.append(label,save);
       }
       const button=(label,action,parent)=>{
