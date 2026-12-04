@@ -1,0 +1,40 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { StorageCipher } from '../src/protected-storage.mjs';
+import { appendProtectedLog, compactDiagnosticLog, readProtectedLog } from '../src/protected-logging.mjs';
+import { runtimeStorageUsage } from '../src/runtime-storage.mjs';
+
+function fixture(t){const root=fs.mkdtempSync(path.join(os.tmpdir(),'bridge-retention-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));return {root,cipher:new StorageCipher(Buffer.alloc(32,9))};}
+test('disposable encrypted diagnostics retain newest whole records and never compact audit evidence',t=>{
+  const {root,cipher}=fixture(t),file=path.join(root,'phone-read-events.jsonl');
+  for(let n=0;n<40;n++)appendProtectedLog(file,`record-${n}:`+'private '.repeat(30)+'\n',cipher);
+  const result=compactDiagnosticLog(file,cipher,1024);
+  assert.ok(result.after<=1024);const text=readProtectedLog(file,cipher).toString();
+  assert.ok(text.endsWith('record-39:'+'private '.repeat(30)+'\n'));assert.equal(text.includes('record-0:'),false);
+  assert.equal(fs.readFileSync(file).includes(Buffer.from('private')),false);
+  const audit=path.join(root,'device-audit.jsonl');appendProtectedLog(audit,'signed evidence',cipher);const before=fs.readFileSync(audit);
+  assert.throws(()=>compactDiagnosticLog(audit,cipher,1024),/Only disposable/);assert.deepEqual(fs.readFileSync(audit),before);
+});
+test('tampered or truncated diagnostic history stays unchanged rather than being swept away',t=>{
+  const {root,cipher}=fixture(t),file=path.join(root,'server-private.cblog');
+  for(let n=0;n<10;n++)appendProtectedLog(file,'x'.repeat(100),cipher);
+  const original=fs.readFileSync(file);original[original.length-12]^=1;fs.writeFileSync(file,original);
+  assert.throws(()=>compactDiagnosticLog(file,cipher,512));assert.deepEqual(fs.readFileSync(file),original);
+  fs.writeFileSync(file,original.subarray(0,-2));const truncated=fs.readFileSync(file);assert.throws(()=>compactDiagnosticLog(file,cipher,512));assert.deepEqual(fs.readFileSync(file),truncated);
+});
+test('disk inspection is metadata-only, categorized and bounded with explicit partial results',async t=>{
+  const {root}=fixture(t);fs.mkdirSync(path.join(root,'uploads'));fs.mkdirSync(path.join(root,'backups'));
+  fs.writeFileSync(path.join(root,'uploads','private-photo'),Buffer.alloc(500));fs.writeFileSync(path.join(root,'receipts.jsonl'),'never parse me');fs.writeFileSync(path.join(root,'backups','private-backup'),Buffer.alloc(200));
+  const report=await runtimeStorageUsage(root);assert.equal(report.categories.uploads.bytes,500);assert.equal(report.categories.backups.bytes,200);assert.equal(report.incomplete,false);assert.equal(JSON.stringify(report).includes(root),false);assert.equal(JSON.stringify(report).includes('private-photo'),false);
+  assert.equal((await runtimeStorageUsage(root,{maxEntries:1})).incomplete,true);
+  await assert.rejects(runtimeStorageUsage(root,{maxEntries:Infinity}));
+});
+
+test('append-triggered retention bounds disposable logs without an idle polling loop',t=>{
+ const {root,cipher}=fixture(t),file=path.join(root,'phone-read-events.jsonl');
+ for(let n=0;n<16;n++)appendProtectedLog(file,String(n)+'-'+ 'x'.repeat(180000)+'\n',cipher);
+ assert.ok(fs.statSync(file).size<=2*1024*1024);assert.ok(readProtectedLog(file,cipher).toString().endsWith('15-'+'x'.repeat(180000)+'\n'));
+});

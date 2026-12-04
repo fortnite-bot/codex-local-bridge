@@ -35,6 +35,7 @@ import {DeviceAttribution} from './device-attribution.mjs';
 import {createSessionCodec} from './browser-session.mjs';
 import {BridgeSupervisor} from './chat-supervisor.mjs';
 import {installProtectedLogging,appendProtectedLog} from './protected-logging.mjs';
+import {runtimeStorageUsage} from './runtime-storage.mjs';
 
 const config = loadConfig();
 const restoreBlocked=config.restoreReviewRequired===true||fs.existsSync(path.join(RUNTIME,'restore-review.json'));
@@ -276,6 +277,7 @@ async function dispatchAction(req, method, url, getBody) {
     try{return await maintenance.run(body.requestId,url.pathname.split('/').at(-1),{client:clientSurface(req)});}
     finally{activeMaintenanceMutation=undefined;}
   }
+  if (url.pathname === '/api/storage' && method === 'GET') return runtimeStorageUsage(RUNTIME);
   if (url.pathname === '/api/status' && method === 'GET') return {
     hostname: os.hostname(), backendReady: Boolean(rpc?.ready), backendPid: backendState?.pid,
     backendError: rpc?.ready ? null : backendError, workspaces: config.workspaces,

@@ -349,6 +349,9 @@ test(
     const list = await (await fetch(base + '/api/schedules', { headers })).json();
     assert.equal(list.data.length, 1);
     assert.equal(list.data[0].text, secret);
+    const storageUsage = await (await fetch(base + '/api/storage', { headers })).json();
+    assert.equal(typeof storageUsage.totalBytes, 'number');
+    assert.equal(JSON.stringify(storageUsage).includes(runtime), false);
     const supervisorList = await (await fetch(base + '/api/supervisors', { headers })).json();
     assert.deepEqual(supervisorList.data, []);
     const supervisorBody = {

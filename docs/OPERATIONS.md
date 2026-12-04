@@ -87,6 +87,8 @@ Include `runtime/schedule-signing-key.pem`, signed schedules and delivery receip
 
 ## Local data and retention
 
+Disposable encrypted server diagnostics are limited to 8 MiB; phone-read diagnostics to 2 MiB. Appending a record triggers retention of the newest whole authenticated records, with no idle polling. This rule never applies to receipts or signed audit history. Damaged logs are left intact for investigation. The authenticated `/api/storage` read reports category sizes, warning budgets and whether its bounded metadata scan was incomplete; it never includes private paths or message contents. Budgets for durable state and media are warnings, not permission to delete work.
+
 | Location | Contents and implications |
 | --- | --- |
 | `runtime/config.json` | Private executable/workspace paths, allowed hosts, origin, and feature choices. |
