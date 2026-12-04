@@ -37,6 +37,8 @@ Existing configuration and token files are retained by setup. Updating source co
 | `allowedHosts` | `[]` | Additional hostnames, without scheme, path, or port. Built-in local hosts are accepted by the server. `Connect-Phone.ps1` adds the assigned private DNS name. |
 | `publicOrigin` | Absent until phone setup | Exact HTTPS origin used by the private browser connection. No credentials, path, trailing slash, query, or fragment. `Connect-Phone.ps1` writes the assigned origin and matching allowed hostname. |
 | `supervisorPort` | `4864` when the supervisor runs | Loopback singleton port for background recovery. The managed installer explicitly writes 4864. |
+| `automaticBackups` | `true` | At startup and after durable changes, create a signed backup when the last automatic snapshot is at least 24 hours old. Retain three verified automatic generations; manual/partial/damaged snapshots stay untouched. Requires a web-service restart after changes. |
+| `restoreReviewRequired` | `false` | A restored installation sets this guard to block data access and automatic execution until delivery reconciliation. Removing the marker alone does not clear it. |
 | `model` | Normally omitted | Last fallback when switching Plan mode if the thread/saved state provides no model. Ordinary native sessions retain their own model. Avoid overriding it to paper over unsupported native behavior. |
 
 The shipped Windows launchers and Tailscale helper target IPv4 loopback. Acceptance of `::1` by the JavaScript configuration validator is not a claim that every installation script has been verified with IPv6-only configuration.

@@ -64,7 +64,8 @@ async function exclusiveWrite(file, value) {
 
 // Caller must quiesce Bridge writers. Backups exclude process identities,
 // native Codex/VS Code databases and application binaries deliberately.
-export async function createStateBackup(runtime, { version }) {
+export async function createStateBackup(runtime, { version, purpose = 'manual' }) {
+  if (!['manual', 'automatic'].includes(purpose)) throw Error('Invalid backup purpose.');
   runtime = await fs.realpath(runtime);
   if (
     JSON.parse(await fs.readFile(path.join(runtime, 'config.json'), 'utf8'))
@@ -132,6 +133,7 @@ export async function createStateBackup(runtime, { version }) {
     backupId,
     createdAt: new Date().toISOString(),
     version,
+    purpose,
     publicKey,
     files: entries
   };
@@ -143,6 +145,65 @@ export async function createStateBackup(runtime, { version }) {
   await verifyStateBackup(stage, publicKey);
   await fs.rename(stage, target);
   return { backupId, fileCount: entries.length, createdAt: body.createdAt, publicKey };
+}
+
+// Only verified, explicitly automatic generations are eligible for retention.
+// Manual snapshots, damaged directories and partial work are never removed.
+export async function automaticBackups(runtime, trustedPublicKey) {
+  const root = path.join(await fs.realpath(runtime), 'backups');
+  let names;
+  try {
+    if ((await fs.lstat(root)).isSymbolicLink()) throw Error('Invalid backup storage.');
+    names = await fs.readdir(root);
+  } catch (error) {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  }
+  const snapshots = [];
+  for (const id of names) {
+    if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)) continue;
+    try {
+      const directory = path.join(root, id),
+        stat = await fs.lstat(directory);
+      if (!stat.isDirectory() || stat.isSymbolicLink()) continue;
+      const manifest = await verifyStateBackup(directory, trustedPublicKey);
+      if (
+        manifest.backupId === id &&
+        manifest.purpose === 'automatic' &&
+        Number.isFinite(Date.parse(manifest.createdAt))
+      )
+        snapshots.push({ directory, ...manifest });
+    } catch {
+      /* Unknown or damaged data is preserved, never treated as disposable. */
+    }
+  }
+  return snapshots.sort(
+    (a, b) =>
+      Date.parse(b.createdAt) - Date.parse(a.createdAt) || b.backupId.localeCompare(a.backupId)
+  );
+}
+
+export async function pruneAutomaticBackups(runtime, trustedPublicKey, keep = 3) {
+  if (!Number.isInteger(keep) || keep < 1) throw Error('Keep at least one verified backup.');
+  const snapshots = await automaticBackups(runtime, trustedPublicKey);
+  if (snapshots.length <= keep) return 0;
+  const root = await fs.realpath(path.join(runtime, 'backups'));
+  let removed = 0;
+  for (const old of snapshots.slice(keep)) {
+    const actual = await fs.realpath(old.directory);
+    if (
+      path.dirname(actual) !== root ||
+      path.basename(actual) !== old.backupId ||
+      (await fs.lstat(old.directory)).isSymbolicLink()
+    )
+      throw Error('Unexpected backup retention path.');
+    const confirmed = await verifyStateBackup(actual, trustedPublicKey);
+    if (confirmed.purpose !== 'automatic' || confirmed.backupId !== old.backupId)
+      throw Error('Backup changed during retention.');
+    await fs.rm(actual, { recursive: true });
+    removed++;
+  }
+  return removed;
 }
 
 export async function verifyStateBackup(backup, trustedPublicKey) {

@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {Journal} from '../src/journal.mjs';
 import {ScheduleStore} from '../src/schedule-integrity.mjs';
-import {createStateBackup,verifyStateBackup,restoreStateBackup} from '../src/state-backup.mjs';
+import {createStateBackup,verifyStateBackup,restoreStateBackup,automaticBackups,pruneAutomaticBackups} from '../src/state-backup.mjs';
 import {StateMaintenance} from '../src/state-maintenance.mjs';
 
 async function fixture(t){
@@ -46,4 +46,35 @@ test('maintenance drains writers and suspends automatic queues before snapshot, 
   finish();await active;const result=await backing;assert.equal(service.maintenance,false);assert.equal(scheduler.started,true);
   const backup=path.join(f.runtime,'backups',result.backupId);await verifyStateBackup(backup,f.storage.publicKey);assert.equal(new Journal(path.join(backup,'receipts.jsonl'),{autoCompact:false}).entries.get('held_backup_request').state,'complete');
   const blocked=new StateMaintenance({...f,scheduler,service:()=>service,version:'fixture',restoreBlocked:true});await assert.rejects(blocked.run('blocked_request_12','compact'),/reconciliation/);
+});
+
+import {AutomaticMaintenance} from '../src/automatic-maintenance.mjs';
+
+test('automatic generations are bounded without deleting manual, damaged or partial backups',async t=>{
+ const f=await fixture(t),manual=await createStateBackup(f.runtime,{version:'fixture'}),generated=[];
+ for(let n=0;n<5;n++)generated.push(await createStateBackup(f.runtime,{version:'fixture',purpose:'automatic'}));
+ const damaged=path.join(f.runtime,'backups',generated[0].backupId);fs.appendFileSync(path.join(damaged,'receipts.jsonl'),'damaged');
+ const partial=path.join(f.runtime,'backups',crypto.randomUUID()+'.partial');fs.mkdirSync(partial);fs.writeFileSync(path.join(partial,'retained'),'unfinished');
+ assert.equal(await pruneAutomaticBackups(f.runtime,f.storage.publicKey,3),1);
+ assert.equal((await automaticBackups(f.runtime,f.storage.publicKey)).length,3);
+ assert.ok(fs.existsSync(damaged));assert.ok(fs.existsSync(partial));assert.ok(fs.existsSync(path.join(f.runtime,'backups',manual.backupId)));
+ for(const snapshot of await automaticBackups(f.runtime,f.storage.publicKey))assert.equal(new Journal(path.join(snapshot.directory,'receipts.jsonl'),{autoCompact:false}).entries.get('known_request_1234').state,'complete');
+});
+test('automatic maintenance wakes on startup and due durable changes, coalesces, and honors restore/disable guards',async t=>{
+ const f=await fixture(t),scheduler={started:false,storage:f.storage,stop(){},whenIdle:()=>Promise.resolve()},maintenance=new StateMaintenance({...f,scheduler,service:()=>null,version:'fixture'});
+ let now=Date.now();const automatic=new AutomaticMaintenance(maintenance,{now:()=>now});t.after(()=>automatic.stop());automatic.start();await automatic.pending;
+ assert.equal((await automaticBackups(f.runtime,f.storage.publicKey)).length,1);assert.equal(automatic.error,null);
+ f.journal.emit('settled',{operation:'send:fixture'});assert.equal(automatic.pending,null);
+ now=Date.parse((await automaticBackups(f.runtime,f.storage.publicKey))[0].createdAt)+86400001;f.journal.emit('settled',{operation:'send:fixture'});const pending=automatic.pending;f.journal.emit('settled',{operation:'send:fixture'});assert.equal(automatic.pending,pending);await pending;
+ assert.equal((await automaticBackups(f.runtime,f.storage.publicKey)).length,2);
+ const count=f.journal.listenerCount('settled');for(const opts of [{enabled:false},{restore:true}]){const other=new AutomaticMaintenance({...maintenance,restoreBlocked:opts.restore===true},opts);other.start();assert.equal(other.pending,undefined);other.stop();}assert.equal(f.journal.listenerCount('settled'),count);
+});
+
+test('automatic backup failures wait for later activity after backoff and retain state',async t=>{
+ const f=await fixture(t);let now=Date.now(),attempts=0;
+ const automatic=new AutomaticMaintenance({runtime:f.runtime,journal:f.journal,busy:false,restoreBlocked:false,run:async()=>{attempts++;throw Error('Synthetic disk failure');}},{now:()=>now});t.after(()=>automatic.stop());
+ automatic.start();await automatic.pending;assert.equal(attempts,1);assert.match(automatic.error,/could not complete/);
+ f.journal.emit('settled',{operation:'send:fixture'});assert.equal(automatic.pending,null);assert.equal(attempts,1);
+ now+=300001;f.journal.emit('settled',{operation:'send:fixture'});await automatic.pending;assert.equal(attempts,2);
+ assert.equal(f.journal.entries.get('known_request_1234').state,'complete');
 });

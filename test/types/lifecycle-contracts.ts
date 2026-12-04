@@ -12,3 +12,12 @@ requests.send('fixture', {text:'answer', mode:'queue', requestId:'receipt'});
 // @ts-expect-error Saved answers use Queue, never automatic Steer.
 requests.send('fixture', {text:'answer', mode:'steer', requestId:'receipt'});
 void wrongActiveTurn;
+
+import {queueControls} from '../../src/queue-controls.mjs';
+// @ts-expect-error capability readiness must not accept textual booleans.
+queueControls([], {nativeControls:'false'});
+// @ts-expect-error queued input must have a concrete input kind.
+queueControls([{id:'fixture',input:[{text:'missing kind'}]}], {});
+
+// @ts-expect-error capability readiness is a boolean, not a numeric flag.
+queueControls([], {nativeDispatch:1});

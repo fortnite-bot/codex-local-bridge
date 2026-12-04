@@ -4,7 +4,7 @@ Queue lifecycle/recovery and request/approval lifecycle live in `src/queue-lifec
 
 Use the repository's `.editorconfig` for new edits and preserve existing local style. It matches Git's LF defaults and CRLF Windows scripts; this is not a request to reformat unrelated files. Review shared validation/queue rules before adding a second implementation.
 
-The repository owner maintains the current default branch. Use issues for reproducible bugs and focused proposals, and pull requests for reviewable changes. There is no guaranteed response time or separately supported release line. Report security issues through [SECURITY.md](SECURITY.md).
+The repository owner maintains the current default branch. Use issues for reproducible bugs and focused proposals, and pull requests for reviewable changes. The latest experimental prerelease and current default branch are maintained without a guaranteed response time or older-release backport commitment. Report security issues through [SECURITY.md](SECURITY.md).
 
 Start with the [architecture map](docs/ARCHITECTURE.md), [configuration reference](docs/CONFIGURATION.md), and [compatibility boundaries](docs/COMPATIBILITY.md).
 
@@ -27,6 +27,9 @@ npm run check
 | `npm test` | Run the automated Node test suite. |
 | `npm run check:syntax` | Parse maintained JavaScript sources, scripts, companions, and tests. |
 | `npm run check:docs` | Check local Markdown file/directory targets; external URLs and anchor destinations still need manual review. |
+| `npm run check:format` | Enforce formatting of critical lifecycle and storage boundaries. |
+| `npm run check:distribution` | Build and verify the actual clean source archive in isolation (Python needed for ZIP extraction). |
+| `npm run check:upstream -- --codex <path>` | Check the exact declared upstream CLI without an account or model calls. |
 | `npm run check:release` | Check tracked and nonignored new source files against the source/privacy policy. It is not a full secret detector. |
 | `npm audit --audit-level=moderate` | Query dependency advisories; needs registry access and does not replace code review. |
 

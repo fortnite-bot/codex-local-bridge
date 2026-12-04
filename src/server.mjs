@@ -27,6 +27,7 @@ import {ScheduledEditor} from './scheduled-editor.mjs';
 import {ScheduleStore} from './schedule-integrity.mjs';
 import {AttentionIndex} from './attention.mjs';
 import {StateMaintenance} from './state-maintenance.mjs';
+import {AutomaticMaintenance} from './automatic-maintenance.mjs';
 
 const config = loadConfig();
 const restoreBlocked=config.restoreReviewRequired===true||fs.existsSync(path.join(RUNTIME,'restore-review.json'));
@@ -103,6 +104,7 @@ try {
   scheduler.on('fault', error => { schedulerError = error.message; scheduler.stop(); console.error('Schedule storage error: ' + error.message); });
 } catch (e) { schedulerError = e.message; console.error('Schedule delivery disabled: ' + e.message); }
 const maintenance=new StateMaintenance({runtime:RUNTIME,journal,scheduler,service:()=>service,version,restoreBlocked,pendingBackground:()=>[...nativeFallback.pending.values()]});
+const automaticMaintenance=new AutomaticMaintenance(maintenance,{enabled:config.automaticBackups!==false});
 const cookieName = 'codex_bridge';
 const sessionSeconds=365*86400;
 function equal(a, b) { if(typeof a!=='string'||typeof b!=='string')return false; const aa = Buffer.from(a), bb = Buffer.from(b); return aa.length === bb.length && crypto.timingSafeEqual(aa, bb); }
@@ -204,7 +206,7 @@ async function dispatch(req, method, url, getBody) {
     backendError: rpc?.ready ? null : backendError, workspaces: config.workspaces,
     publicOrigin: config.publicOrigin || null, version, buildId,
     timeZone: DEFAULT_TIME_ZONE, serverNow: new Date().toISOString(), schedulerError,
-    restoreReviewRequired:restoreBlocked,maintenance:maintenance.busy,receiptMaintenanceError:journal.maintenanceError||null
+    restoreReviewRequired:restoreBlocked,maintenance:maintenance.busy,receiptMaintenanceError:journal.maintenanceError||null,automaticBackupError:automaticMaintenance.error,lastAutomaticBackupAt:automaticMaintenance.lastBackupAt||null
   };
   if(url.pathname==='/api/schedules/audit'&&method==='GET'){requireScheduler();return scheduler.storage.export();}
   if (url.pathname === '/api/schedules' && method === 'GET') {
@@ -420,6 +422,7 @@ server.listen(config.webPort, config.webHost, async () => {
   console.log(`Codex Bridge listening on ${config.webHost}:${config.webPort}.`);
   if(restoreBlocked){backendError='Restored state requires delivery reconciliation. Automatic recovery is disabled.';console.error(backendError);return;}
   scheduler?.start();
+  automaticMaintenance.start();
   recovery=recoverBackend({
     connect:()=>connectBackend(loadConfig(),backendToken),
     connected:state=>{

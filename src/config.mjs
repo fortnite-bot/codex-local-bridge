@@ -12,7 +12,7 @@ export function validateConfig(c) {
   try { executableExists = fs.statSync(c.codexPath).isFile(); } catch { /* Report the setting, never its private value. */ }
   if (!executableExists) throw new Error('Configured Codex executable is missing or is not a file. Run setup again.');
   if (!Array.isArray(c.workspaces) || !c.workspaces.length || c.workspaces.some(w => typeof w !== 'string' || !path.isAbsolute(w))) throw new Error('Configure workspaces as a non-empty array of absolute paths.');
-  for (const name of ['allowLan', 'nativeQueueControls', 'nativeServerQueue', 'nativeQueuedDispatch', 'nativeQueueAdmission', 'restoreReviewRequired']) {
+  for (const name of ['allowLan', 'nativeQueueControls', 'nativeServerQueue', 'nativeQueuedDispatch', 'nativeQueueAdmission', 'restoreReviewRequired', 'automaticBackups']) {
     if (c[name] !== undefined && typeof c[name] !== 'boolean') throw new Error(`${name} must be a JSON boolean (true or false), not text.`);
   }
   if (!['127.0.0.1', '::1'].includes(c.backendHost)) throw new Error('The Codex transport must remain on loopback.');

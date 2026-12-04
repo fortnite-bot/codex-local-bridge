@@ -1,42 +1,30 @@
 # Changelog
 
-- Queue and request lifecycles have separate state owners and checked JSDoc boundaries. Inspector discovery is isolated inside the optional native adapter.
-- Receipt startup uses bounded reads and automatic serialized compaction retains every latest request outcome. Authenticated maintenance can create signed, consistent Bridge-state backups; verified restoration uses a fresh destination and blocks data/agent access until delivery reconciliation.
-
-- The home screen highlights chats waiting for an answer or approval, and opens a single newly actionable chat automatically. Questions can be dismissed with × in either view and reopened later; dismissal is local to the browser and never sends or declines an answer.
-
-- Confirmed native queue fallbacks resume observation after web recovery, including native owners outside the shared loaded list. Unchanged failed copies are retired through the native coordinator after confirmed handoff, and idle status can recover a missed completion event. Automatic recovery starts queued work only when idle; it does not steer a running turn.
-
-- Scheduled messages now have content hashes and signed revision history, authenticated edits retain their audit trail, and Schedules can export an independently verifiable audit. Unexpected storage changes disable scheduled delivery; unsigned history is explicitly imported as a new baseline.
-
-- Scheduling offers Now and Usage Reset alongside custom dates, with a one-calendar-month limit on new and edited schedules.
-
-Changes on the current source branch are listed under Unreleased. There are no tagged releases yet.
-
 ## Unreleased
 
-- Unified waiting-message controls and labels across editor and phone input; caption edits preserve photos and reject changed attachments.
+## 0.2.0-alpha.1
+
+Experimental source prerelease. This is not a one-click Windows installer. Follow the [setup guide](GETTING-STARTED.md); preserve your private runtime when upgrading.
 
 ### Added
 
-- Scheduled Queue work opens VS Code when needed and catches up after Windows sign-in and Bridge startup. Editor-start failures stay pending; late Steer messages retain their safety cutoff.
-
-- Setup help and validation for incomplete or invalid command-line arguments.
-- Setup, configuration, troubleshooting, and contributor guides.
-- A synthetic interface preview that can be regenerated without a Codex account.
-- Shared source, syntax, documentation, and test checks, plus companion package validation.
+- Exact-version Codex protocol checks on Windows and Linux, with downloadable CI reports. Native editor observations are documented separately from protocol compatibility.
+- Daily event-driven signed backups of Bridge state, retaining three verified automatic generations. Manual backups, incomplete snapshots, uploaded images and delivery identities are preserved. Set `automaticBackups: false` to opt out.
+- Reproducible source archives, checksums and a release manifest linking application, companion and upstream versions to the source commit. The release workflow checks the extracted distribution before publishing.
+- Checked queue, approval and queue-control contracts, plus enforced formatting of the critical lifecycle and storage modules.
 
 ### Changed
 
-- Configuration rejects malformed fields and quoted Boolean values without printing private contents.
-- Managed installations include documentation, licenses, and security instructions.
-- Access-removal instructions cover startup recovery, the guardian, supervisor, and web service.
-- The README focuses on setup and everyday phone use.
+- Queue and approval lifecycles own their state outside the main service. Inspector discovery is isolated inside the optional native adapter.
+- All waiting prompts use the same controls. Caption edits preserve photos and reject changed attachments. An unrelated fallback backlog no longer disables other native entries.
+- Home highlights unanswered requests with reversible dismissal. Scheduled Queue work catches up after Windows sign-in and Bridge startup, opening VS Code when needed.
+- Scheduling offers Now, Usage Reset and custom dates, with signed edits and a one-month limit for new or edited schedules.
 
-### Fixed
+### Safety and upgrade notes
 
-- Damaged receipt records block recovery instead of silently losing delivery history. Preserve the journal and reconcile native history before restoring a consistent backup.
-- Application status reports the package version.
-- Source checks include nonignored new files before staging.
+- Receipt compaction retains every latest delivery identity and outcome. Signed, verified backups restore only to a new guarded destination and require delivery reconciliation before activation.
+- Backups contain credentials and signing keys and are not encrypted at rest. Keep the runtime and backups private; see [Operations](OPERATIONS.md#supported-state-maintenance).
+- Codex private native interfaces can still change. Source companion versions are independently packaged; active editors retain their loaded code until normal reconnection. Read [Compatibility](COMPATIBILITY.md) before upgrading.
+- There is no clean-machine installer acceptance, exhaustive upstream matrix, long-duration guarantee or Windows code-signing claim for this prerelease.
 
-For upgrade precautions, see [Operations](OPERATIONS.md#upgrading-an-installation). For integration restrictions, see [Compatibility](COMPATIBILITY.md).
+See [Releases](RELEASE.md) for versioning and verification, and [Operations](OPERATIONS.md#upgrading-an-installation) for upgrade precautions.

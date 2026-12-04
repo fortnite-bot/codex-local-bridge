@@ -94,11 +94,13 @@ Include `runtime/schedule-signing-key.pem`, signed schedules and delivery receip
 | `runtime/native-adapters/`, engine/editor copies, process records | Installation-specific integration and recovery state; not portable source artifacts. |
 | Codex/VS Code's own storage | Native conversations, drafts, and queues outside Bridge's runtime; a Bridge backup is not a complete native-account backup. |
 
-Receipt logs compact automatically after 4 MiB when enough superseded records exist. Compaction retains the latest record for every request identity, including uncertainty and Stop/resume outcomes. It does not expire unique identities or trim signed schedule history. If compaction fails, the original history remains available and `/api/status` reports the maintenance error. Uploads and backup generations are not automatically deleted: native queues or external state may still reference them.
+Receipt logs compact automatically after 4 MiB when enough superseded records exist. Compaction retains the latest record for every request identity, including uncertainty and Stop/resume outcomes. It does not expire unique identities or trim signed schedule history. If compaction fails, the original history remains available and `/api/status` reports the maintenance error. Uploads are not automatically deleted: native queues or external state may still reference them. Automatic backup retention is described below.
 
 Use the supported backup route below for a consistent snapshot of Bridge-owned state, rather than copying files while its writers are active. Protect snapshots as sensitive data and test restoration in isolation before trusting them. Reconcile schedules and receipts together against actual native history; stale snapshots can omit knowledge of completed work. Do not start automatic delivery from an old backup without that review.
 
 ## Supported state maintenance
+
+By default, startup and durable state changes trigger a backup when the latest verified automatic generation is at least 24 hours old. There is no periodic idle scan. Bridge retains three verified automatic generations and preserves manual backups, damaged or partial directories, source uploads and every delivery identity. A failed attempt is reported in `/api/status` and cannot retry more often than once per five minutes of subsequent activity. Set `automaticBackups: false` and restart the web service to disable it. These are local recovery copies, not protection against loss of the PC; keep a protected off-device copy and separately trusted public key/checkpoint when needed. Restored guarded installations never run automatic maintenance.
 
 Use the authenticated maintenance route, which quiesces Bridge writers while native Codex work keeps running. From a source checkout, select the active managed runtime explicitly:
 

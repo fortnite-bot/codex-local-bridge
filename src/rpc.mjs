@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import WebSocket from 'ws';
+import {version} from './version.mjs';
 
 export class RpcError extends Error {
   constructor(error) {
@@ -50,7 +51,7 @@ export class RpcClient extends EventEmitter {
       ws.once('open', resolve); ws.once('error', reject);
     });
     const initialized = await this.request('initialize', this.initializeParams || {
-      clientInfo: { name: this.name, title: 'Local Codex Bridge', version: '0.1.0' },
+      clientInfo: { name: this.name, title: 'Local Codex Bridge', version },
       capabilities: { experimentalApi: true }
     }, timeout);
     this.notify('initialized', {});

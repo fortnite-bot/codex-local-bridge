@@ -4,6 +4,7 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 concurrency:
@@ -29,6 +30,7 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: python scripts/check-package.py
+      - run: npm run check:distribution
       - run: npm audit --audit-level=moderate
       - run: npm run build:wire
       - run: npm run build:crypto
@@ -68,3 +70,31 @@ jobs:
           tar -xzf gitleaks.tar.gz gitleaks
           ./gitleaks dir "$GITHUB_WORKSPACE" --redact --no-banner
           ./gitleaks git "$GITHUB_WORKSPACE" --redact --no-banner
+
+  upstream:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Install exact declared upstream without lifecycle scripts
+        shell: bash
+        run: npm install --prefix "$RUNNER_TEMP/codex-probe" --ignore-scripts --no-audit --no-fund @openai/codex@0.173.0-alpha.4.1
+      - name: Check protocol contracts and isolated read-only transport
+        shell: bash
+        run: node scripts/check-upstream.mjs --codex "$RUNNER_TEMP/codex-probe/node_modules/@openai/codex/bin/codex.js" --lock "$RUNNER_TEMP/codex-probe/package-lock.json" --output "$RUNNER_TEMP/upstream.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upstream-${{ matrix.os }}
+          path: ${{ runner.temp }}/upstream.json
+          if-no-files-found: error
