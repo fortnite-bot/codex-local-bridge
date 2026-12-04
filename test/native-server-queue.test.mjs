@@ -47,13 +47,13 @@ test('native removal and priority operate on the original server queue and prese
 
 test('native Send now starts the original submission or steers with its original client identity',async t=>{
  const f=fixture(t);await f.queue.observe('thread');const result=await f.queue.sendNow('thread','server_one',{},()=>{throw Error('Idle Send now must use atomic queue start');},()=>true);
- assert.equal(result.turnId,'started_turn');assert.deepEqual(f.rows.map(row=>row.id),['server_two']);f.streaming=true;let receipt;
+ assert.equal(result.turnId,'started_turn');assert.deepEqual(f.rows.map(row=>row.id),['server_two']);f.streaming=true;f.status='inProgress';let receipt;
  const steered=await f.queue.sendNow('thread','server_two',{},async(message,clientId,admit)=>{await admit();receipt={message,clientId};return {status:'sent',kind:'steer',turnId:'running_turn'};},()=>true);
  assert.equal(steered.kind,'steer');assert.equal(receipt.clientId,'original_client_two');assert.equal(receipt.message.serverQueuedMessageId,'server_two');assert.deepEqual(f.rows,[]);assert.ok(f.calls.every(call=>call.method!=='thread/queue/add'));
 });
 
 test('a refused or uncertain native steer keeps the pending row and is never retried',async t=>{
- const f=fixture(t);await f.queue.observe('thread');f.streaming=true;let attempts=0;
+ const f=fixture(t);await f.queue.observe('thread');f.streaming=true;f.status='inProgress';let attempts=0;
  await assert.rejects(f.queue.sendNow('thread','server_one',{},async()=>{attempts++;throw Error('Lost acknowledgement');},()=>true),/Lost acknowledgement/);
  assert.equal(attempts,1);assert.equal(f.rows.length,2);assert.equal(f.calls.filter(call=>call.method==='thread/queue/delete').length,0);
  await assert.rejects(f.queue.sendNow('thread','server_one',{},async()=>{throw Error('Must not send');},()=>false),error=>error.code==='native_queue_conflict');assert.equal(f.rows.length,2);
@@ -81,4 +81,19 @@ test('a queue edit during native admission refuses the stale remove or send befo
 test('a native priority change during admission cannot be overwritten by an older order',async t=>{
  const f=fixture(t);await f.queue.observe('thread');f.queue.assertAdmission=async()=>{f.rows=[f.rows[1],f.rows[0]];await f.queue.load('thread');};
  await assert.rejects(f.queue.reorder('thread',['server_two','server_one']),error=>error.code==='native_queue_conflict');assert.equal(f.calls.filter(call=>call.method==='thread/queue/reorder').length,0);
+});
+
+test('an idle history subscription resumes the original server head instead of skipping it',async t=>{
+ const f=fixture(t);f.streaming=true;f.status='interrupted';await f.queue.observe('thread');await f.queue.resume('thread',()=>true);
+ assert.deepEqual(f.calls.filter(call=>call.method==='thread/queue/start').map(call=>call.params.queuedSubmissionId),['server_one']);assert.deepEqual(f.rows.map(row=>row.id),['server_two']);
+});
+
+test('idle Send now uses atomic start even while native history is streaming',async t=>{
+ const f=fixture(t);f.streaming=true;await f.queue.observe('thread');const result=await f.queue.sendNow('thread','server_two',{},()=>{throw Error('An idle subscription must not steer');},()=>true);
+ assert.equal(result.kind,'start');assert.equal(result.turnId,'started_turn');assert.deepEqual(f.rows.map(row=>row.id),['server_one']);
+});
+
+test('active or unknown authoritative turn state cannot resume a paused server head',async t=>{
+ const f=fixture(t);await f.queue.observe('thread');f.status='inProgress';await f.queue.resume('thread',()=>true);assert.equal(f.rows.length,2);
+ f.status='future-status';await assert.rejects(f.queue.resume('thread',()=>true),/turn state/);await assert.rejects(f.queue.sendNow('thread','server_one',{},()=>{throw Error('Must not dispatch');},()=>true),/turn state/);assert.equal(f.calls.filter(call=>['thread/queue/start','thread/queue/delete'].includes(call.method)).length,0);
 });
