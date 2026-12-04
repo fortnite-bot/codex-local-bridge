@@ -35,13 +35,14 @@ import {runtimeStorageUsage} from './runtime-storage.mjs';
 import {PhoneAccessPolicy} from './phone-access.mjs';
 
 const config = loadConfig();
+// Validate the existing credential pair before any startup writes or sockets.
+const { accessToken, backendToken } = secrets();
 const restoreBlocked=config.restoreReviewRequired===true||fs.existsSync(path.join(RUNTIME,'restore-review.json'));
 const storageStartup=await acquireStorageStartup(RUNTIME,config);
 process.once('exit',()=>storageStartup.release());
 const storageCipher=restoreBlocked?undefined:loadStorageCipher(RUNTIME,{create:true});
 if(storageCipher){installProtectedLogging(RUNTIME,storageCipher);await openPromptStorage(RUNTIME,{cipher:storageCipher});configureUploadStorage(storageCipher);}
 const { version } = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-const { accessToken, backendToken } = secrets();
 const journal = new Journal(path.join(RUNTIME,restoreBlocked?'guarded-receipts-unused':'receipts.jsonl'),{autoCompact:!restoreBlocked,cipher:storageCipher});
 const clients = new Set();
 const browserMutations=new Set(),pendingPromptWrites=new Set(),browserMutationContext=Symbol('browserMutation');

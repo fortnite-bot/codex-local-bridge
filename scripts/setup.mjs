@@ -3,12 +3,13 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
-import { ROOT, RUNTIME } from '../src/config.mjs';
+import { ROOT, RUNTIME, checkExistingCredentials } from '../src/config.mjs';
+import {repairCodex} from '../src/repair-config.mjs';
 
 const args = process.argv.slice(2);
 let options;
 try {
-  options = parseArgs({ args, options: { codex: { type: 'string' }, workspace: { type: 'string' }, help: { type: 'boolean', short: 'h' } }, tokens: true });
+  options = parseArgs({ args, options: { codex: { type: 'string' }, workspace: { type: 'string' }, 'repair-codex': {type:'boolean'}, help: { type: 'boolean', short: 'h' } }, tokens: true });
   const names = options.tokens.filter(token => token.kind === 'option').map(token => token.name);
   if (new Set(names).size !== names.length) throw new Error('Duplicate option');
 } catch {
@@ -21,6 +22,7 @@ if (options.values.help) {
 Configure the Windows bridge using an existing Codex executable and workspace.
   --codex       Required path to the installed codex.exe file.
   --workspace   Existing directory; defaults to the source directory's parent.
+  --repair-codex Update only the active configuration's Codex path; no compilation.
   --help, -h    Show help without configuring or starting anything.
 
 Setup creates private runtime configuration and random tokens, applies a Windows
@@ -33,11 +35,18 @@ if (!options.values.codex?.trim() || (options.values.workspace !== undefined && 
   console.error('Provide --codex and a non-empty value for each supplied path. Use node scripts/setup.mjs --help.');
   process.exit(2);
 }
+if (options.values['repair-codex']) {
+  if (options.values.workspace !== undefined) { console.error('Executable repair does not change workspaces. Omit --workspace.'); process.exit(2); }
+  repairCodex(ROOT, options.values.codex);
+  console.log('Updated the active Codex executable path. Other settings and credentials were retained. Active sessions were not restarted.');
+  process.exit(0);
+}
 if(process.platform!=='win32')throw new Error('Setup is supported on Windows only.');
 const codexPath = options.values.codex;
 const workspace = options.values.workspace ?? path.dirname(ROOT);
 if (!fs.existsSync(codexPath) || !fs.statSync(codexPath).isFile()) throw new Error('Pass --codex with the installed codex.exe file path.');
 if (!fs.existsSync(workspace) || !fs.statSync(workspace).isDirectory()) throw new Error('Workspace directory does not exist.');
+checkExistingCredentials(RUNTIME);
 fs.mkdirSync(RUNTIME, { recursive: true }); fs.mkdirSync(path.join(ROOT, 'bin'), { recursive: true });
 const identity=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command','[Security.Principal.WindowsIdentity]::GetCurrent().User.Value'],{encoding:'utf8',windowsHide:true});
 const sid=identity.stdout?.trim();

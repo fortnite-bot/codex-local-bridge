@@ -11,7 +11,7 @@ function fixture(t) {
   // existing checkout's runtime or account. No real setup is requested.
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-bridge-setup-cli-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
-  for (const file of ['scripts/setup.mjs', 'src/config.mjs']) {
+  for (const file of ['scripts/setup.mjs', 'src/config.mjs', 'src/repair-config.mjs']) {
     const target = path.join(directory, file);
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.copyFileSync(path.join(ROOT, file), target);

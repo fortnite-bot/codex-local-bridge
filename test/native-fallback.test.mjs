@@ -21,6 +21,59 @@ test('native failed submission falls back with the original identity, exact text
   assert.deepEqual(add.params.responsesapiClientMetadata,row.responsesapiClientMetadata);
 });
 
+test('unknown native context, image, option and row fields never produce a fallback submission',async t=>{
+  const {row,rpc,service}=fixture();t.after(()=>service.dispose());
+  const variants=[
+    {...row,context:{...row.context,futureAttachment:{id:'context'}}},
+    {...row,context:{...row.context,futureAttachment:null}},
+    {...row,context:{...row.context,ideContext:{selection:'important'}}},
+    {...row,context:{...row.context,prompt:'Different native input'}},
+    {...row,context:{...row.context,imageAttachments:[{src:row.context.imageAttachments[0].src,futureCrop:{x:1}}]}},
+    {...row,context:{...row.context,imageAttachments:{src:'invalid'}}},
+    {...row,submissionOptions:{futureContext:{preserve:true}}},
+    {...row,submissionOptions:{serviceTier:'captured-priority'}},
+    {...row,submissionOptions:{executionHostId:'remote'}},
+    {...row,futureInput:{preserve:true}}
+  ];
+  for(const changed of variants)await assert.rejects(service.fallbackNative('thread',changed),/preserve that context/);
+  assert.deepEqual(rpc.calls,[],'Unknown semantic fields must refuse before any backend interaction');
+});
+
+test('known empty native context and original photo IDs retain exact text and image payloads',async t=>{
+  const {row,rpc,service}=fixture();t.after(()=>service.dispose());
+  row.context={...row.context,prompt:row.text,addedFiles:[],fileAttachments:[],ideContext:null,imageAttachments:row.context.imageAttachments.map((image,index)=>({...image,id:'photo-'+index}))};
+  assert.equal((await service.fallbackNative('thread',row)).status,'queued');
+  const add=rpc.calls.find(call=>call.method==='thread/queue/add');
+  assert.equal(add.params.clientUserMessageId,row.id);assert.equal(add.params.input[0].text,row.text);
+  assert.deepEqual(add.params.input.slice(1).map(image=>image.url),row.context.imageAttachments.map(image=>image.src));
+});
+
+test('captured native mode must match known thread settings and unsupported permission selection never falls through',async t=>{
+  const {row,rpc,service}=fixture();t.after(()=>service.dispose());
+  const mode={mode:'plan',settings:{model:'fixture-model',reasoning_effort:'medium'}};
+  const captured={...row,submissionOptions:{executionHostId:'local',collaborationMode:mode}};
+  await assert.rejects(service.fallbackNative('thread',captured),/preserve that context/);
+  await assert.rejects(service.fallbackNative('thread',{...row,submissionOptions:{permissionSelection:{kind:'custom'},usePermissionSelection:false}}),/preserve its permission selection/);
+  assert.deepEqual(rpc.calls,[]);
+  service.settings.set('thread',{collaborationMode:structuredClone(mode)});
+  service.editorQueue.failed=async()=>[captured];
+  assert.equal((await service.fallbackNative('thread',captured)).status,'queued');
+  assert.equal(rpc.calls.filter(call=>call.method==='thread/queue/add').length,1);
+});
+
+test('a captured mode change during fallback history reads is refused before adding the input',async t=>{
+  const {row,rpc,service}=fixture();t.after(()=>service.dispose());
+  const mode={mode:'plan',settings:{model:'original-model'}};
+  row.submissionOptions={collaborationMode:mode};service.settings.set('thread',{collaborationMode:structuredClone(mode)});
+  const request=rpc.request;
+  rpc.request=async(method,params)=>{
+    if(method==='thread/turns/list')service.settings.set('thread',{collaborationMode:{mode:'plan',settings:{model:'different-model'}}});
+    return request(method,params);
+  };
+  await assert.rejects(service.fallbackNative('thread',row),/preserve that context/);
+  assert.equal(rpc.calls.some(call=>call.method==='thread/queue/add'),false);
+});
+
 test('native admission using server permission defaults can fall back but captured custom selections cannot',async t=>{
  const {row,rpc,service}=fixture();t.after(()=>service.dispose());row.submissionOptions={executionHostId:'local',usePermissionSelection:true,permissionSelection:{kind:'server-default'}};
  assert.equal((await service.fallbackNative('thread',row)).status,'queued');assert.equal(rpc.calls.filter(call=>call.method==='thread/queue/add').length,1);
