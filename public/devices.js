@@ -9,18 +9,36 @@ export function installDevices({ identity, api, notice }) {
     e.textContent = text;
     return e;
   };
+  let generation = 0;
+  const labelDrafts = new Map();
   const refresh = async () => {
-    list.replaceChildren();
-    let current;
+    const version = ++generation;
+    let current, description;
     try {
       current = await identity.ensure({ refresh: true });
-      summary.textContent = current
+      description = current
         ? `This browser: ${current.status}. Key ${current.keyId.slice(0, 12)}. Device labels do not verify a person's identity.`
         : 'Device signing is unavailable on this server.';
     } catch (error) {
-      summary.textContent = error.message;
+      description = error.message;
     }
-    const result = await api('/api/devices');
+    if (version !== generation) return;
+    let result;
+    try {
+      result = await api('/api/devices');
+    } catch (error) {
+      if (version === generation) throw error;
+      return;
+    }
+    if (version !== generation) return;
+    const rows = [],
+      pending = new Set(),
+      labels = new Map(),
+      active = document.activeElement;
+    const focused =
+      list.contains(active) && active.dataset.deviceLabel
+        ? { id: active.dataset.deviceLabel, start: active.selectionStart, end: active.selectionEnd }
+        : null;
     for (const device of result.data) {
       const item = node('section', '');
       item.className = 'schedule-card';
@@ -31,8 +49,12 @@ export function installDevices({ identity, api, notice }) {
       const code = node('code', device.id);
       item.append(code);
       if (device.status === 'pending') {
+        pending.add(device.id);
         const label = document.createElement('input');
-        label.value = device.name;
+        label.value = labelDrafts.get(device.id) ?? device.name;
+        label.dataset.deviceLabel = device.id;
+        label.oninput = () => labelDrafts.set(device.id, label.value);
+        labels.set(device.id, label);
         label.maxLength = 80;
         label.setAttribute('aria-label', 'Device label');
         const approve = node('button', 'Approve browser');
@@ -85,7 +107,15 @@ export function installDevices({ identity, api, notice }) {
         };
         item.append(revoke);
       }
-      list.append(item);
+      rows.push(item);
+    }
+    list.replaceChildren(...rows);
+    summary.textContent = description;
+    for (const id of labelDrafts.keys()) if (!pending.has(id)) labelDrafts.delete(id);
+    const restored = focused && labels.get(focused.id);
+    if (restored) {
+      restored.focus();
+      if (focused.start !== null) restored.setSelectionRange(focused.start, focused.end);
     }
   };
   button.onclick = async () => {

@@ -10,6 +10,7 @@
 - Retain browser identity across ordinary cookie renewal and reconnects. Clearing browser storage requires new pairing. Existing native editor sessions and their ownership remain separate.
 - Include device evidence in guarded backups and use signed local maintenance requests. See [Browser attribution](DEVICE-ATTRIBUTION.md) before upgrading: older unsigned browser clients must refresh and pair before using controls.
 - Drain complete browser mutations, including their signed outcomes, before backup or compaction. New controls and enrollment changes wait until maintenance finishes.
+- Keep the Devices list consistent when live updates overlap approval or refresh, preserving unfinished labels and rejecting older snapshots.
 
 ## 0.3.0-alpha.1
 
