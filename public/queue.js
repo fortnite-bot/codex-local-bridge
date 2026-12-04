@@ -55,20 +55,20 @@ export class QueuedMessagesView {
     this.panel.hidden=!rows.length&&!queue.error;
     this.count.textContent=queue.error?'(unavailable)':`(${rows.length}${this.cursor?'+' : ''})`;
     this.more.hidden=!this.cursor;
-    this.help.textContent=queue.error||(!detail.controlled?'Waiting for this chat to become ready in its original app.':detail.activeTurn?'Waiting until the current response finishes.':'Waiting for the chat to start the next message.');
+    this.help.textContent=queue.error||(detail.activeTurn?'Waiting until the current response finishes.':'Waiting for the chat to start the next message.');
     const interrupted=!detail.activeTurn && detail.turns?.[0]?.status==='interrupted';
     if(interrupted && rows.length && detail.controlled)this.help.textContent='Queue paused after Stop. Choose Send now to continue.';
     const signature=JSON.stringify([rows,detail.controlled,detail.activeTurn?.id]);if(signature===this.signature)return;this.signature=signature;
     this.list.replaceChildren();
-    const groups=new Map();
-    for(const [position,row]of rows.entries()){
-      if(row.starting)continue;
-      const source=row.source==='editor',group=groups.get(source)||{order:[],offset:position,contiguous:true};
-      group.contiguous&&=position===group.offset+group.order.length;group.order.push(row.id);groups.set(source,group);
+    const orders=new Map();
+    for(const [index,row]of rows.entries()){
+      if(!row.controls||row.starting)continue;
+      const key=row.controls.orderKey,group=orders.get(key)||{order:[],offset:index,contiguous:true};
+      group.contiguous&&=index===group.offset+group.order.length;group.order.push(row.id);orders.set(key,group);
     }
     for(const [index,q]of rows.entries()){
       const card=el('article','queued-card');card.dataset.queuedId=q.id;
-      card.append(el('h4','',`${index+1} · ${q.starting?'Starting…':q.source==='editor'?'Waiting in VS Code':'Waiting'}`));
+      card.append(el('h4','',`${index+1} · ${q.starting?'Starting…':'Waiting'}`));
       card.append(el('p','',inputText(q.input)||'[Message with attachments]'));this.list.append(card);
       const pictures=(q.input || []).filter(c=>c.type==='image' && c.url?.startsWith('/api/'));
       if(pictures.length){
@@ -76,30 +76,31 @@ export class QueuedMessagesView {
         for(const picture of pictures){const image=el('img');image.alt='Queued image';image.src=picture.url;image.loading='lazy';images.append(image);}
         card.append(images);
       }
-      if (!this.onAction || q.starting || (q.source==='editor'&&!q.nativeControls)) continue;
+      if (!this.onAction || q.starting || !q.controls) continue;
+      const controls=q.controls;
       const actions=el('div','queued-actions');
-      const {order,offset,contiguous}=groups.get(q.source==='editor');
-      // Codex keeps the two sources in separate groups. Show the real list
-      // position, then translate to the source-relative native reorder API.
-      // An optimistic entry between groups settles on the next live snapshot.
+      const {order,offset,contiguous}=orders.get(controls.orderKey);
       if(order.length>1&&contiguous){
         const label=el('label','queue-position','Position '),position=el('input');
         position.type='number';position.inputMode='numeric';position.min=String(offset+1);position.max=String(offset+order.length);position.step='1';position.value=String(index+1);position.setAttribute('aria-label','Send position for queued message '+(index+1));
-        const save=el('button','subtle','Move');save.type='button';
+        const save=el('button','subtle','Move');save.type='button';save.disabled=position.disabled=!controls.reorder;
         save.onclick=async()=>{if(!position.reportValidity())return;save.disabled=true;try{await this.onAction('reorder',q,detail,{position:Number(position.value)-offset,expectedOrder:order});}finally{save.disabled=false;}};
         label.append(position);actions.append(label,save);
       }
       const button=(label,action,parent)=>{
         const node=el('button','subtle',label);node.type='button';
+        node.disabled=action==='edit'?!controls.edit:action==='delete'?!controls.delete:!controls.dispatch||(controls.requiresConnection&&!detail.controlled);
+        if(node.disabled)node.title=controls.unavailable||'Waiting for the live connection.';
         node.onclick=()=>this.onAction(action,q,detail);
         parent.append(node);
       };
-      if (q.source==='editor'?q.nativeDispatch:detail.controlled) button(detail.activeTurn?'Steer':'Send now',detail.activeTurn?'steer':'start',actions);
+      button(detail.activeTurn?'Steer':'Send now',detail.activeTurn?'steer':'start',actions);
       const menu=el('details','queued-more');
       const toggle=el('summary','','•••');toggle.setAttribute('aria-label','Queued message actions');menu.append(toggle);
-      if (q.input?.[0]?.type==='text'&&!q.input[0].text_elements?.length&&(q.source==='editor'||q.input.length===1)) button('Edit message','edit',menu);
+      button('Edit message','edit',menu);
       button('Delete queued message','delete',menu);
       actions.append(menu);card.append(actions);
+      if(controls.unavailable)card.append(el('p','muted',controls.unavailable));
     }
   }
 }

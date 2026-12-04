@@ -5,6 +5,7 @@ import {ROOT} from '../src/config.mjs';
 import {chromium,webkit} from 'playwright';
 import {SecureChannel} from '../public/channel-crypto.js';
 import {assets,assetContents,buildId} from '../src/assets.mjs';
+import {queueControls} from '../src/queue-controls.mjs';
 
 const browser=process.argv.includes('--webkit')?await webkit.launch():await chromium.launch({channel:'chrome',headless:true}),origin='http://127.0.0.1:38919';
 try{
@@ -12,9 +13,9 @@ try{
   const page=await context.newPage(),errors=[],actions=[],requests=[],loadingFrames=[];let send,sockets=0,revision=0,holdLoading=true;
   page.on('pageerror',error=>errors.push(error.message));
   const thread={id:'fixture',name:'Native queue fixture',cwd:'fixture'},nativeRevision='a'.repeat(64);
-  let rows=[{id:'editor-one',clientUserMessageId:'one',source:'editor',nativeControls:true,nativeRevision,input:[{type:'text',text:'Caption with photo'},{type:'image',url:'/api/threads/fixture/media/photo'}]},{id:'editor-two',source:'editor',nativeControls:true,nativeRevision,input:[{type:'text',text:'Second'}]},{id:'external',input:[{type:'text',text:'Bridge message'}]}];
-  let activeTurn=null;
-  const detail=()=>({thread,controlled:false,activeTurn,goal:null,items:[{item:{id:'demo-preview',type:'agentMessage',text:'Synthetic preview: queued messages remain visible while the native owner is unavailable.'}}],approvals:[],turns:[],queue:{data:rows,nextCursor:null}});
+  let rows=[{id:'editor-one',clientUserMessageId:'one',source:'editor',nativeControls:true,nativeRevision,input:[{type:'text',text:'Caption with photo'},{type:'image',url:'/api/threads/fixture/media/photo'}]},{id:'editor-two',source:'editor',nativeControls:true,nativeRevision,input:[{type:'text',text:'Second'}]},{id:'external',input:[{type:'text',text:'Bridge message'},{type:'image',url:'/api/threads/fixture/media/photo'}]}];
+  let activeTurn=null,controlled=false;
+  const detail=()=>({thread,controlled,activeTurn,goal:null,items:[{item:{id:'demo-preview',type:'agentMessage',text:'Synthetic preview: queued messages remain visible while the native owner is unavailable.'}}],approvals:[],turns:[],queue:{data:queueControls(rows,{nativeControls:rows.filter(row=>row.source==='editor').every(row=>row.nativeControls),nativeDispatch:rows.filter(row=>row.source==='editor').every(row=>row.nativeDispatch),nativeRevision}),nextCursor:null}});
   const push=()=>send({event:{method:'bridge/threadSnapshot',streamId:'fixture',revision:++revision,params:{threadId:'fixture',detail:detail()}}});
   await page.route(origin+'/**',async route=>{
     const p=new URL(route.request().url()).pathname;if(p.startsWith('/api/'))requests.push(p);
@@ -59,10 +60,14 @@ try{
   await page.keyboard.press('Escape');
   assert.equal(await page.locator('#composer-options').isHidden(),true);
   assert.equal(await page.evaluate(()=>document.activeElement.id),'composer-more','Escape returns focus to the menu trigger');
-  assert.equal(await card.locator('img').count(),1);await card.locator('img').evaluate(async image=>{await image.decode();if(image.naturalWidth!==1)throw Error('Queued photo was not decoded');});assert.equal(await card.getByRole('button',{name:'Send now',exact:true}).count(),0);
+  assert.equal(await card.locator('img').count(),1);await card.locator('img').evaluate(async image=>{await image.decode();if(image.naturalWidth!==1)throw Error('Queued photo was not decoded');});assert.equal(await card.getByRole('button',{name:'Send now',exact:true}).isDisabled(),true);
+  assert.equal(await page.getByText('Waiting in VS Code',{exact:false}).count(),0);
+  const websiteCard=page.locator('[data-queued-id="external"]');
+  assert.deepEqual(await card.locator('button').allTextContents(),['Move','Send now','Edit message','Delete queued message']);
+  assert.deepEqual(await websiteCard.locator('button').allTextContents(),['Send now','Edit message','Delete queued message']);
   await card.getByRole('spinbutton').fill('2');await card.getByRole('button',{name:'Move',exact:true}).click();
   await page.waitForFunction(()=>document.querySelector('[data-queued-id="editor-one"] button')?.disabled===false);
-  assert.equal(actions[0].action,'reorder');assert.equal(actions[0].nativeRevision,nativeRevision);assert.deepEqual(actions[0].expectedOrder,['editor-one','editor-two']);assert.equal(actions[0].position,2);
+  assert.equal(actions[0].action,'reorder');assert.equal(actions[0].queueRevision,nativeRevision);assert.deepEqual(actions[0].expectedOrder,['editor-one','editor-two']);assert.equal(actions[0].position,2);
   await card.locator('.queued-more summary').click();await card.getByRole('button',{name:'Edit message',exact:true}).focus();await page.keyboard.press('Enter');
   assert.equal(await page.locator('#queue-edit').evaluate(dialog=>dialog.contains(document.activeElement)),true,'Edit dialog must receive focus');
   await page.keyboard.press('Escape');
@@ -70,15 +75,21 @@ try{
   assert.equal(await card.getByRole('button',{name:'Edit message',exact:true}).evaluate(button=>button===document.activeElement),true,'Dismissed dialog returns focus to its invoker');
   await card.getByRole('button',{name:'Edit message',exact:true}).click();await page.locator('#queue-edit-text').fill('New caption');
   await page.locator('#queue-edit-form').getByRole('button',{name:'Save',exact:true}).click();await page.locator('#queue-edit').waitFor({state:'hidden'});
-  assert.equal(actions[1].action,'edit');assert.equal(actions[1].text,'New caption');assert.equal(actions[1].nativeRevision,nativeRevision);assert.equal(actions[1].expectedText,'Caption with photo');assert.equal(await card.locator('img').count(),1);
+  assert.equal(actions[1].action,'edit');assert.equal(actions[1].text,'New caption');assert.equal(actions[1].queueRevision,nativeRevision);assert.equal(actions[1].expectedText,'Caption with photo');assert.equal(await card.locator('img').count(),1);
   rows=[rows[2],rows[0],rows[1]];await push();await page.waitForFunction(()=>document.querySelector('[data-queued-id="editor-one"] input')?.value==='2');
   assert.equal(await card.getByRole('spinbutton').getAttribute('min'),'2');assert.equal(await card.getByRole('spinbutton').getAttribute('max'),'3');await card.getByRole('spinbutton').fill('1');await card.getByRole('button',{name:'Move',exact:true}).click();assert.equal(actions.length,2,'A position outside the native source group cannot submit');
   await card.getByRole('spinbutton').fill('3');await card.getByRole('button',{name:'Move',exact:true}).click();await page.waitForFunction(()=>document.querySelector('[data-queued-id="editor-one"] button')?.disabled===false);assert.equal(actions[2].action,'reorder');assert.equal(actions[2].position,2);assert.deepEqual(actions[2].expectedOrder,['editor-one','editor-two']);
-  rows=rows.map(row=>row.source==='editor'?{...row,nativeDispatch:true}:row);await push();await card.getByRole('button',{name:'Send now',exact:true}).click();await page.getByText('Response started.',{exact:true}).waitFor();assert.equal(actions[3].action,'start');assert.equal(actions[3].nativeRevision,nativeRevision);assert.equal(actions[3].queuedId,'editor-one');
-  activeTurn={id:'exact_native_turn'};await push();await card.getByRole('button',{name:'Steer',exact:true}).click();await page.getByText('Steer delivered.',{exact:true}).waitFor();assert.equal(actions[4].action,'steer');assert.equal(actions[4].expectedTurnId,activeTurn.id);assert.equal(actions[4].nativeRevision,nativeRevision);
-  rows=rows.map(row=>row.source==='editor'?{...row,nativeControls:false}:row);await push();await card.getByRole('button',{name:'Move',exact:true}).waitFor({state:'detached'});
+  rows=rows.map(row=>row.source==='editor'?{...row,nativeDispatch:true}:row);await push();await card.getByRole('button',{name:'Send now',exact:true}).click();await page.getByText('Response started.',{exact:true}).waitFor();assert.equal(actions[3].action,'start');assert.equal(actions[3].queueRevision,nativeRevision);assert.equal(actions[3].queuedId,'editor-one');
+  activeTurn={id:'exact_native_turn'};await push();await card.getByRole('button',{name:'Steer',exact:true}).click();await page.getByText('Steer delivered.',{exact:true}).waitFor();assert.equal(actions[4].action,'steer');assert.equal(actions[4].expectedTurnId,activeTurn.id);assert.equal(actions[4].queueRevision,nativeRevision);
+  rows=rows.map(row=>row.source==='editor'?{...row,nativeControls:false}:row);await push();await page.waitForFunction(()=>document.querySelector('[data-queued-id="editor-one"] button')?.disabled===true);
   await page.locator('#message').fill('New phone native queue input');await page.locator('#queue').click();await page.waitForFunction(()=>document.querySelector('#message').value==='');
   const admitted=page.locator('.queued-card').filter({hasText:'New phone native queue input'});assert.equal(await admitted.count(),1,'A native snapshot preceding its receipt must not leave a duplicate optimistic row');assert.ok((await admitted.getAttribute('data-queued-id')).startsWith('editor-'));
-  assert.equal(await card.getByRole('button').count(),0);assert.equal(sockets,1);assert.equal(requests.filter(p=>p.endsWith('/queue')).length,0);assert.deepEqual(errors,[]);
-  console.log('PASS iPhone 13 Pro native queue photo, revision-aware edit/priority, global displayed positions with native group bounds and capability downgrade; one encrypted socket, zero HTTP control requests');
+  controlled=true;await push();
+  await websiteCard.locator('.queued-more summary').click();await websiteCard.getByRole('button',{name:'Edit message',exact:true}).click();
+  await page.locator('#queue-edit-text').fill('Website caption with photo');await page.locator('#queue-edit-form').getByRole('button',{name:'Save',exact:true}).click();await page.locator('#queue-edit').waitFor({state:'hidden'});
+  assert.equal(actions.at(-1).action,'edit');assert.equal(actions.at(-1).queueRevision,queueControls([rows.find(row=>row.id==='external')],{} )[0].controls.revision);assert.equal(await websiteCard.locator('img').count(),1);
+  await websiteCard.getByRole('button',{name:'Steer',exact:true}).click();await page.getByText('Steer delivered.',{exact:true}).waitFor();assert.equal(actions.at(-1).expectedTurnId,activeTurn.id);
+  activeTurn=null;await push();await websiteCard.getByRole('button',{name:'Send now',exact:true}).click();await page.getByText('Response started.',{exact:true}).waitFor();assert.equal(actions.at(-1).action,'start');
+  assert.equal(await card.locator('button').count(),4);assert.equal(await card.getByRole('button',{name:'Edit message',exact:true,includeHidden:true}).isDisabled(),true);assert.equal(sockets,1);assert.equal(requests.filter(p=>p.endsWith('/queue')).length,0);assert.deepEqual(errors,[]);
+  console.log('PASS iPhone 13 Pro unified queue controls, origin-neutral waiting labels, photos, revision-aware edit/priority and disabled controls during reconnection; one encrypted socket, zero HTTP control requests');
 }finally{await browser.close();}

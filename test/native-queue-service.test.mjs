@@ -49,7 +49,7 @@ test('drained fallback queues restore controls for remaining native messages dur
 test('experimental native storage mutations preserve photos and other chats without claiming the editor writer',async t=>{
   const f=await fixture(t);let view=await f.service.queue('thread'),row=view.data[0];
   assert.equal(row.nativeControls,true);assert.equal(JSON.stringify(view).includes(f.file),false);
-  await f.service.changeQueued('thread',{queuedId:row.id,action:'edit',text:'Updated caption',nativeRevision:row.nativeRevision});
+  await f.service.changeQueued('thread',{queuedId:row.id,action:'edit',text:'Updated caption',queueRevision:row.controls.revision});
   assert.equal(f.state().thread[0].text,'Updated caption');assert.equal(f.state().thread[0].context.imageAttachments[0].id,'photo');assert.deepEqual(f.state().thread[0].futureField,{keep:true});
   await assert.rejects(f.service.changeQueued('thread',{queuedId:row.id,action:'delete',nativeRevision:row.nativeRevision}),error=>error.code==='native_queue_conflict');
   view=await f.service.queue('thread');row=view.data[1];

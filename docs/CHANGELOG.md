@@ -15,6 +15,8 @@ Changes on the current source branch are listed under Unreleased. There are no t
 
 ## Unreleased
 
+- Unified waiting-message controls and labels across editor and phone input; caption edits preserve photos and reject changed attachments.
+
 ### Added
 
 - Scheduled Queue work opens VS Code when needed and catches up after Windows sign-in and Bridge startup. Editor-start failures stay pending; late Steer messages retain their safety cutoff.
