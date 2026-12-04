@@ -82,7 +82,7 @@ export class QueuedMessagesView {
         node.onclick=()=>this.onAction(action,q,detail);
         parent.append(node);
       };
-      if (detail.controlled&&q.source!=='editor') button(detail.activeTurn?'Steer':'Send now',detail.activeTurn?'steer':'start',actions);
+      if (q.source==='editor'?q.nativeDispatch:detail.controlled) button(detail.activeTurn?'Steer':'Send now',detail.activeTurn?'steer':'start',actions);
       const menu=el('details','queued-more');
       const toggle=el('summary','','•••');toggle.setAttribute('aria-label','Queued message actions');menu.append(toggle);
       if (q.input?.[0]?.type==='text'&&!q.input[0].text_elements?.length&&(q.source==='editor'||q.input.length===1)) button('Edit message','edit',menu);

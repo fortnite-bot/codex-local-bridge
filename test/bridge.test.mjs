@@ -57,6 +57,16 @@ test('an observed native server adapter gives both views the same source group o
  assert.deepEqual((await service.queue('thread')).data.map(row=>row.id),['server','editor-local']);observed=false;assert.deepEqual((await service.queue('thread')).data.map(row=>row.id),['editor-local','server']);
 });
 
+test('website native Send now uses the original editor preparation channel without requesting its writer',async t=>{
+ const rpc=new FakeRpc();rpc.request=async(method,params)=>{rpc.calls.push({method,params});assert.equal(method,'thread/read');return {thread:{id:params.threadId}};};
+ const revision='b'.repeat(64),scope={file:'fixture',revision,ids:['original']},calls=[],editorQueue={scope:async()=>scope,failed:async()=>[],load:async()=>{}};
+ const editorHosts={status:()=>({writable:true,nativeDispatchVersion:1}),request:async(file,method,params)=>{calls.push({file,method,params});return {status:'sent',kind:params.action,turnId:'native_turn'};}};
+ const service=new BridgeService(rpc,{workspaces:[],nativeQueuedDispatch:true},{editorQueue,editorHosts});t.after(()=>service.dispose());
+ const result=await service.changeQueued('thread',{queuedId:'editor-original',nativeRevision:revision,action:'steer',expectedTurnId:'running'});
+ assert.equal(result.turnId,'native_turn');assert.deepEqual(calls,[{file:'fixture',method:'dispatch',params:{threadId:'thread',id:'original',expectedRevision:revision,action:'steer',expectedTurnId:'running'}}]);assert.deepEqual(rpc.calls.map(call=>call.method),['thread/read']);
+ const disabled=new BridgeService(rpc,{workspaces:[]},{editorQueue,editorHosts});t.after(()=>disabled.dispose());await assert.rejects(disabled.changeQueued('thread',{queuedId:'editor-original',nativeRevision:revision,action:'start'}),error=>error.code==='native_queue_unsupported');assert.equal(calls.length,1);
+});
+
 test('malformed creation fields are rejected before creating a native thread',async()=>{
   const rpc=new FakeRpc(),service=new BridgeService(rpc,{workspaces:[process.cwd()]});
   for(const body of [{workspace:{},text:'hello'},{workspace:process.cwd(),title:{},text:'hello'},{workspace:process.cwd(),model:[],text:'hello'}])await assert.rejects(service.create(body),/must be text/);

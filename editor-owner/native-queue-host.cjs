@@ -1,5 +1,5 @@
 const path=require('node:path'),crypto=require('node:crypto'),{Session}=require('node:inspector');
-const {applyQueueOperation,validateQueueRequest,queueEditingVersion}=require('./queue-operations.cjs');
+const {applyQueueOperation,validateQueueRequest,validateDispatchRequest,queueEditingVersion}=require('./queue-operations.cjs');
 const {NativeServerQueue}=require('./native-server-queue.cjs');
 const error=(message,code='native_queue_unsupported',status=409)=>Object.assign(new Error(message),{code,status});
 const validId=value=>typeof value==='string'&&/^[a-zA-Z0-9_-]{1,120}$/.test(value)&&!['__proto__','constructor','prototype'].includes(value);
@@ -156,7 +156,54 @@ class NativeQueueHost {
   }
   async snapshot(threadId){
     if(!validId(threadId))throw error('Invalid chat ID.','invalid_native_queue_operation',400);
-    return this.withNative(async native=>{const json=await this.readRows(native,threadId),rows=JSON.parse(json);if(rows.some(row=>!row||!validId(row.id)||typeof row.text!=='string')||new Set(rows.map(row=>row.id)).size!==rows.length)throw error('The native queue format changed.');return {queueEditingVersion,...(this.serverInterface(native)?{serverQueueVersion:1}:{}),revision:revision(json),ids:rows.map(row=>row.id),count:rows.length};});
+    return this.withNative(async native=>{await native.coordinator.executionReady;const json=await this.readRows(native,threadId),rows=JSON.parse(json);if(rows.some(row=>!row||!validId(row.id)||typeof row.text!=='string')||new Set(rows.map(row=>row.id)).size!==rows.length)throw error('The native queue format changed.');return {queueEditingVersion,...(this.serverInterface(native)?{serverQueueVersion:1}:{}),...(this.dispatchInterface(native)?{nativeDispatchVersion:1}:{}),revision:revision(json),ids:rows.map(row=>row.id),count:rows.length};});
+  }
+  dispatchInterface(native){
+    this.validate(native);const {manager,coordinator}=native,execution=coordinator.execution;
+    const current={subscription:manager.hasLocalHistorySubscription,conversation:manager.getConversation,attached:manager.assertHistoryAttached,request:manager.sendRequest,dispatch:coordinator.sendQueuedMessageNow,prepare:execution?.prepare};
+    if(Object.values(current).some(method=>typeof method!=='function'))return null;
+    if(native.dispatchMethods&&(native.dispatchMethods.execution!==execution||Object.keys(current).some(key=>native.dispatchMethods[key]!==current[key])))throw error('The native dispatch interface changed.');
+    return native.dispatchMethods??={...current,execution};
+  }
+  async dispatch(request){
+    validateDispatchRequest(request);
+    return this.withNative(async native=>{
+      const methods=this.dispatchInterface(native);if(!methods)throw error('Native queued dispatch is unavailable.');
+      const {manager,coordinator}=native,safeErrors=new WeakSet();
+      const refuse=(message,code='native_queue_conflict')=>{const failure=error(message,code);safeErrors.add(failure);throw failure;};
+      const owner=()=>{
+        if(this.dispatchInterface(native)!==methods||!methods.subscription.call(manager,request.threadId)||!methods.conversation.call(manager,request.threadId))refuse('Open this chat in its original VS Code window.','native_queue_unavailable');
+        try{methods.attached.call(manager,request.threadId);}catch{refuse('The original editor no longer owns this chat.','native_queue_unavailable');}
+      };
+      const admit=async()=>{
+        owner();
+        const {data}=await methods.request.call(manager,'thread/turns/list',{threadId:request.threadId,limit:1,sortDirection:'desc',itemsView:'notLoaded'});
+        owner();
+        if(!Array.isArray(data)||data.length>1||data.some(turn=>!validId(turn?.id)||!['inProgress','completed','interrupted','failed'].includes(turn.status)))refuse('The native turn state is unavailable.','native_queue_unsupported');
+        const active=data[0]?.status==='inProgress'?data[0].id:null;
+        if(request.action==='steer'?active!==request.expectedTurnId:active!==null)refuse('That response changed. Refresh before sending this message.');
+      };
+      await admit();const json=await this.readRows(native,request.threadId);
+      if(revision(json)!==request.expectedRevision)refuse('The queue changed in VS Code. Refresh before sending.');
+      const row=JSON.parse(json).find(row=>row?.id===request.id);
+      if(!row||row.preparation!=null||['sending','outcome-unknown'].includes(row.submission?.status))refuse('This native queued message is no longer ready.','native_queue_busy');
+      let result;
+      try{
+        result=await methods.dispatch.call(coordinator,request.threadId,request.id,{},async(submission,kind)=>{
+          if(submission.conversationId!==request.threadId||submission.message?.id!==request.id||!['start','steer'].includes(kind))refuse('The native preparation interface changed.','native_queue_unsupported');
+          await admit();
+          // Use native replay preparation: keep original context, images and
+          // permission selections. Never synthesize a prepared turn request.
+          const prepared=await methods.prepare.call(methods.execution,request.threadId,submission.message,kind);
+          if(prepared?.status!=='ready'||!prepared.submission)refuse('Native preparation is paused. Continue in VS Code.','native_queue_busy');
+          await admit();return prepared.submission;
+        },admit);
+      }catch(failure){if(safeErrors.has(failure))throw failure;throw error('Native delivery could not be confirmed. Refresh before retrying.','delivery_unknown',502);}
+      try{this.validate(native);}catch{throw error('Native delivery could not be confirmed. Refresh before retrying.','delivery_unknown',502);}
+      if(result===null)refuse('The native message is busy. Wait before sending.','native_queue_busy');
+      if(result?.status!=='sent'||result.kind!==request.action||!validId(result.turnId))throw error('Native delivery could not be confirmed. Refresh before retrying.','delivery_unknown',502);
+      return {status:'sent',kind:result.kind,turnId:result.turnId,messageId:request.id};
+    },{mutating:true});
   }
   async mutate(request){
     validateQueueRequest(request);

@@ -50,4 +50,11 @@ function validateQueueRequest(request){
   }else if(!id(request.id)||request.kind==='edit'&&(typeof request.text!=='string'||!request.text.trim()||request.text.length>50000))invalid();
   return request;
 }
-module.exports={applyQueueOperation,validateQueueRequest,queueEditingVersion:2};
+function validateDispatchRequest(request){
+  const invalid=()=>{throw Object.assign(new Error('Invalid native queued dispatch.'),{code:'invalid_native_queue_operation',status:400});};
+  const id=value=>typeof value==='string'&&/^[a-zA-Z0-9_-]{1,120}$/.test(value)&&!['__proto__','constructor','prototype'].includes(value);
+  if(!request||typeof request!=='object'||Array.isArray(request)||Object.keys(request).some(key=>!['threadId','expectedRevision','id','action','expectedTurnId'].includes(key))||!id(request.threadId)||!id(request.id)||typeof request.expectedRevision!=='string'||!/^[a-f0-9]{64}$/.test(request.expectedRevision)||!['start','steer'].includes(request.action))invalid();
+  if(request.action==='steer'?!id(request.expectedTurnId):request.expectedTurnId!=null)invalid();
+  return request;
+}
+module.exports={applyQueueOperation,validateQueueRequest,validateDispatchRequest,queueEditingVersion:2};

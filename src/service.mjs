@@ -333,7 +333,8 @@ export class BridgeService extends EventEmitter {
     // The verified native coordinator displays server entries before its local
     // composer entries. Keep that same group order once attachment is observed.
     const rows=nativeView?.observed?[...external,...local]:[...local,...external];
-    return { data:rows.map(q=>({ id:q.id,input:this.publicItem(id,{id:q.id,type:'userMessage',content:q.input}).content,clientUserMessageId:q.clientUserMessageId,...(q.source?{source:q.source}:{}),...(q.source==='editor'?{nativeControls,...(scope?{nativeRevision:scope.revision}:{})}:{}) })), nextCursor:result.nextCursor || null,...(nativeView?{nativeView}:{}),...(this.editorQueue?.errors.size?{error:'The native VS Code queue could not be refreshed. Its messages remain in VS Code.'}:{}) };
+    const nativeDispatch=this.config.nativeQueuedDispatch===true&&nativeControls&&this.editorHosts.status(scope.file).nativeDispatchVersion===1;
+    return { data:rows.map(q=>({ id:q.id,input:this.publicItem(id,{id:q.id,type:'userMessage',content:q.input}).content,clientUserMessageId:q.clientUserMessageId,...(q.source?{source:q.source}:{}),...(q.source==='editor'?{nativeControls,nativeDispatch,...(scope?{nativeRevision:scope.revision}:{})}:{}) })), nextCursor:result.nextCursor || null,...(nativeView?{nativeView}:{}),...(this.editorQueue?.errors.size?{error:'The native VS Code queue could not be refreshed. Its messages remain in VS Code.'}:{}) };
   }
 
   async create({ workspace, title, text, model }) {
@@ -630,7 +631,9 @@ export class BridgeService extends EventEmitter {
 
   async changeNativeQueued(id,body){
     if(this.config.nativeQueueControls===false)throw new HttpError(409,'Native queue editing is disabled in this Bridge configuration.','native_queue_unsupported');
-    if(!['edit','delete','reorder'].includes(body.action))throw new HttpError(400,'Use VS Code to send this native queued message now.');
+    if(!['edit','delete','reorder','start','steer'].includes(body.action))throw new HttpError(400,'Unknown native queue action.');
+    const dispatch=['start','steer'].includes(body.action);
+    if(dispatch&&this.config.nativeQueuedDispatch!==true)throw new HttpError(409,'Send this native queued message in VS Code.','native_queue_unsupported');
     if(typeof body.nativeRevision!=='string'||!/^[a-f0-9]{64}$/.test(body.nativeRevision))throw new HttpError(400,'A current native queue revision is required.');
     const rawId=checkId(body.queuedId.slice(7));
     return this.withQueue(id,async()=>{
@@ -642,6 +645,12 @@ export class BridgeService extends EventEmitter {
       // resume it or request the primary editor's writer to change its queue.
       const {thread}=await this.rpc.request('thread/read',{threadId:id,includeTurns:false});
       if(thread?.id!==id)throw new HttpError(409,'The local chat could not be confirmed.');
+      if(dispatch){
+        const result=await this.editorHosts.request(scope.file,'dispatch',{threadId:id,id:rawId,expectedRevision:body.nativeRevision,action:body.action,...(body.action==='steer'?{expectedTurnId:checkId(body.expectedTurnId)}:{})});
+        await this.editorQueue.load(scope.file);
+        this.emit('event',{method:'bridge/queueChanged',params:{threadId:id}});
+        return {status:body.action,queuedId:body.queuedId,turnId:result.turnId};
+      }
       const params={threadId:id,expectedRevision:body.nativeRevision,kind:body.action==='delete'?'remove':body.action};
       if(body.action==='edit'){checkText(body.text);params.id=rawId;params.text=body.text;}
       else if(body.action==='delete')params.id=rawId;

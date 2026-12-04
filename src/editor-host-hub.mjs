@@ -42,7 +42,7 @@ export class EditorHostHub extends EventEmitter {
           if(frame.type!=='hello'||typeof frame.hostId!=='string'||!/^[a-f0-9-]{36}$/.test(frame.hostId)||!Number.isSafeInteger(frame.pid)||frame.pid<1||typeof frame.queuePath!=='string'||!path.isAbsolute(frame.queuePath)||typeof frame.writable!=='boolean'||typeof frame.version!=='string'||frame.version.length>100)throw Error('Invalid editor hello');
           const file=normalize(frame.queuePath),allowed=new Set((this.allowedQueueFiles?.()||[]).map(normalize));if(!allowed.has(file))throw Error('Wrong native queue profile');
           this.hosts.get(frame.hostId)?.ws.terminate();
-          host={id:frame.hostId,pid:frame.pid,file,writable:frame.writable&&frame.queueEditingVersion===2,queueEditingVersion:frame.queueEditingVersion===2?2:0,serverQueueVersion:frame.serverQueueVersion===1&&frame.queueEditingVersion===2?1:0,version:frame.version,ws,send,pending:new Map()};this.hosts.set(host.id,host);clearTimeout(ready);
+          host={id:frame.hostId,pid:frame.pid,file,writable:frame.writable&&frame.queueEditingVersion===2,queueEditingVersion:frame.queueEditingVersion===2?2:0,serverQueueVersion:frame.serverQueueVersion===1&&frame.queueEditingVersion===2?1:0,nativeDispatchVersion:frame.nativeDispatchVersion===1&&frame.queueEditingVersion===2?1:0,version:frame.version,ws,send,pending:new Map()};this.hosts.set(host.id,host);clearTimeout(ready);
           await send({type:'helloAck',serverQueueEnabled:this.serverQueues===true});this.emit('changed',file);return;
         }
         if(frame.type==='capabilities'){if(typeof frame.writable!=='boolean')throw Error('Invalid editor capabilities');host.writable=frame.writable&&host.queueEditingVersion===2;if(!host.writable)host.serverQueueVersion=0;this.emit('changed',host.file);return;}
@@ -55,7 +55,7 @@ export class EditorHostHub extends EventEmitter {
         }
         const result=frame.result;
         const validRevision=typeof result?.revision==='string'&&/^[a-f0-9]{64}$/.test(result.revision);
-        const valid=pending.serverMethod?[0,1].includes(result?.serverQueueVersion)&&typeof result.ownsThread==='boolean'&&typeof result.observed==='boolean'&&(!result.observed||result.ownsThread&&result.serverQueueVersion===1):pending.mutating?result?.status==='updated'&&validRevision:validRevision&&Array.isArray(result.ids)&&result.ids.length<=1000&&result.ids.every(validId)&&new Set(result.ids).size===result.ids.length&&result.count===result.ids.length;
+        const valid=pending.dispatch?result?.status==='sent'&&result.kind===pending.action&&validId(result.turnId)&&result.messageId===pending.messageId:pending.serverMethod?[0,1].includes(result?.serverQueueVersion)&&typeof result.ownsThread==='boolean'&&typeof result.observed==='boolean'&&(!result.observed||result.ownsThread&&result.serverQueueVersion===1):pending.mutating?result?.status==='updated'&&validRevision:validRevision&&Array.isArray(result.ids)&&result.ids.length<=1000&&result.ids.every(validId)&&new Set(result.ids).size===result.ids.length&&result.count===result.ids.length;
         valid?pending.resolve(result):pending.reject(unavailable(pending.mutating));
       }).catch(()=>ws.close(1008)).finally(()=>{decoding--;});
     });
@@ -65,19 +65,20 @@ export class EditorHostHub extends EventEmitter {
       for(const pending of host.pending.values()){clearTimeout(pending.timer);pending.reject(unavailable(pending.mutating));}host.pending.clear();this.emit('changed',host.file);
     });
   }
-  status(file){const hosts=[...this.hosts.values()].filter(host=>host.file===normalize(file)&&host.ws.readyState===WebSocket.OPEN);return {writable:hosts.length===1&&hosts[0].writable,reason:hosts.length>1?'native_queue_ambiguous':hosts.length===1&&!hosts[0].writable?'native_queue_unsupported':hosts.length===0?'native_queue_unavailable':null};}
+  status(file){const hosts=[...this.hosts.values()].filter(host=>host.file===normalize(file)&&host.ws.readyState===WebSocket.OPEN);return {writable:hosts.length===1&&hosts[0].writable,nativeDispatchVersion:hosts.length===1&&hosts[0].writable&&hosts[0].nativeDispatchVersion===1?1:0,reason:hosts.length>1?'native_queue_ambiguous':hosts.length===1&&!hosts[0].writable?'native_queue_unsupported':hosts.length===0?'native_queue_unavailable':null};}
   request(file,method,params){
-    if(!['snapshot','mutate','serverQueueInfo','observeServerQueue'].includes(method))return Promise.reject(new HttpError(400,'Unknown native queue operation.'));
-    try{validateInput(params);if(!validId(params.threadId))throw new HttpError(400,'Invalid chat ID.');if(method==='mutate')operations.validateQueueRequest(params);else if(Object.keys(params).length!==1)throw new HttpError(400,'Invalid native queue snapshot.');}catch(error){return Promise.reject(error);}
+    if(!['snapshot','mutate','dispatch','serverQueueInfo','observeServerQueue'].includes(method))return Promise.reject(new HttpError(400,'Unknown native queue operation.'));
+    try{validateInput(params);if(!validId(params.threadId))throw new HttpError(400,'Invalid chat ID.');if(method==='mutate')operations.validateQueueRequest(params);else if(method==='dispatch')operations.validateDispatchRequest(params);else if(Object.keys(params).length!==1)throw new HttpError(400,'Invalid native queue snapshot.');}catch(error){return Promise.reject(error);}
     const status=this.status(file);if(!status.writable)return Promise.reject(new HttpError(status.reason==='native_queue_unavailable'?503:409,status.reason==='native_queue_ambiguous'?'More than one editor host uses this native queue profile.':'Native queue controls are unavailable.',status.reason));
-    const host=[...this.hosts.values()].find(host=>host.file===normalize(file)&&host.ws.readyState===WebSocket.OPEN),mutating=method==='mutate';
+    const host=[...this.hosts.values()].find(host=>host.file===normalize(file)&&host.ws.readyState===WebSocket.OPEN),mutating=['mutate','dispatch'].includes(method);
+    if(method==='dispatch'&&host.nativeDispatchVersion!==1)return Promise.reject(new HttpError(409,'This companion cannot send native queued messages.','native_queue_unsupported'));
     const serverMethod=['serverQueueInfo','observeServerQueue'].includes(method);
     if(serverMethod&&host.serverQueueVersion!==1)return Promise.reject(new HttpError(409,'This companion cannot observe the server queue.','native_queue_unsupported'));
     if(host.pending.size>=16)return Promise.reject(new HttpError(429,'Too many native queue requests.'));
     const id=++this.sequence;
     return new Promise((resolve,reject)=>{
       const timer=setTimeout(()=>{host.pending.delete(id);reject(unavailable(mutating));},this.requestTimeout);timer.unref();
-      host.pending.set(id,{resolve,reject,timer,mutating,serverMethod});
+      host.pending.set(id,{resolve,reject,timer,mutating,serverMethod,dispatch:method==='dispatch',action:params.action,messageId:params.id});
       host.send({type:'request',id,method,params}).catch(()=>{if(!host.pending.delete(id))return;clearTimeout(timer);reject(unavailable(mutating));});
     });
   }

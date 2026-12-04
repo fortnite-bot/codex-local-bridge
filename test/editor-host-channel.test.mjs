@@ -15,6 +15,25 @@ function client(t,url,nativeHost,extra={}){
  const instance=new EditorHostClient({getConnection:async()=>({url,token,queuePath,version:'fixture'}),getNativeHost:async()=>nativeHost,loadChannel,retryMs:100000,...extra});t.after(()=>instance.stop());return instance;
 }
 
+test('named native dispatch is capability gated, encrypted and validates its exact receipt',async t=>{
+ const {hub,url}=await fixture(t),calls=[],native={snapshot:async()=>({queueEditingVersion:2,nativeDispatchVersion:1,revision,ids:['native_one'],count:1}),async dispatch(params){calls.push(params);return {status:'sent',kind:params.action,turnId:'confirmed',messageId:params.id};}};
+ const c=client(t,url,native),online=once(c,'online');c.start();await online;assert.equal(hub.status(queuePath).nativeDispatchVersion,1);
+ const params={threadId:'thread',expectedRevision:revision,id:'native_one',action:'steer',expectedTurnId:'running'};
+ assert.equal((await hub.request(queuePath,'dispatch',params)).turnId,'confirmed');assert.deepEqual(calls,[params]);
+ await assert.rejects(hub.request(queuePath,'dispatch',{...params,code:'never execute'}),error=>error.status===400);assert.equal(calls.length,1);
+ native.dispatch=async()=>({status:'sent',kind:'steer',turnId:'confirmed',messageId:'different_message'});
+ await assert.rejects(hub.request(queuePath,'dispatch',params),error=>error.code==='delivery_unknown');
+});
+
+test('legacy native helpers refuse dispatch and a lost dispatch acknowledgement is never replayed',async t=>{
+ const {hub,url}=await fixture(t);hub.requestTimeout=20;let calls=0;
+ const legacy=client(t,url,{snapshot:async()=>({queueEditingVersion:2,revision,ids:[],count:0})}),ready=once(legacy,'online');legacy.start();await ready;
+ const params={threadId:'thread',expectedRevision:revision,id:'native_one',action:'start'};
+ await assert.rejects(hub.request(queuePath,'dispatch',params),error=>error.code==='native_queue_unsupported');legacy.stop();await once(hub,'changed');
+ const c=client(t,url,{snapshot:async()=>({queueEditingVersion:2,nativeDispatchVersion:1,revision,ids:['native_one'],count:1}),dispatch:async()=>{calls++;return new Promise(()=>{});}}),online=once(c,'online');c.start();await online;
+ await assert.rejects(hub.request(queuePath,'dispatch',params),error=>error.code==='delivery_unknown');assert.equal(calls,1);assert.equal(hub.hosts.values().next().value.pending.size,0);
+});
+
 test('named server queue observation uses the encrypted channel and requires one current native owner',async t=>{
  const {hub,url}=await fixture(t),calls=[],changes=[],native={snapshot:async()=>({queueEditingVersion:2,serverQueueVersion:1,revision,ids:[],count:0}),serverQueueInfo:async threadId=>({serverQueueVersion:1,ownsThread:threadId==='owned',observed:false}),observeServerQueue:async threadId=>{calls.push(threadId);return {serverQueueVersion:1,ownsThread:true,observed:true};}};hub.on('serverQueueObserved',id=>changes.push(id));
  const c=client(t,url,native),online=once(c,'online');c.start();await online;

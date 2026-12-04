@@ -10,7 +10,8 @@ try{
   page.on('pageerror',error=>errors.push(error.message));
   const thread={id:'fixture',name:'Native queue fixture',cwd:'fixture'},nativeRevision='a'.repeat(64);
   let rows=[{id:'editor-one',clientUserMessageId:'one',source:'editor',nativeControls:true,nativeRevision,input:[{type:'text',text:'Caption with photo'},{type:'image',url:'/api/threads/fixture/media/photo'}]},{id:'editor-two',source:'editor',nativeControls:true,nativeRevision,input:[{type:'text',text:'Second'}]},{id:'external',input:[{type:'text',text:'Bridge message'}]}];
-  const detail=()=>({thread,controlled:false,activeTurn:null,goal:null,items:[],approvals:[],turns:[],queue:{data:rows,nextCursor:null}});
+  let activeTurn=null;
+  const detail=()=>({thread,controlled:false,activeTurn,goal:null,items:[],approvals:[],turns:[],queue:{data:rows,nextCursor:null}});
   const push=()=>send({event:{method:'bridge/threadSnapshot',streamId:'fixture',revision:++revision,params:{threadId:'fixture',detail:detail()}}});
   await page.route(origin+'/**',async route=>{
     const p=new URL(route.request().url()).pathname;if(p.startsWith('/api/'))requests.push(p);
@@ -40,6 +41,8 @@ try{
   await card.locator('.queued-more summary').click();await card.getByRole('button',{name:'Edit message',exact:true}).click();await page.locator('#queue-edit-text').fill('New caption');
   await page.locator('#queue-edit-form').getByRole('button',{name:'Save',exact:true}).click();await page.locator('#queue-edit').waitFor({state:'hidden'});
   assert.equal(actions[1].action,'edit');assert.equal(actions[1].text,'New caption');assert.equal(actions[1].nativeRevision,nativeRevision);assert.equal(actions[1].expectedText,'Caption with photo');assert.equal(await card.locator('img').count(),1);
+  rows=rows.map(row=>row.source==='editor'?{...row,nativeDispatch:true}:row);await push();await card.getByRole('button',{name:'Send now',exact:true}).click();await page.getByText('Response started.',{exact:true}).waitFor();assert.equal(actions[2].action,'start');assert.equal(actions[2].nativeRevision,nativeRevision);assert.equal(actions[2].queuedId,'editor-one');
+  activeTurn={id:'exact_native_turn'};await push();await card.getByRole('button',{name:'Steer',exact:true}).click();await page.getByText('Steer delivered.',{exact:true}).waitFor();assert.equal(actions[3].action,'steer');assert.equal(actions[3].expectedTurnId,activeTurn.id);assert.equal(actions[3].nativeRevision,nativeRevision);
   rows=rows.map(row=>row.source==='editor'?{...row,nativeControls:false}:row);await push();await card.getByRole('button',{name:'Move',exact:true}).waitFor({state:'detached'});
   assert.equal(await card.getByRole('button').count(),0);assert.equal(sockets,1);assert.equal(requests.filter(p=>p.endsWith('/queue')).length,0);assert.deepEqual(errors,[]);
   console.log('PASS iPhone 13 Pro native queue photo, revision-aware edit/priority, source-specific positions and capability downgrade; one encrypted socket, zero HTTP control requests');
