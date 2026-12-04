@@ -69,6 +69,39 @@ export async function supervisorMain(args = process.argv.slice(2)) {
   }
   if (action === 'watch') {
     if (!parent) throw Error('Choose --parent for event streaming.');
+    let children = new Set(),
+      lastAttention = null;
+    const announced = new Map();
+    const attention = (value) => {
+      lastAttention = value;
+      for (const childThreadId of children) {
+        const group = value.data?.find((row) => row.threadId === childThreadId);
+        if (!group && value.incomplete) continue;
+        const requests = (group?.requests || []).map(({ id, status, question }) => ({
+          id,
+          status,
+          kind: question ? 'question' : 'approval'
+        }));
+        const signature = JSON.stringify(requests);
+        if (announced.get(childThreadId) === signature) continue;
+        announced.set(childThreadId, signature);
+        console.log(
+          JSON.stringify({
+            method: 'bridge/supervisorNeedsInput',
+            params: { threadId: parent, childThreadId, requests }
+          })
+        );
+      }
+    };
+    const team = (value) => {
+      children = new Set(
+        (value.data || [value])
+          .filter((g) => g.parentThreadId === parent && !g.closed)
+          .flatMap((g) => g.workers.map((w) => w.threadId))
+          .filter(Boolean)
+      );
+      if (lastAttention) attention(lastAttention);
+    };
     const config = JSON.parse(fs.readFileSync(path.join(runtime, 'config.json'))),
       token = fs.readFileSync(path.join(runtime, 'access-token'), 'utf8').trim();
     const origin = `http://${config.webHost === '::1' ? '[::1]' : '127.0.0.1'}:${config.webPort}`;
@@ -99,13 +132,24 @@ export async function supervisorMain(args = process.argv.slice(2)) {
             await channel.handshake(bytes);
             clearTimeout(deadline);
             ws.send(await channel.seal({ id: 1, subscribe: parent }));
+            ws.send(
+              await channel.seal({
+                id: 2,
+                path: '/api/supervisors?parentThreadId=' + encodeURIComponent(parent)
+              })
+            );
+            ws.send(await channel.seal({ id: 3, path: '/api/attention' }));
             console.log(JSON.stringify({ stream: 'connected', parentThreadId: parent }));
             return;
           }
           const frame = await channel.open(bytes),
             e = frame.event;
+          if (frame.id === 2 && frame.result) team(frame.result);
+          if (frame.id === 3 && frame.result) attention(frame.result);
+          if (e?.method === 'bridge/attention') attention(e.params);
           if (['bridge/supervisorChanged', 'bridge/supervisorFault'].includes(e?.method)) {
             const value = structuredClone(e);
+            if (value.params.group) team(value.params.group);
             if (value.params.group)
               for (const w of value.params.group.workers) {
                 delete w.taskText;

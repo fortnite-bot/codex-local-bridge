@@ -10,14 +10,17 @@ export const publicSupervisorGroup = (group) => ({
   workspace: group.workspace,
   createdAt: group.createdAt,
   closed: group.closed,
-  workers: group.workers.map(({ slot, title, state, threadId, turnId, previousState }) => ({
-    slot,
-    title,
-    state,
-    threadId,
-    turnId,
-    ...(previousState ? { previousState } : {})
-  }))
+  workers: group.workers.map(
+    ({ slot, title, state, threadId, turnId, previousState, waitingForInput }) => ({
+      slot,
+      title,
+      state,
+      threadId,
+      turnId,
+      waitingForInput: waitingForInput === true,
+      ...(previousState ? { previousState } : {})
+    })
+  )
 });
 const uncertain = () =>
   new HttpError(
@@ -265,7 +268,11 @@ export class BridgeSupervisor {
   close(parentThreadId) {
     return this.serial(async () => {
       const group = this.group(parentThreadId);
-      if (group.workers.some((w) => !['idle', 'failed', 'stopped', 'reserved'].includes(w.state)))
+      if (
+        group.workers.some(
+          (w) => w.waitingForInput || !['idle', 'failed', 'stopped', 'reserved'].includes(w.state)
+        )
+      )
         throw new HttpError(
           409,
           'Finish or explicitly stop running subchats and reconcile uncertain actions before closing the team.'
@@ -295,7 +302,19 @@ export class BridgeSupervisor {
     if (!group) return;
     const worker = group.workers.find((w) => w.threadId === id),
       turn = event.params?.turn;
+    if (['bridge/approval', 'bridge/requestResolved'].includes(event.method)) {
+      worker.waitingForInput = Boolean(this.service()?.approvalViews?.(id)?.length);
+      this.changed(group, true);
+    }
+    if (
+      event.method === 'thread/status/changed' &&
+      Array.isArray(event.params.status?.activeFlags)
+    ) {
+      worker.waitingForInput = event.params.status.activeFlags.includes('waitingOnApproval');
+      this.changed(group, true);
+    }
     if (event.method === 'turn/started') {
+      worker.waitingForInput = false;
       worker.eventVersion = (worker.eventVersion || 0) + 1;
       worker.state = 'running';
       worker.turnId = turn?.id || event.params.turnId;
@@ -305,6 +324,7 @@ export class BridgeSupervisor {
       (!worker.turnId || worker.turnId === (turn?.id || event.params.turnId))
     ) {
       worker.eventVersion = (worker.eventVersion || 0) + 1;
+      worker.waitingForInput = false;
       if (worker.state !== 'queued')
         worker.state =
           turn?.status === 'failed'

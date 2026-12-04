@@ -242,10 +242,12 @@ export class BridgeService extends EventEmitter {
     if (this.subscribed.get(id) === (this.rpc.epochFor?.(id) ?? this.rpc.epoch)) return;
     try {
       const resumed = await this.rpc.request('thread/resume', { threadId: id, excludeTurns: true });
-      if (resumed.collaborationMode)
+      if (resumed.collaborationMode || resumed.model || resumed.reasoningEffort !== undefined)
         this.settings.set(id, {
-          collaborationMode: resumed.collaborationMode,
-          model: resumed.model
+          ...this.settings.get(id),
+          ...(resumed.collaborationMode ? { collaborationMode: resumed.collaborationMode } : {}),
+          ...(resumed.model ? { model: resumed.model } : {}),
+          ...(resumed.reasoningEffort !== undefined ? { effort: resumed.reasoningEffort } : {})
         });
       this.subscribed.set(id, this.rpc.epochFor?.(id) ?? this.rpc.epoch);
     } catch (e) {
@@ -682,14 +684,19 @@ export class BridgeService extends EventEmitter {
           threadId: id,
           name: title.trim().slice(0, 160)
         });
+      let collaborationMode;
       if (planMode) {
         this.settings.set(id, {
           model: started.model,
-          collaborationMode: started.collaborationMode
+          effort: started.reasoningEffort
         });
-        await this.setPlanMode(id, true);
+        collaborationMode = await this.setPlanMode(id, true, { returnMode: true });
       }
-      const result = await this.rpc.request('turn/start', { threadId: id, input: textInput(text) });
+      const result = await this.rpc.request('turn/start', {
+        threadId: id,
+        input: textInput(text),
+        ...(collaborationMode ? { collaborationMode } : {})
+      });
       return { threadId: id, turnId: result.turn.id, status: result.turn.status };
     } catch (e) {
       e.threadId = id;
@@ -864,7 +871,11 @@ export class BridgeService extends EventEmitter {
     return { threadId: id, queuedId: result.queuedSubmission.id, status: 'queued' };
   }
 
-  async send(id, { text = '', mode = 'auto', expectedTurnId, requestId, attachments = [] }) {
+  async send(
+    id,
+    { text = '', mode = 'auto', expectedTurnId, requestId, attachments = [] },
+    { collaborationMode } = {}
+  ) {
     checkId(id);
     const queueIntentVersion = this.queueIntentVersions.get(id) || 0;
     if (typeof text !== 'string') checkText(text);
@@ -960,7 +971,8 @@ export class BridgeService extends EventEmitter {
     const result = await this.rpc.request('turn/start', {
       threadId: id,
       input,
-      clientUserMessageId: requestId
+      clientUserMessageId: requestId,
+      ...(collaborationMode ? { collaborationMode } : {})
     });
     return { threadId: id, turnId: result.turn.id, status: result.turn.status };
   }
@@ -1294,7 +1306,7 @@ export class BridgeService extends EventEmitter {
     return { threadId: id, status: body.action };
   }
 
-  async setPlanMode(id, enabled) {
+  async setPlanMode(id, enabled, { returnMode = false } = {}) {
     checkId(id);
     if (typeof enabled !== 'boolean') throw new HttpError(400, 'Choose a plan mode.');
     await this.attach(id);
@@ -1304,7 +1316,7 @@ export class BridgeService extends EventEmitter {
       saved?.model ||
       (await this.rpc.request('thread/read', { threadId: id, includeTurns: false })).thread.model ||
       this.config.model;
-    if (!model)
+    if (typeof model !== 'string' || !model.trim() || model.length > 200)
       throw new HttpError(
         409,
         'The current model is unavailable. Reconnect before changing Plan mode.'
@@ -1319,15 +1331,40 @@ export class BridgeService extends EventEmitter {
       }
     };
     await this.rpc.request('thread/settings/update', { threadId: id, collaborationMode: mode });
-    this.settings.set(id, { ...saved, collaborationMode: mode });
+    // A native settings notification may already contain a later choice.
+    if (this.settings.get(id) === saved)
+      this.settings.set(id, { ...saved, collaborationMode: mode });
     this.emit('event', { method: 'bridge/settingsChanged', params: { threadId: id } });
-    return { planMode: enabled };
+    return returnMode ? mode : { planMode: enabled };
   }
 
-  async implementPlan(id, { planId, turnId, requestId }) {
+  async implementPlan(id, { planId, turnId }) {
     checkId(id);
     checkId(planId);
     checkId(turnId);
+    if (!this.journal) throw new HttpError(503, 'Durable delivery storage is unavailable.');
+    const executionId =
+      'plan_' +
+      crypto
+        .createHash('sha256')
+        .update(JSON.stringify([id, turnId, planId]))
+        .digest('hex');
+    const execute = async () => {
+      const collaborationMode = await this.setPlanMode(id, false, { returnMode: true });
+      return this.send(
+        id,
+        {
+          text: 'Please implement the plan.',
+          mode: 'start',
+          requestId: executionId
+        },
+        { collaborationMode }
+      );
+    };
+    const deliver = () =>
+      this.journal.run(executionId, 'plan-implementation:' + id, { planId, turnId }, execute);
+    if (this.journal.entries.has(executionId) || this.journal.inflight.has(executionId))
+      return deliver();
     // The browser supplies identities, never a trusted "ready" flag or plan text.
     const detail = await this.read(id);
     const latest = detail.turns[0];
@@ -1346,8 +1383,7 @@ export class BridgeService extends EventEmitter {
       (plan?.item || plan)?.id !== planId
     )
       throw new HttpError(409, 'The plan changed or work is running. Refresh before implementing.');
-    await this.setPlanMode(id, false);
-    return this.send(id, { text: 'Please implement the plan.', mode: 'start', requestId });
+    return deliver();
   }
 
   async archive(id) {
