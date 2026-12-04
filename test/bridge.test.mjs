@@ -51,7 +51,7 @@ test('Queue prefers native admission and only known pre-admission refusals can u
  const request={mode:'queue',text:'Native first',requestId:'original_request'};
  assert.deepEqual(await service.send('owned',request),{threadId:'owned',queuedId:request.requestId,status:'queued',source:'native'});assert.deepEqual(calls,[{threadId:'owned',id:request.requestId,text:request.text,attachments:[]}]);assert.equal(rpc.calls.length,0);
  for(const code of ['delivery_unknown','native_queue_conflict','invalid_native_queue_operation']){failure=code;await assert.rejects(service.send('owned',request),error=>error.code===code);assert.equal(rpc.calls.length,0,'No second delivery route after an unknown or conflicting native result');}
- failure='native_queue_unsupported';assert.equal((await service.send('owned',request)).queuedId,'fallback');assert.equal(rpc.calls.filter(call=>call.method==='thread/queue/add').length,1);assert.equal(rpc.calls.find(call=>call.method==='thread/queue/add').params.clientUserMessageId,request.requestId);
+ for(const code of ['native_queue_unsupported','native_queue_busy']){failure=code;assert.equal((await service.send('owned',request)).queuedId,'fallback');}assert.equal(rpc.calls.filter(call=>call.method==='thread/queue/add').length,2);assert.ok(rpc.calls.filter(call=>call.method==='thread/queue/add').every(call=>call.params.clientUserMessageId===request.requestId));
 });
 
 test('Queue receipts do not wait for native view attachment and the disabled feature stays inactive',async t=>{

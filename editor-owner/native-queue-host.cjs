@@ -157,7 +157,7 @@ class NativeQueueHost {
   }
   async snapshot(threadId){
     if(!validId(threadId))throw error('Invalid chat ID.','invalid_native_queue_operation',400);
-    return this.withNative(async native=>{await native.coordinator.executionReady;const json=await this.readRows(native,threadId),rows=JSON.parse(json);if(rows.some(row=>!row||!validId(row.id)||typeof row.text!=='string')||new Set(rows.map(row=>row.id)).size!==rows.length)throw error('The native queue format changed.');return {queueEditingVersion,...(this.serverInterface(native)?{serverQueueVersion:1}:{}),...(this.dispatchInterface(native)?{nativeDispatchVersion:1}:{}),...(this.admissionInterface(native)?{nativeAdmissionVersion:1}:{}),revision:revision(json),ids:rows.map(row=>row.id),count:rows.length};});
+    return this.withNative(async native=>{await native.coordinator.executionReady;const json=await this.readRows(native,threadId),rows=JSON.parse(json);if(rows.some(row=>!row||!validId(row.id)||typeof row.text!=='string')||new Set(rows.map(row=>row.id)).size!==rows.length)throw error('The native queue format changed.');return {queueEditingVersion,...(this.serverInterface(native)?{serverQueueVersion:1}:{}),...(this.dispatchInterface(native)?{nativeDispatchVersion:1}:{}),...(this.admissionInterface(native)?{nativeAdmissionVersion:2}:{}),revision:revision(json),ids:rows.map(row=>row.id),count:rows.length};});
   }
   dispatchInterface(native){
     this.validate(native);const {manager,coordinator}=native,execution=coordinator.execution;
@@ -168,7 +168,7 @@ class NativeQueueHost {
   }
   admissionInterface(native){
     const dispatch=this.dispatchInterface(native);if(!dispatch)return null;
-    const {manager,coordinator}=native,current={restore:coordinator.restoreQueuedMessage,cwd:manager.getConversationCwd};
+    const {manager,coordinator}=native,current={restore:coordinator.restoreQueuedMessage,cwd:manager.getConversationCwd,clientReady:coordinator.execution?.isClientReady};
     if(Object.values(current).some(method=>typeof method!=='function'))return null;
     if(native.admissionMethods&&(native.admissionMethods.dispatch!==dispatch||Object.keys(current).some(key=>native.admissionMethods[key]!==current[key])))throw error('The native admission interface changed.');
     return native.admissionMethods??={...current,dispatch};
@@ -217,6 +217,10 @@ class NativeQueueHost {
         if(rows.some(row=>row?.id===request.id))throw error('The native queue changed. Refresh before queueing.','native_queue_conflict');
         const message=nativeMessage(request,{...defaults,images});
         if(rows.length>=1000||JSON.stringify([...rows,message]).length>64*1024*1024)throw error('The native queue is full.');
+        // Ownership alone does not mean the editor can drain its queue (for
+        // example while its client is not ready). Refuse before persistence so
+        // the existing phone/server queue remains a valid delivery route.
+        if(methods.clientReady.call(methods.dispatch.execution,request.threadId,message)!==true)throw error('The native queue client is not ready.','native_queue_busy');
         owner();committing=true;
         // Native restore uses its serialized updater, cache and notifications.
         // Append at execution time, after any concurrent native admissions.

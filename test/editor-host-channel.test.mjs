@@ -17,7 +17,7 @@ function client(t,url,nativeHost,extra={}){
 
 test('new phone input reaches only its native owner through encrypted capability-gated admission',async t=>{
  const {hub,url}=await fixture(t),calls=[],wire=[],imageId='11111111-2222-4333-8444-555555555555';hub.wss.on('connection',ws=>ws.on('message',bytes=>wire.push(Buffer.from(bytes))));
- const native={snapshot:async()=>({queueEditingVersion:2,serverQueueVersion:1,nativeAdmissionVersion:1,revision,ids:[],count:0}),serverQueueInfo:async id=>({serverQueueVersion:1,ownsThread:id==='owned',observed:false}),observeServerQueue:async()=>{throw Error('Admission must not install a server adapter');},admit:async request=>{calls.push(request);return {status:'queued',messageId:request.id,revision};}};
+ const native={snapshot:async()=>({queueEditingVersion:2,serverQueueVersion:1,nativeAdmissionVersion:2,revision,ids:[],count:0}),serverQueueInfo:async id=>({serverQueueVersion:1,ownsThread:id==='owned',observed:false}),observeServerQueue:async()=>{throw Error('Admission must not install a server adapter');},admit:async request=>{calls.push(request);return {status:'queued',messageId:request.id,revision};}};
  const c=client(t,url,native),online=once(c,'online');c.start();await online;
  const request={threadId:'owned',id:'phone_original',text:'PRIVATE_NEW_NATIVE_INPUT_123',attachments:[imageId]};
  assert.equal((await hub.admitQueue(request)).messageId,request.id);assert.deepEqual(calls,[request]);assert.ok(wire.length>0&&wire.every(bytes=>!bytes.includes(Buffer.from(request.text))&&!bytes.includes(Buffer.from(imageId))));
@@ -28,9 +28,16 @@ test('new phone input reaches only its native owner through encrypted capability
 
 test('a lost admission acknowledgement is uncertain and never replayed on the native channel',async t=>{
  const {hub,url}=await fixture(t);hub.requestTimeout=30;let calls=0;
- const native={snapshot:async()=>({queueEditingVersion:2,serverQueueVersion:1,nativeAdmissionVersion:1,revision,ids:[],count:0}),serverQueueInfo:async()=>({serverQueueVersion:1,ownsThread:true,observed:false}),observeServerQueue:async()=>{},admit:async()=>{calls++;return new Promise(()=>{});}};
+ const native={snapshot:async()=>({queueEditingVersion:2,serverQueueVersion:1,nativeAdmissionVersion:2,revision,ids:[],count:0}),serverQueueInfo:async()=>({serverQueueVersion:1,ownsThread:true,observed:false}),observeServerQueue:async()=>{},admit:async()=>{calls++;return new Promise(()=>{});}};
  const c=client(t,url,native),online=once(c,'online');c.start();await online;
  await assert.rejects(hub.admitQueue({threadId:'owned',id:'original_phone',text:'Uncertain input',attachments:[]}),error=>error.code==='delivery_unknown');assert.equal(calls,1);assert.equal(hub.hosts.values().next().value.pending.size,0);
+});
+
+test('older admission capabilities fall back before selecting or mutating the native queue',async t=>{
+ const {hub,url}=await fixture(t);let calls=0;
+ const native={snapshot:async()=>({queueEditingVersion:2,serverQueueVersion:1,nativeAdmissionVersion:1,revision,ids:[],count:0}),serverQueueInfo:async()=>{calls++;return {serverQueueVersion:1,ownsThread:true,observed:false};},observeServerQueue:async()=>{},admit:async()=>{calls++;throw Error('Legacy readiness contract must not be used');}};
+ const c=client(t,url,native),online=once(c,'online');c.start();await online;
+ const request={threadId:'owned',id:'phone_original',text:'Keep this input',attachments:[]};await assert.rejects(hub.admitQueue(request),error=>error.code==='native_queue_unsupported');await assert.rejects(hub.request(queuePath,'admit',request),error=>error.code==='native_queue_unsupported');assert.equal(calls,0);assert.equal(hub.status(queuePath).writable,true,'Other validated native queue controls remain available');
 });
 
 test('named native dispatch is capability gated, encrypted and validates its exact receipt',async t=>{

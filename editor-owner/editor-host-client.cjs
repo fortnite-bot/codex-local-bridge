@@ -29,7 +29,7 @@ class EditorHostClient extends EventEmitter {
       queueEditingVersion=capabilities.queueEditingVersion===2?2:0;writable=queueEditingVersion===2;
       serverQueueVersion=writable&&capabilities.serverQueueVersion===1&&typeof nativeHost.serverQueueInfo==='function'&&typeof nativeHost.observeServerQueue==='function'?1:0;
       nativeDispatchVersion=writable&&capabilities.nativeDispatchVersion===1&&typeof nativeHost.dispatch==='function'?1:0;
-      nativeAdmissionVersion=writable&&capabilities.nativeAdmissionVersion===1&&typeof nativeHost.admit==='function'?1:0;
+      nativeAdmissionVersion=writable&&capabilities.nativeAdmissionVersion===2&&typeof nativeHost.admit==='function'?2:0;
     }catch{this.releaseHost(nativeHost);}
     if(!this.started||generation!==this.generation){this.releaseHost(nativeHost);return;}
     const channel=new SecureChannel('client'),offer=Buffer.from(await channel.offer()),headers=auth.upgradeHeaders(config.token),nonce=headers['x-bridge-editor-nonce'];
@@ -46,7 +46,7 @@ class EditorHostClient extends EventEmitter {
         const serverMethod=['serverQueueInfo','observeServerQueue'].includes(frame.method);
         if(serverMethod&&serverQueueVersion!==1)throw Object.assign(Error('Native server queue observation is unavailable.'),{code:'native_queue_unavailable'});
         if(frame.method==='dispatch'&&nativeDispatchVersion!==1)throw Object.assign(Error('Native queued dispatch is unavailable.'),{code:'native_queue_unsupported'});
-        if(frame.method==='admit'&&nativeAdmissionVersion!==1)throw Object.assign(Error('Native queue admission is unavailable.'),{code:'native_queue_unsupported'});
+        if(frame.method==='admit'&&nativeAdmissionVersion!==2)throw Object.assign(Error('Native queue admission is unavailable.'),{code:'native_queue_unsupported'});
         const result=frame.method==='snapshot'?await nativeHost.snapshot(frame.params.threadId):['mutate','dispatch','admit'].includes(frame.method)?await nativeHost[frame.method](frame.params):await nativeHost[frame.method](frame.params.threadId);
         await send({type:'reply',id:frame.id,result});
       }catch(failure){
