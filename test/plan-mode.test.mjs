@@ -27,7 +27,7 @@ test('Implement validates the current completed plan before mode or turn mutatio
   const valid={activeTurn:null,turns:[{id:'turn',status:'completed'}],items:[{turnId:'turn',item:{id:'plan',type:'plan',text:'Synthetic plan'}}]};
   let detail=valid;
   service.read=async()=>detail;
-  for(const changed of [{...valid,activeTurn:{id:'running'}},{...valid,turns:[{id:'newer',status:'completed'}]},{...valid,items:[]}]){
+  for(const changed of [{...valid,activeTurn:{id:'running'}},{...valid,turns:[{id:'newer',status:'completed'}]},{...valid,items:[]}, {...valid,items:[{turnId:'turn',item:{type:'userMessage',id:'steer'}},...valid.items]}, {...valid,items:[{turnId:'turn',item:{type:'plan',id:'newer_plan'}},...valid.items]}]){
     detail=changed;await assert.rejects(service.implementPlan('chat',{planId:'plan',turnId:'turn',requestId:'request'}),/plan changed/);
   }
   assert.equal(calls.length,0);

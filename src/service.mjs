@@ -1334,10 +1334,17 @@ export class BridgeService extends EventEmitter {
     const plan = detail.items.find((entry) => {
       const item = entry.item || entry;
       return (
-        item.type === 'plan' && item.id === planId && (entry.turnId || item.bridgeTurnId) === turnId
+        ['plan', 'userMessage'].includes(item.type) &&
+        (entry.turnId || item.bridgeTurnId) === turnId
       );
     });
-    if (detail.activeTurn || latest?.id !== turnId || latest?.status !== 'completed' || !plan)
+    if (
+      detail.activeTurn ||
+      latest?.id !== turnId ||
+      latest?.status !== 'completed' ||
+      (plan?.item || plan)?.type !== 'plan' ||
+      (plan?.item || plan)?.id !== planId
+    )
       throw new HttpError(409, 'The plan changed or work is running. Refresh before implementing.');
     await this.setPlanMode(id, false);
     return this.send(id, { text: 'Please implement the plan.', mode: 'start', requestId });

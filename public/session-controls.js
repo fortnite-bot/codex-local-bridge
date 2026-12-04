@@ -82,8 +82,8 @@ export function sessionControls({api,getDetail,refresh,notice,requestId,archived
     byId('enable-plan').hidden=plan;byId('enable-plan').disabled=!detail?.controlled;
     byId('message').placeholder=plan?'Describe your task to generate a plan…':'Work with Codex';
     const latest=detail?.turns?.[0];
-    const entry=detail?.items?.find(entry=>{const item=entry.item||entry;return item.type==='plan'&&(entry.turnId||item.bridgeTurnId)===latest?.id;});
-    candidate=entry?{threadId:detail.thread.id,turnId:latest.id,planId:(entry.item||entry).id}:null;
+    const entry=detail?.items?.find(entry=>{const item=entry.item||entry;return ['plan','userMessage'].includes(item.type)&&(entry.turnId||item.bridgeTurnId)===latest?.id;});
+    candidate=(entry?.item||entry)?.type==='plan'?{threadId:detail.thread.id,turnId:latest.id,planId:(entry.item||entry).id}:null;
     ready.hidden=!candidate||Boolean(detail?.activeTurn)||latest?.status!=='completed'||dismissed.has(candidate.planId);
     implement.disabled=implementing||!detail?.controlled;
   };
