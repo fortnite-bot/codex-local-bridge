@@ -541,6 +541,13 @@ $('delivery-history').onclick=async()=>{
 };
 $('close-history').onclick=()=>$('history-dialog').close();
 $('close-schedules').onclick = () => $('schedules-dialog').close();
+$('export-schedule-audit').onclick=async()=>{
+  const button=$('export-schedule-audit');button.disabled=true;
+  try{
+    const audit=await api('/api/schedules/audit'),url=URL.createObjectURL(new Blob([JSON.stringify(audit,null,2)],{type:'application/json'}));
+    const link=document.createElement('a');link.href=url;link.download='bridge-schedule-audit-'+new Date().toISOString().slice(0,10)+'.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }catch(error){notice(error.message,true);}finally{button.disabled=false;}
+};
 function closeTransport() {
   socket?.close(); socket = null;
   fallback?.close(); fallback = null;

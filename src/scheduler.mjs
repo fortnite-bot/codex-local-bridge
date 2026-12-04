@@ -26,11 +26,11 @@ export function scheduleTime(local, zone = DEFAULT_TIME_ZONE, now = Date.now(), 
 // Claim on disk before dispatch. The delivery journal settles crash recovery:
 // a completed receipt is recovered, an uncertain receipt is never re-sent.
 export class MessageScheduler extends EventEmitter {
-  constructor({ file, deliver, ready = () => true, prepare, receipt, now = Date.now }) {
+  constructor({ file, deliver, ready = () => true, prepare, receipt, storage, now = Date.now }) {
     super(); this.file = file; this.deliver = deliver; this.ready = ready;
-    this.receipt = receipt; this.now = now; this.prepare=prepare;this.prepared=new Set();this.prepareRetry=new Map();this.generation=0; this.jobs = new Map(); this.running = false;
-    if (fs.existsSync(file)) {
-      const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    this.storage=storage;this.receipt = receipt; this.now = now; this.prepare=prepare;this.prepared=new Set();this.prepareRetry=new Map();this.generation=0; this.jobs = new Map(); this.running = false;
+    const saved=storage?storage.read():fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')):null;
+    if (saved) {
       if (saved.version !== 1 || !Array.isArray(saved.jobs)) throw new Error('Unrecognized schedule storage format.');
       for (const job of saved.jobs) this.jobs.set(job.id, job);
       let changed = false;
@@ -52,7 +52,8 @@ export class MessageScheduler extends EventEmitter {
     }
   }
 
-  save() {
+  save(context) {
+    if(this.storage){try{return this.storage.write({jobs:[...this.jobs.values()]},context);}catch(error){this.emit('fault',error);throw error;}}
     const temporary = `${this.file}.${crypto.randomUUID()}.tmp`;
     const fd = fs.openSync(temporary, 'wx', 0o600);
     try { fs.writeFileSync(fd, JSON.stringify({ version: 1, jobs: [...this.jobs.values()] }, null, 2)); fs.fsyncSync(fd); }
@@ -89,32 +90,32 @@ export class MessageScheduler extends EventEmitter {
     };
   }
 
-  create(input) {
+  create(input,context) {
     if ([...this.jobs.values()].filter(j => ['scheduled','dispatching'].includes(j.status)).length >= 100) throw new HttpError(409, 'There are already 100 pending messages. Cancel one before adding another.');
     const fields = this.fields(input);
     const job = { id: crypto.randomUUID(), ...fields, status: 'scheduled', createdAt: new Date(this.now()).toISOString() };
     this.jobs.set(job.id, job);
-    try { this.save(); } catch (e) { this.jobs.delete(job.id); throw e; }
+    try { this.save(context); } catch (e) { this.jobs.delete(job.id); throw e; }
     this.changed(job); return copy(job);
   }
 
-  update(id, input) {
+  update(id, input,context) {
     const previous = this.get(id);
     if (previous.status !== 'scheduled') throw new HttpError(409, 'This message has already started delivery and cannot be edited.');
     const job = { ...previous, ...this.fields({ ...input, threadId: previous.threadId, threadTitle: previous.threadTitle }), updatedAt: new Date(this.now()).toISOString() };
     this.jobs.set(id, job);
-    try { this.save(); } catch (e) { this.jobs.set(id, previous); throw e; }
+    try { this.save(context); } catch (e) { this.jobs.set(id, previous); throw e; }
     this.prepared.delete(id);this.prepareRetry.delete(id);
     this.changed(job); return copy(job);
   }
 
-  cancel(id) {
+  cancel(id,context) {
     const previous = this.get(id);
     if (previous.status === 'cancelled') return previous;
     if (previous.status !== 'scheduled') throw new HttpError(409, 'This message has already started delivery. Check the chat before taking another action.');
     const job = { ...previous, status: 'cancelled', cancelledAt: new Date(this.now()).toISOString() };
     this.jobs.set(id, job);
-    try { this.save(); } catch (e) { this.jobs.set(id, previous); throw e; }
+    try { this.save(context); } catch (e) { this.jobs.set(id, previous); throw e; }
     this.prepared.delete(id);this.prepareRetry.delete(id);
     this.changed(job); return copy(job);
   }
@@ -124,6 +125,7 @@ export class MessageScheduler extends EventEmitter {
     this.running = true;
     const generation=this.generation;
     try {
+      this.storage?.assertUnchanged();
       const due = [...this.jobs.values()].filter(j => j.status === 'scheduled' && Date.parse(j.dueAt) <= this.now())
         .sort((a,b) => a.dueAt.localeCompare(b.dueAt) || a.createdAt.localeCompare(b.createdAt));
       for (const job of due) {
