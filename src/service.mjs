@@ -361,7 +361,9 @@ export class BridgeService extends EventEmitter {
 
   async fallbackNativeLocked(id,row){
     checkId(id);checkId(row.id);if(this.disposed)throw new HttpError(503,'The Bridge connection changed. Refresh before retrying.');
-    if(row.submissionOptions?.shouldSendPermissionOverrides || row.submissionOptions?.usePermissionSelection)throw new HttpError(409,'Retry this message in VS Code to preserve its permission selection.');
+    const options=row.submissionOptions;
+    const serverDefaults=options?.permissionSelection?.kind==='server-default'&&Object.keys(options.permissionSelection).length===1&&options.permissionProfileId==null;
+    if(options?.shouldSendPermissionOverrides || options?.usePermissionSelection&&!serverDefaults)throw new HttpError(409,'Retry this message in VS Code to preserve its permission selection.');
     // Unknown rich context cannot silently disappear through a fallback.
     const context=row.context || {};
     for(const key of ['addedFiles','fileAttachments','pastedTextAttachments','uploadedFileAttachments','commentAttachments','mcpAppModelContextAttachments','selectedTextAttachments','chatGptConversationContexts','threadReferences','appshotContexts']){
@@ -404,6 +406,18 @@ export class BridgeService extends EventEmitter {
     const input=await messageInput(text,attachments);
     if (!['auto', 'steer', 'start', 'queue'].includes(mode)) throw new HttpError(400, 'Invalid delivery mode.');
     if (mode === 'queue') {
+      if(this.config.nativeQueueAdmission===true&&typeof this.editorHosts?.admitQueue==='function'){
+        try{
+          const result=await this.editorHosts.admitQueue({threadId:id,id:requestId,text,attachments});
+          this.emit('event',{method:'bridge/queueChanged',params:{threadId:id}});
+          return {threadId:id,queuedId:result.messageId,status:'queued',source:'native'};
+        }catch(error){
+          // These are known refusals before native admission. An uncertain
+          // acknowledgement must remain in the journal and must never fall
+          // through to a second submission via the app-server queue.
+          if(!['native_queue_unsupported','native_queue_unavailable','native_queue_busy'].includes(error.code))throw error;
+        }
+      }
       // Explicit phone input may start a fallback; merely viewing never does.
       try{await this.attach(id);}catch(error){if(error.code!=='other_owner')throw error;}
       const result = await this.rpc.request('thread/queue/add', { threadId: id, input, clientUserMessageId: requestId });

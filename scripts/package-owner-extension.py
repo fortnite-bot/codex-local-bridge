@@ -23,7 +23,7 @@ target.parent.mkdir(parents=True,exist_ok=True)
 with zipfile.ZipFile(target,'w',zipfile.ZIP_DEFLATED) as z:
     z.writestr('extension.vsixmanifest',manifest)
     z.writestr('[Content_Types].xml',types)
-    sources=['queue-operations.cjs','native-queue-host.cjs','native-server-queue.cjs','editor-channel-auth.cjs','editor-host-client.cjs']
+    sources=['queue-operations.cjs','native-queue-host.cjs','native-server-queue.cjs','native-admission.cjs','editor-channel-auth.cjs','editor-host-client.cjs']
     for name in sources+(['controls-extension.cjs'] if args.controls else ['extension.cjs']):z.write(root/'editor-owner'/name,'extension/'+name)
     z.write(package_file,'extension/package.json')
     z.writestr('extension/bridge.json',json.dumps({'install':str(install)}))

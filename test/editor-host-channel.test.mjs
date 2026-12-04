@@ -15,6 +15,24 @@ function client(t,url,nativeHost,extra={}){
  const instance=new EditorHostClient({getConnection:async()=>({url,token,queuePath,version:'fixture'}),getNativeHost:async()=>nativeHost,loadChannel,retryMs:100000,...extra});t.after(()=>instance.stop());return instance;
 }
 
+test('new phone input reaches only its native owner through encrypted capability-gated admission',async t=>{
+ const {hub,url}=await fixture(t),calls=[],wire=[],imageId='11111111-2222-4333-8444-555555555555';hub.wss.on('connection',ws=>ws.on('message',bytes=>wire.push(Buffer.from(bytes))));
+ const native={snapshot:async()=>({queueEditingVersion:2,serverQueueVersion:1,nativeAdmissionVersion:1,revision,ids:[],count:0}),serverQueueInfo:async id=>({serverQueueVersion:1,ownsThread:id==='owned',observed:false}),observeServerQueue:async()=>{throw Error('Admission must not install a server adapter');},admit:async request=>{calls.push(request);return {status:'queued',messageId:request.id,revision};}};
+ const c=client(t,url,native),online=once(c,'online');c.start();await online;
+ const request={threadId:'owned',id:'phone_original',text:'PRIVATE_NEW_NATIVE_INPUT_123',attachments:[imageId]};
+ assert.equal((await hub.admitQueue(request)).messageId,request.id);assert.deepEqual(calls,[request]);assert.ok(wire.length>0&&wire.every(bytes=>!bytes.includes(Buffer.from(request.text))&&!bytes.includes(Buffer.from(imageId))));
+ await assert.rejects(hub.admitQueue({...request,threadId:'foreign'}),error=>error.code==='native_queue_unavailable');assert.equal(calls.length,1);
+ await assert.rejects(hub.admitQueue({...request,cwd:'/browser-chosen'}),error=>error.code==='invalid_native_queue_operation');assert.equal(calls.length,1);
+ native.admit=async()=>({status:'queued',messageId:'different',revision});await assert.rejects(hub.admitQueue(request),error=>error.code==='delivery_unknown');
+});
+
+test('a lost admission acknowledgement is uncertain and never replayed on the native channel',async t=>{
+ const {hub,url}=await fixture(t);hub.requestTimeout=30;let calls=0;
+ const native={snapshot:async()=>({queueEditingVersion:2,serverQueueVersion:1,nativeAdmissionVersion:1,revision,ids:[],count:0}),serverQueueInfo:async()=>({serverQueueVersion:1,ownsThread:true,observed:false}),observeServerQueue:async()=>{},admit:async()=>{calls++;return new Promise(()=>{});}};
+ const c=client(t,url,native),online=once(c,'online');c.start();await online;
+ await assert.rejects(hub.admitQueue({threadId:'owned',id:'original_phone',text:'Uncertain input',attachments:[]}),error=>error.code==='delivery_unknown');assert.equal(calls,1);assert.equal(hub.hosts.values().next().value.pending.size,0);
+});
+
 test('named native dispatch is capability gated, encrypted and validates its exact receipt',async t=>{
  const {hub,url}=await fixture(t),calls=[],native={snapshot:async()=>({queueEditingVersion:2,nativeDispatchVersion:1,revision,ids:['native_one'],count:1}),async dispatch(params){calls.push(params);return {status:'sent',kind:params.action,turnId:'confirmed',messageId:params.id};}};
  const c=client(t,url,native),online=once(c,'online');c.start();await online;assert.equal(hub.status(queuePath).nativeDispatchVersion,1);
