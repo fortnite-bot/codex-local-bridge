@@ -353,7 +353,7 @@ export const server = http.createServer(async (req, res) => {
 const ownerHub=new OwnerHub(server,backendToken,{statusFile:path.join(RUNTIME,'native-owners.json')});
 const editorHosts=new EditorHostHub(server,backendToken,{allowedQueueFiles:editorQueueFiles});
 editorHosts.on('changed',file=>{
-  const known=[...editorQueue.files.keys()].find(value=>process.platform==='win32'?value.toLowerCase()===file.toLowerCase():value===file)||file;
+  const known=[...editorQueue.files.keys(),...editorQueue.watchers.keys()].find(value=>process.platform==='win32'?value.toLowerCase()===file.toLowerCase():value===file)||file;
   editorQueue.add(known).then(()=>{
     for(const id of editorQueue.files.get(known)?.keys()||[])threadStreams.queueChanged(id);
   }).catch(()=>{});

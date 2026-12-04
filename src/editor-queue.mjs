@@ -31,6 +31,9 @@ export class EditorQueue extends EventEmitter {
       });
       watcher.on('error',()=>{watcher.close();if(this.watchers.get(file)?.watcher===watcher)this.watchers.delete(file);});
       this.watchers.set(file,{directory,watcher});
+      // Creation can advance between existsSync and watch(). Recheck after
+      // subscribing so the next segment is either already visible or watched.
+      this.watchFile(file);
     }catch{}
   }
   async load(file){

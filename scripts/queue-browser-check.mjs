@@ -18,7 +18,7 @@ try{
     if(p==='/api/threads/fixture')return route.fulfill({json:detail()});
     if(p==='/api/threads')return route.fulfill({json:{data:[thread]}});
     if(p==='/api/schedules')return route.fulfill({json:{data:[]}});
-    if(p==='/api/threads/fixture/media/photo')return route.fulfill({contentType:'image/png',body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==','base64')});
+    if(p==='/api/threads/fixture/media/photo')return route.fulfill({contentType:'image/png',body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==','base64')});
     const asset=assets[p];assert.ok(asset,'Unexpected route '+p);return route.fulfill({contentType:asset[1],body:assetContents[asset[0]].toString().replaceAll('__BRIDGE_BUILD__',buildId)});
   });
   await page.routeWebSocket('**/api/live',socket=>{
