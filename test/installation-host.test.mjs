@@ -67,3 +67,10 @@ test('concurrent lifecycle writers serialize and automatic resume cannot overrid
 test('explicit recovery never removes a live or uncertain lifecycle writer lock',async t=>{
  const {root}=await fixture(t),file=path.join(root,'data/lifecycle.lock');await fs.writeFile(file,JSON.stringify({format:1,pid:12345,nonce:'synthetic-nonce'}));await assert.rejects(reclaimAbandonedMaintenance(root,{async processState(){return {alive:true};}},true),/still present or uncertain/);assert.equal(await reclaimAbandonedMaintenance(root,{async processState(){return {alive:false};}},true),true);await setLifecycle(root,'stopped');assert.equal((await lifecycleState(root)).desired,'stopped');
 });
+
+test('awake helpers follow explicit policy changes and release on maintenance or Stop without touching OS power settings',async t=>{
+ const {root}=await fixture(t);await atomicJson(path.join(root,'data/config.json'),{keepAwake:'ac'});await setLifecycle(root,'running');const starts=[],released=[];
+ const guardian=new OwnedGuardian({root,port:{power(mode){starts.push(mode);return {stdin:{end(){released.push(mode);}}};}}});await guardian.readState();guardian.updatePower();guardian.updatePower();assert.deepEqual(starts,['ac']);
+ await atomicJson(path.join(root,'data/config.json'),{keepAwake:'always'});await guardian.readState();guardian.updatePower();assert.deepEqual(starts,['ac','always']);assert.deepEqual(released,['ac']);
+ await setLifecycle(root,'maintenance');await guardian.readState();guardian.updatePower();assert.deepEqual(released,['ac','always']);await setLifecycle(root,'stopped');await guardian.readState();guardian.updatePower();assert.deepEqual(starts,['ac','always']);
+});

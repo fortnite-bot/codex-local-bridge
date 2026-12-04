@@ -87,7 +87,24 @@ export class FixtureSetupOperations {
       tailscale: { state: 'ready', code: 'tailscale_ready' },
       installation: { state: 'ready', code: 'installation_ready' },
       configuration: { state: 'ready', code: 'configuration_ready' },
-      storage: { state: 'ready', code: 'storage_ready' },
+      components: { storage: { state: 'ready', code: 'storage_ready' } },
+      storage: {
+        totalBytes: 40 * 1024 ** 2,
+        incomplete: true,
+        skipped: 2,
+        inspectedAt: '2025-01-02T03:04:05.000Z',
+        categories: Object.fromEntries(
+          ['uploads', 'backups', 'diagnostics', 'state', 'other'].map((name) => [
+            name,
+            {
+              bytes: name === 'diagnostics' ? 40 * 1024 ** 2 : 0,
+              files: name === 'diagnostics' ? 4 : 0,
+              budgetBytes: 16 * 1024 ** 2,
+              overBudget: name === 'diagnostics'
+            }
+          ])
+        )
+      },
       watchers: { state: 'ready', code: 'watcher_ready' },
       phone: {
         state: this.confirmed ? 'approved' : 'pending',

@@ -85,6 +85,7 @@ export async function backendHealth(rpc) {
   }
 }
 export function healthReport(input = {}) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) input = {};
   const components = {};
   for (const name of componentNames) {
     const item = input.components?.[name] || input[name] || {};
@@ -107,7 +108,9 @@ export function healthReport(input = {}) {
     versions: {
       installed: versions(input.versions?.installed),
       running: versions(input.versions?.running),
-      node: versions(input.versions?.node?.replace(/^v/, '')),
+      node: versions(
+        typeof input.versions?.node === 'string' ? input.versions.node.replace(/^v/, '') : null
+      ),
       ownerInstalled: versions(input.versions?.ownerInstalled),
       ownerRunning: versions(input.versions?.ownerRunning),
       controlsInstalled: versions(input.versions?.controlsInstalled),
@@ -144,21 +147,41 @@ export function healthDisplay(input) {
 }
 
 function storageReport(input) {
-  const count = (value) => (Number.isSafeInteger(value) && value >= 0 ? value : 0);
+  const count = (value) => Number.isSafeInteger(value) && value >= 0;
+  if (!count(input.totalBytes) || !count(input.skipped) || typeof input.incomplete !== 'boolean')
+    return undefined;
   const categories = {};
   for (const name of ['uploads', 'backups', 'diagnostics', 'state', 'other']) {
-    const value = input.categories?.[name] || {};
+    const value = input.categories?.[name];
+    if (
+      !value ||
+      !count(value.bytes) ||
+      !count(value.files) ||
+      !count(value.budgetBytes) ||
+      typeof value.overBudget !== 'boolean'
+    )
+      return undefined;
     categories[name] = {
-      bytes: count(value.bytes),
-      files: count(value.files),
-      budgetBytes: count(value.budgetBytes),
-      overBudget: value.overBudget === true
+      bytes: value.bytes,
+      files: value.files,
+      budgetBytes: value.budgetBytes,
+      overBudget: value.overBudget || value.bytes > value.budgetBytes
     };
   }
+  if (Object.values(categories).reduce((sum, value) => sum + value.bytes, 0) !== input.totalBytes)
+    return undefined;
+  const inspectedAt =
+    typeof input.inspectedAt === 'string' &&
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(input.inspectedAt) &&
+    Number.isFinite(Date.parse(input.inspectedAt)) &&
+    new Date(input.inspectedAt).toISOString() === input.inspectedAt
+      ? input.inspectedAt
+      : undefined;
   return {
     categories,
-    totalBytes: count(input.totalBytes),
-    incomplete: input.incomplete === true,
-    skipped: count(input.skipped)
+    totalBytes: input.totalBytes,
+    incomplete: input.incomplete,
+    skipped: input.skipped,
+    ...(inspectedAt ? { inspectedAt } : {})
   };
 }

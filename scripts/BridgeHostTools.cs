@@ -78,7 +78,7 @@ class BridgeHostTools {
    try{while(!input.IsCompleted){bool hold=a[1]=="always"||a[1]=="ac"&&SystemInformation.PowerStatus.PowerLineStatus==PowerLineStatus.Online;if(SetThreadExecutionState(hold?0x80000001u:0x80000000u)==0)throw new InvalidOperationException();input.Wait(1000);}}finally{SetThreadExecutionState(0x80000000u);}return 0;
   }
   if(a.Length<3)throw new ArgumentException();string action=a[0],root=Path.GetFullPath(a[1]);Guid id;if(!Guid.TryParse(a[2],out id)||!Path.IsPathRooted(a[1]))throw new ArgumentException();
-  if(action=="in-use"){int native,bridge;bool used=NativeInUse(root,out native,out bridge);Print(new{inUse=used,nativeSessions=native,bridgeProcesses=bridge});return 0;}
+  if(action=="in-use"){int native,bridge;bool used=NativeInUse(root,out native,out bridge);Print(new{inUse=used,retentionSignals=native});return 0;}
   if(action=="cleanup")return Cleanup(root,id.ToString());
   if(action=="protect"){
    string directory=Path.Combine(root,"data");if((File.GetAttributes(directory)&FileAttributes.ReparsePoint)!=0)throw new InvalidOperationException();

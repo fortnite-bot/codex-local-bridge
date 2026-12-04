@@ -23,7 +23,8 @@ import { validateConfig, secrets, readCredential } from './config.mjs';
 import { InstallationHost } from './installation-control.mjs';
 import { loadStorageCipher, readProtectedFile } from './protected-storage.mjs';
 import { healthDisplay } from './health-report.mjs';
-import { localDeviceRead, localDeviceOperator } from '../scripts/device-control.mjs';
+import { localDeviceOperator } from '../scripts/device-control.mjs';
+import { readSetupState } from './setup-read.mjs';
 const hash = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
 // Only the protected local operator identity may be omitted from phone pairing.
 // Browser names and fingerprint fields are supplied by the browser itself.
@@ -33,8 +34,8 @@ export function pairingDevices(rows, local) {
     .map(({ id, keyId, status, createdAt }) => ({ id, keyId, status, createdAt }));
 }
 export class SetupOperations {
-  constructor({ root, bundle, manifestSha256, port, phonePolicy }) {
-    Object.assign(this, { root, bundle, manifestSha256, port, phonePolicy });
+  constructor({ root, bundle, manifestSha256, port, phonePolicy, readState = readSetupState }) {
+    Object.assign(this, { root, bundle, manifestSha256, port, phonePolicy, readState });
     this.data = path.join(root, 'data');
     this.host = new InstallationHost(root, port);
   }
@@ -317,7 +318,7 @@ export class SetupOperations {
     };
   }
   async pairStatus() {
-    const list = await localDeviceRead(this.data, '/api/devices');
+    const list = await this.readState(this.data, '/api/devices');
     let local = null;
     try {
       local = JSON.parse(
@@ -369,14 +370,63 @@ export class SetupOperations {
     return { ...after, confirmed: true };
   }
   async health() {
-    let live;
+    // Independent GETs: a missing old health endpoint must not hide an available
+    // metadata-only storage report. Never fall back to another disk traversal.
+    const [healthResult, storageResult] = await Promise.allSettled([
+      this.readState(this.data, '/api/health'),
+      this.readState(this.data, '/api/storage')
+    ]);
+    let installed, config, intent;
     try {
-      live = await localDeviceRead(this.data, '/api/health');
+      installed = await readInstallation(this.root);
     } catch {}
-    if (live) {
-      try {
-        const tail = await this.tailscale();
-        const known = {
+    try {
+      config = validateConfig(await this.config());
+    } catch {}
+    try {
+      intent = await lifecycleState(this.root);
+    } catch {}
+    const live =
+      healthResult.status === 'fulfilled' &&
+      healthResult.value &&
+      typeof healthResult.value === 'object' &&
+      !Array.isArray(healthResult.value)
+        ? healthResult.value
+        : {};
+    const components = { ...(live.components || {}) };
+    if (healthResult.status !== 'fulfilled')
+      components.web =
+        intent?.desired === 'stopped'
+          ? { state: 'stopped', code: 'web_stopped' }
+          : { state: 'unavailable', code: 'web_unreachable' };
+    components.installation = {
+      state: !installed ? 'missing' : installed.transaction ? 'review_required' : 'ready',
+      code: !installed
+        ? 'installation_damaged'
+        : installed.transaction
+          ? 'installation_pending'
+          : 'installation_ready'
+    };
+    components.configuration = {
+      state: config ? 'ready' : 'missing',
+      code: config ? 'configuration_ready' : 'configuration_invalid'
+    };
+    try {
+      const enabled = (await this.policy()).available();
+      const paired =
+        enabled &&
+        healthResult.status === 'fulfilled' &&
+        (await this.pairStatus()).devices.some((row) => row.status === 'approved');
+      components.phone = {
+        state: !enabled ? 'disabled' : paired ? 'approved' : 'pending',
+        code: !enabled ? 'phone_disabled' : paired ? 'phone_approved' : 'phone_pending'
+      };
+    } catch {
+      components.phone = { state: 'unavailable', code: 'not_checked' };
+    }
+    try {
+      const tail = await this.tailscale(),
+        known = {
           ready: ['ready', 'tailscale_ready'],
           missing: ['missing', 'tailscale_missing'],
           signed_out: ['signed_out', 'tailscale_signed_out'],
@@ -384,45 +434,16 @@ export class SetupOperations {
           route_conflict: ['conflict', 'tailscale_route_conflict'],
           public_route: ['conflict', 'tailscale_route_conflict']
         };
-        const [state, code] = known[tail.code] || ['partial', 'tailscale_unavailable'];
-        live.components.tailscale = { state, code };
-      } catch {
-        live.components.tailscale = { state: 'unavailable', code: 'tailscale_unavailable' };
-      }
-      try {
-        const { runtimeStorageUsage } = await import('./runtime-storage.mjs');
-        live.storage = await runtimeStorageUsage(this.data);
-      } catch {}
-      try {
-        const enabled = (await this.policy()).available(),
-          paired = enabled
-            ? (await this.pairStatus()).devices.some((row) => row.status === 'approved')
-            : false;
-        live.components.phone = {
-          state: !enabled ? 'disabled' : paired ? 'approved' : 'pending',
-          code: !enabled ? 'phone_disabled' : paired ? 'phone_approved' : 'phone_pending',
-          action: 'Pair and compare the browser key from this PC.'
-        };
-      } catch {}
-      return healthDisplay(live);
+      const [state, code] = known[tail.code] || ['partial', 'tailscale_unavailable'];
+      components.tailscale = { state, code };
+    } catch {
+      components.tailscale = { state: 'unavailable', code: 'tailscale_unavailable' };
     }
-    let installed, config;
-    try {
-      installed = await readInstallation(this.root);
-      config = await this.config();
-    } catch {}
     return healthDisplay({
-      versions: { installed: await this.installedVersion(installed) },
-      web: { state: 'stopped', code: 'web_stopped' },
-      installation: {
-        state: installed ? 'ready' : 'missing',
-        code: installed ? 'installation_ready' : 'installation_damaged'
-      },
-      configuration: {
-        state: config ? 'ready' : 'missing',
-        code: config ? 'configuration_ready' : 'configuration_invalid'
-      },
-      phone: { state: 'unavailable', code: 'not_checked' }
+      ...live,
+      components,
+      versions: { ...live.versions, installed: await this.installedVersion(installed) },
+      storage: storageResult.status === 'fulfilled' ? storageResult.value : undefined
     });
   }
   async installedVersion(state) {

@@ -10,8 +10,14 @@ import { parseArgs } from 'node:util';
 import { WebSocketServer } from 'ws';
 import { SetupOperations } from '../src/setup-operations.mjs';
 import { WindowsInstallPort } from '../src/windows-install-port.mjs';
-import { readInstallation, verifyPayload } from '../src/installation-payload.mjs';
-import { atomicJson, jsonFile, lifecycleState } from '../src/install-files.mjs';
+import {
+  readInstallation,
+  verifyPayload,
+  createInstallation,
+  stagePayload,
+  activatePayload
+} from '../src/installation-payload.mjs';
+import { atomicJson, jsonFile, lifecycleState, setLifecycle } from '../src/install-files.mjs';
 import { loadStorageCipher, writeProtectedFile } from '../src/protected-storage.mjs';
 import { Journal } from '../src/journal.mjs';
 import { readReceiptFile } from '../src/receipt-store.mjs';
@@ -338,6 +344,121 @@ try {
     nativeAdapter.exitCode === null,
     'A native adapter fixture was restarted during update'
   );
+  phase = 'interrupted-update-recovery';
+  await operations.stop();
+  const beforeCrash = await readInstallation(root);
+  await atomicJson(path.join(root, 'installation.json'), {
+    ...beforeCrash,
+    active: beforeCrash.previous,
+    transaction: { candidate: beforeCrash.previous, previous: beforeCrash.active }
+  });
+  await setLifecycle(root, 'maintenance');
+  const departed = spawn(path.join(bundle, 'bin/node.exe'), ['-e', 'process.exit(0)'], {
+    windowsHide: true,
+    stdio: 'ignore'
+  });
+  await once(departed, 'spawn');
+  const departedPid = departed.pid;
+  await once(departed, 'exit');
+  await fs.writeFile(
+    path.join(root, 'maintenance.lock'),
+    JSON.stringify({ format: 1, pid: departedPid, nonce: crypto.randomUUID() }),
+    { flag: 'wx' }
+  );
+  await operations.recover();
+  let recovered = await readInstallation(root);
+  requireValue(
+    recovered.active.id === updated.active.id && !recovered.transaction,
+    'Interrupted code selection did not restore the verified previous payload'
+  );
+  requireValue((await lifecycleState(root)).desired === 'stopped', 'Recovery overrode Stop');
+  requireValue(
+    !(await port.inspect(await jsonFile(path.join(data, 'web-owner.json')), { id: updated.id }))
+      .alive,
+    'Stopped recovery started a web process'
+  );
+  phase = 'executable-repair';
+  const replacement = path.join(base, 'Synthetic replacement CLI é.exe');
+  await fs.copyFile(path.join(bundle, 'bin/node.exe'), replacement);
+  await operations.repair(
+    { extensionId: 'synthetic-replacement' },
+    { extensions: [{ id: 'synthetic-replacement', path: replacement }] }
+  );
+  requireValue(
+    (await jsonFile(path.join(data, 'config.json'))).codexPath === replacement,
+    'Executable repair did not update active config'
+  );
+  await operations.start();
+  phase = 'failed-candidate-rollback';
+  const broken = path.join(base, 'synthetic failed candidate');
+  await fs.cp(candidate, broken, { recursive: true });
+  const brokenPackage = Buffer.from(
+    JSON.stringify({ ...pkg, version: '0.0.0-dev.3' }, null, 2) + '\n'
+  );
+  const brokenServer = Buffer.from("throw Error('Synthetic candidate is unavailable');\n");
+  await fs.writeFile(path.join(broken, 'package.json'), brokenPackage);
+  await fs.writeFile(path.join(broken, 'src/server.mjs'), brokenServer);
+  const changedFiles = new Map([
+    ['package.json', brokenPackage],
+    ['src/server.mjs', brokenServer]
+  ]);
+  const brokenManifest = {
+    ...next,
+    version: '0.0.0-dev.3',
+    files: next.files.map((entry) =>
+      changedFiles.has(entry.name)
+        ? {
+            name: entry.name,
+            bytes: changedFiles.get(entry.name).length,
+            sha256: hash(changedFiles.get(entry.name))
+          }
+        : entry
+    )
+  };
+  const brokenBytes = Buffer.from(JSON.stringify(brokenManifest, null, 2) + '\n');
+  await fs.writeFile(path.join(broken, 'payload-manifest.json'), brokenBytes);
+  const brokenRecord = await stagePayload(root, broken, hash(brokenBytes));
+  let rejected = false;
+  try {
+    await activatePayload(root, brokenRecord, operations.host, { readinessTimeout: 8000 });
+  } catch (error) {
+    rejected = true;
+    if (error.code === 'activation_rollback_failed') throw error;
+  }
+  requireValue(rejected, 'The failed candidate was incorrectly accepted');
+  recovered = await readInstallation(root);
+  requireValue(
+    recovered.active.id === updated.active.id && !recovered.transaction,
+    'Failed candidate did not restore previous code'
+  );
+  const rollbackStatus = await operations.host.ready(
+    { record: updated.active },
+    { signal: AbortSignal.timeout(8000) }
+  );
+  requireValue(rollbackStatus === true, 'Restored code did not become ready');
+  for (const [name, value] of Object.entries(tokens))
+    requireValue(
+      (await fs.readFile(path.join(data, name), 'utf8')) === value,
+      'Recovery or rollback changed a credential'
+    );
+  requireValue(
+    (await fs.readFile(path.join(data, 'uploads', imageId))).equals(imageBefore),
+    'Recovery or rollback changed the protected photo'
+  );
+  requireValue(
+    (await fs.readFile(path.join(data, 'schedules.json'))).equals(schedulesBefore),
+    'Recovery or rollback changed signed schedules'
+  );
+  for (const id of ['synthetic_completed_request', 'synthetic_pending_request'])
+    requireValue(
+      readReceiptFile(path.join(data, 'receipts.jsonl'), { cipher }).entries.get(id)
+        ?.fingerprint === receiptsBefore.get(id)?.fingerprint,
+      'Recovery or rollback changed a delivery identity'
+    );
+  requireValue(
+    nativeAdapter.exitCode === null && unrelated.exitCode === null,
+    'Recovery or rollback ended a synthetic native/unrelated process'
+  );
   phase = 'uninstall';
   await operations.uninstall({ deleteData: false });
   await sleep(500);
@@ -389,6 +510,60 @@ try {
     resourceActions.every((action) => action.kind !== 'startup' || action.enabled === false),
     'Fixture attempted startup registration'
   );
+  phase = 'explicit-data-removal';
+  const disposableRoot = path.join(base, 'Synthetic disposable installation'),
+    disposableBundle = path.join(base, 'Synthetic disposable payload');
+  await createInstallation(disposableRoot);
+  const disposableState = await readInstallation(disposableRoot);
+  await port.protect(disposableRoot, disposableState.id);
+  await fs.mkdir(disposableBundle);
+  const appBytes = Buffer.from('synthetic app; never executed');
+  await fs.writeFile(path.join(disposableBundle, 'app.mjs'), appBytes);
+  const disposableManifest = Buffer.from(
+    JSON.stringify({
+      format: 1,
+      version: '0.0.0-dev.1',
+      sourceCommit: 'a'.repeat(40),
+      distribution: 'source-only',
+      dataSchema: 1,
+      files: [{ name: 'app.mjs', bytes: appBytes.length, sha256: hash(appBytes) }]
+    })
+  );
+  await fs.writeFile(path.join(disposableBundle, 'payload-manifest.json'), disposableManifest);
+  await stagePayload(disposableRoot, disposableBundle, hash(disposableManifest));
+  const free = net.createServer();
+  await new Promise((resolve) => free.listen(0, '127.0.0.1', resolve));
+  const freePort = free.address().port;
+  await new Promise((resolve) => free.close(resolve));
+  await atomicJson(path.join(disposableRoot, 'data/config.json'), {
+    backendHost: '127.0.0.1',
+    backendPort: freePort
+  });
+  await setLifecycle(disposableRoot, 'stopped');
+  const disposableCipher = loadStorageCipher(path.join(disposableRoot, 'data'), { create: true });
+  writeProtectedFile(
+    path.join(disposableRoot, 'data/synthetic-private.cbe'),
+    Buffer.from('synthetic protected data'),
+    disposableCipher
+  );
+  await planOwnedRemoval(disposableRoot, {}, { deleteData: true, parents: [] });
+  await execute(helper, ['cleanup', disposableRoot, disposableState.id], {
+    windowsHide: true,
+    timeout: 60000
+  });
+  await fs.access(disposableRoot).then(
+    () => {
+      throw Error('Explicit disposable-data removal did not finish');
+    },
+    (error) => {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  );
+  requireValue(unrelated.exitCode === null, 'Removal stopped an unrelated fixture');
+  requireValue(
+    !methods.some((method) => /^(?:turn\/start|thread\/start|thread\/queue\/add)$/.test(method)),
+    'Recovery or rollback attempted a prompt submission'
+  );
   console.log(
     JSON.stringify({
       format: 1,
@@ -408,7 +583,11 @@ try {
         'unrelated_fixture_process_retained',
         'native_fixture_survives_update_and_busy_uninstall',
         'changed_and_unlisted_files_retained',
-        'owned_retained_data_uninstall'
+        'owned_retained_data_uninstall',
+        'interrupted_activation_recovery_preserves_stop',
+        'active_executable_repair',
+        'failed_candidate_verified_rollback',
+        'explicit_disposable_protected_data_removal'
       ],
       interactiveWindowsAcceptance: false,
       physicalPhoneAcceptance: false,
