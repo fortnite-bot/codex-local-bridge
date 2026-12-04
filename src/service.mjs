@@ -329,8 +329,11 @@ export class BridgeService extends EventEmitter {
     const native=!cursor && this.editorQueue?await this.editorQueue.read(id):[];
     const scope=this.config.nativeQueueControls!==false&&native.length&&this.editorHosts?await this.editorQueue.scope(id):null;
     const nativeControls=this.config.nativeQueueControls!==false&&!!scope&&this.editorHosts.status(scope.file).writable&&!(await this.editorQueue.failed(id)).length&&!this.nativeFallbackThreads.has(id);
-    const rows=[...native.filter(q=>!this.nativeFallbackIds.has(q.clientUserMessageId)),...(result.data || [])];
-    return { data:rows.map(q=>({ id:q.id,input:this.publicItem(id,{id:q.id,type:'userMessage',content:q.input}).content,clientUserMessageId:q.clientUserMessageId,...(q.source?{source:q.source}:{}),...(q.source==='editor'?{nativeControls,...(scope?{nativeRevision:scope.revision}:{})}:{}) })), nextCursor:result.nextCursor || null,...(this.config.nativeServerQueue===true?{nativeView:this.editorHosts?.serverQueueStatus?.(id)}:{}),...(this.editorQueue?.errors.size?{error:'The native VS Code queue could not be refreshed. Its messages remain in VS Code.'}:{}) };
+    const nativeView=this.config.nativeServerQueue===true?this.editorHosts?.serverQueueStatus?.(id):null,local=native.filter(q=>!this.nativeFallbackIds.has(q.clientUserMessageId)),external=result.data||[];
+    // The verified native coordinator displays server entries before its local
+    // composer entries. Keep that same group order once attachment is observed.
+    const rows=nativeView?.observed?[...external,...local]:[...local,...external];
+    return { data:rows.map(q=>({ id:q.id,input:this.publicItem(id,{id:q.id,type:'userMessage',content:q.input}).content,clientUserMessageId:q.clientUserMessageId,...(q.source?{source:q.source}:{}),...(q.source==='editor'?{nativeControls,...(scope?{nativeRevision:scope.revision}:{})}:{}) })), nextCursor:result.nextCursor || null,...(nativeView?{nativeView}:{}),...(this.editorQueue?.errors.size?{error:'The native VS Code queue could not be refreshed. Its messages remain in VS Code.'}:{}) };
   }
 
   async create({ workspace, title, text, model }) {

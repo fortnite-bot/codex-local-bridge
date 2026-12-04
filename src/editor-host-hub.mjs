@@ -105,7 +105,7 @@ export class EditorHostHub extends EventEmitter {
         if(owners.length>1)result.reason='ambiguous_native_owner';
         else if(!this.closed&&owners.length===1)try{result=await this.request(owners[0].file,'observeServerQueue',{threadId});if(!result.observed)result={...result,reason:'unsupported_queue_or_existing_adapter'};}catch(error){result={observed:false,reason:Object.hasOwn(codes,error?.code)?error.code:'native_queue_unavailable'};}
       }
-      if(!this.closed){this.observationStatus.delete(threadId);this.observationStatus.set(threadId,result);while(this.observationStatus.size>1000)this.observationStatus.delete(this.observationStatus.keys().next().value);}
+      if(!this.closed){const previous=this.observationStatus.get(threadId);this.observationStatus.delete(threadId);this.observationStatus.set(threadId,result);while(this.observationStatus.size>1000)this.observationStatus.delete(this.observationStatus.keys().next().value);if(previous?.observed!==result.observed)this.emit('serverQueueObserved',threadId);}
       return result;
     }).finally(()=>{if(this.serverObservers.get(threadId)===operation)this.serverObservers.delete(threadId);});
     this.serverObservers.set(threadId,operation);return operation;

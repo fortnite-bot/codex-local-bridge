@@ -16,15 +16,16 @@ function client(t,url,nativeHost,extra={}){
 }
 
 test('named server queue observation uses the encrypted channel and requires one current native owner',async t=>{
- const {hub,url}=await fixture(t),calls=[],native={snapshot:async()=>({queueEditingVersion:2,serverQueueVersion:1,revision,ids:[],count:0}),serverQueueInfo:async threadId=>({serverQueueVersion:1,ownsThread:threadId==='owned',observed:false}),observeServerQueue:async threadId=>{calls.push(threadId);return {serverQueueVersion:1,ownsThread:true,observed:true};}};
+ const {hub,url}=await fixture(t),calls=[],changes=[],native={snapshot:async()=>({queueEditingVersion:2,serverQueueVersion:1,revision,ids:[],count:0}),serverQueueInfo:async threadId=>({serverQueueVersion:1,ownsThread:threadId==='owned',observed:false}),observeServerQueue:async threadId=>{calls.push(threadId);return {serverQueueVersion:1,ownsThread:true,observed:true};}};hub.on('serverQueueObserved',id=>changes.push(id));
  const c=client(t,url,native),online=once(c,'online');c.start();await online;
  assert.equal((await hub.observeServerQueue('foreign')).observed,false);assert.deepEqual(calls,[]);
  assert.equal(hub.serverQueueStatus('foreign').reason,'no_attached_native_owner');
  assert.equal((await hub.observeServerQueue('owned')).observed,true);assert.deepEqual(calls,['owned']);
  assert.equal(hub.serverQueueStatus('owned').observed,true);
+ const previousChanges=changes.length;await hub.observeServerQueue('owned');assert.equal(changes.length,previousChanges,'Unchanged attachment must not force another snapshot');
  await assert.rejects(hub.request(queuePath,'observeServerQueue',{threadId:'owned',code:'never execute'}),error=>error.status===400);
  const second=client(t,url,native),next=once(second,'online');second.start();await next;
- assert.equal((await hub.observeServerQueue('owned')).observed,false);assert.deepEqual(calls,['owned'],'Ambiguous profiles cannot attach a second native adapter');
+ assert.equal((await hub.observeServerQueue('owned')).observed,false);assert.deepEqual(calls,['owned','owned'],'Ambiguous profiles cannot attach a second native adapter');
 });
 
 test('legacy helpers and multiple claiming profiles cannot be selected for native observation',async t=>{
