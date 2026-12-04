@@ -162,7 +162,7 @@ export class MessageScheduler extends EventEmitter {
         this.prepared.delete(job.id);this.prepareRetry.delete(job.id);
         this.save(); this.changed(job);
       }
-    } finally { this.running = false; }
+    } finally { this.running = false; this.emit('idle'); }
   }
 
   // Wake at the next delivery deadline or when backend readiness changes.
@@ -185,5 +185,6 @@ export class MessageScheduler extends EventEmitter {
     this.timer.unref();
   }
   start() { this.started = true; this.arm(); }
+  whenIdle(){return this.running?new Promise(resolve=>this.once('idle',resolve)):Promise.resolve();}
   stop() { this.started = false; this.generation++;this.prepared.clear();this.prepareRetry.clear();clearTimeout(this.timer); }
 }

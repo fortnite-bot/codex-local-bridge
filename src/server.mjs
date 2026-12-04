@@ -26,11 +26,13 @@ import {EditorDrafts} from './editor-drafts.mjs';
 import {ScheduledEditor} from './scheduled-editor.mjs';
 import {ScheduleStore} from './schedule-integrity.mjs';
 import {AttentionIndex} from './attention.mjs';
+import {StateMaintenance} from './state-maintenance.mjs';
 
 const config = loadConfig();
+const restoreBlocked=config.restoreReviewRequired===true||fs.existsSync(path.join(RUNTIME,'restore-review.json'));
 const { version } = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 const { accessToken, backendToken } = secrets();
-const journal = new Journal(path.join(RUNTIME, 'receipts.jsonl'));
+const journal = new Journal(path.join(RUNTIME, 'receipts.jsonl'),{autoCompact:!restoreBlocked});
 const clients = new Set();
 const streamId = crypto.randomUUID();
 let streamRevision = 0;
@@ -100,6 +102,7 @@ try {
   scheduler.on('changed', params => publish({ method: 'bridge/schedulesChanged', params }));
   scheduler.on('fault', error => { schedulerError = error.message; scheduler.stop(); console.error('Schedule storage error: ' + error.message); });
 } catch (e) { schedulerError = e.message; console.error('Schedule delivery disabled: ' + e.message); }
+const maintenance=new StateMaintenance({runtime:RUNTIME,journal,scheduler,service:()=>service,version,restoreBlocked,pendingBackground:()=>[...nativeFallback.pending.values()]});
 const cookieName = 'codex_bridge';
 const sessionSeconds=365*86400;
 function equal(a, b) { if(typeof a!=='string'||typeof b!=='string')return false; const aa = Buffer.from(a), bb = Buffer.from(b); return aa.length === bb.length && crypto.timingSafeEqual(aa, bb); }
@@ -190,11 +193,18 @@ function checkOrigin(req) {
 }
 
 async function dispatch(req, method, url, getBody) {
+  if(restoreBlocked){
+    if(url.pathname==='/api/status'&&method==='GET')return {backendReady:false,backendError:'Restored state requires delivery reconciliation.',workspaces:[],version,buildId,restoreReviewRequired:true,timeZone:DEFAULT_TIME_ZONE,serverNow:new Date().toISOString()};
+    throw new HttpError(503,'Restored state requires delivery reconciliation. Data and agent controls are disabled.');
+  }
+  if(method!=='GET'&&maintenance.busy)throw new HttpError(503,'Bridge state maintenance is running. Try again after it completes.');
+  if(method==='POST'&&/^\/api\/maintenance\/(backup|compact)$/.test(url.pathname)){const body=await getBody();return maintenance.run(body.requestId,url.pathname.split('/').at(-1));}
   if (url.pathname === '/api/status' && method === 'GET') return {
     hostname: os.hostname(), backendReady: Boolean(rpc?.ready), backendPid: backendState?.pid,
     backendError: rpc?.ready ? null : backendError, workspaces: config.workspaces,
     publicOrigin: config.publicOrigin || null, version, buildId,
-    timeZone: DEFAULT_TIME_ZONE, serverNow: new Date().toISOString(), schedulerError
+    timeZone: DEFAULT_TIME_ZONE, serverNow: new Date().toISOString(), schedulerError,
+    restoreReviewRequired:restoreBlocked,maintenance:maintenance.busy,receiptMaintenanceError:journal.maintenanceError||null
   };
   if(url.pathname==='/api/schedules/audit'&&method==='GET'){requireScheduler();return scheduler.storage.export();}
   if (url.pathname === '/api/schedules' && method === 'GET') {
@@ -287,6 +297,7 @@ export const server = http.createServer(async (req, res) => {
     const socketOrigin = new URL(origin(req)).origin.replace(/^http/,'ws');
     res.setHeader('Content-Security-Policy', `default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' ${socketOrigin}; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`);
     const url = new URL(req.url, origin(req));
+    if(restoreBlocked&&url.pathname.startsWith('/api/')&&url.pathname!=='/api/status')throw new HttpError(503,'Restored state requires delivery reconciliation. Data and agent controls are disabled.');
     if (url.pathname === '/healthz' && req.method === 'GET') {
       const installation = crypto.createHash('sha256').update(ROOT.toLowerCase()).digest('hex').slice(0,16);
       const health = {ok:true,app:'codex_local_bridge',buildId,installation};
@@ -390,6 +401,7 @@ editorHosts.on('changed',file=>{
 installLiveSocket(server,{
   localUpgradePaths:['/api/owner','/api/editor-host'],
   validate(req) {
+    if(restoreBlocked)throw new HttpError(503,'Restored state requires delivery reconciliation.');
     refreshPublicConfig(); checkOrigin(req);
     if (!req.headers.origin || req.headers.origin !== origin(req)) throw new HttpError(403,'Origin required.');
     const local = ['127.0.0.1','[::1]','localhost'].includes(new URL(req.headers.origin).hostname);
@@ -406,12 +418,14 @@ server.on('error', e => {
 server.listen(config.webPort, config.webHost, async () => {
   fs.writeFileSync(path.join(RUNTIME, 'bridge.json'), JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }), { mode: 0o600 });
   console.log(`Codex Bridge listening on ${config.webHost}:${config.webPort}.`);
+  if(restoreBlocked){backendError='Restored state requires delivery reconciliation. Automatic recovery is disabled.';console.error(backendError);return;}
   scheduler?.start();
   recovery=recoverBackend({
     connect:()=>connectBackend(loadConfig(),backendToken),
     connected:state=>{
       service?.dispose();rpc?.dispose();
       backendState=state;rpc=new RoutedRpc(state.rpc,ownerHub);service=new BridgeService(rpc,config,{editorQueue,editorDrafts,editorHosts,journal,savedQuestions:new SavedQuestions({receipts:journal,redact:text=>text.replaceAll(accessToken,'[access code]').replaceAll(backendToken,'[access code]')}),requestScope:state.pid&&state.startedAt?JSON.stringify([state.pid,state.startedAt]):crypto.randomUUID()});
+      service.maintenance=maintenance.busy;service.queues.suspended=maintenance.busy;
       service.on('event',event=>{publish(event);if(event.method==='bridge/queueResumed')nativeFallback.changed(event.params.threadId).catch(()=>{});});backendError=null;threadStreams.reset();scheduler?.arm();
       attention.invalidate();
       service.recoverQueues(journal.entries.values()).then(()=>nativeFallback.recover()).catch(e=>console.error('Could not restore a queue observer: '+e.message));

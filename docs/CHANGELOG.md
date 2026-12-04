@@ -1,5 +1,8 @@
 # Changelog
 
+- Queue and request lifecycles have separate state owners and checked JSDoc boundaries. Inspector discovery is isolated inside the optional native adapter.
+- Receipt startup uses bounded reads and automatic serialized compaction retains every latest request outcome. Authenticated maintenance can create signed, consistent Bridge-state backups; verified restoration uses a fresh destination and blocks data/agent access until delivery reconciliation.
+
 - The home screen highlights chats waiting for an answer or approval, and opens a single newly actionable chat automatically. Questions can be dismissed with × in either view and reopened later; dismissal is local to the browser and never sends or declines an answer.
 
 - Confirmed native queue fallbacks resume observation after web recovery, including native owners outside the shared loaded list. Unchanged failed copies are retired through the native coordinator after confirmed handoff, and idle status can recover a missed completion event. Automatic recovery starts queued work only when idle; it does not steer a running turn.

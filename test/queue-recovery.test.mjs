@@ -20,6 +20,12 @@ test('a recovered completed queue still advances after the native idle grace per
  t.mock.timers.enable({apis:['setTimeout']});const f=fixture('completed');await f.service.recoverQueues([receipt]);await f.settle();assert.deepEqual(f.starts,[]);t.mock.timers.tick(60000);await f.settle();assert.deepEqual(f.starts,['queued']);
 });
 
+test('maintenance suspension prevents idle fallback activation without erasing queue intent',async()=>{
+  const f=fixture('completed');f.service.nativeFallbackIds.add('original');f.service.waitingQueues.add('thread');f.service.queues.suspended=true;
+  f.service.advanceQueue('thread');await f.settle();assert.deepEqual(f.starts,[]);assert.ok(f.service.waitingQueues.has('thread'));
+  f.service.queues.suspended=false;f.service.advanceQueue('thread');await f.settle();assert.deepEqual(f.starts,['queued']);f.service.dispose();
+});
+
 test('native-owner fallback queues omitted by the shared loaded list recover passively',async t=>{
   const f=fixture('completed'),base=f.rpc.request;let attaches=0;f.service.attach=async()=>attaches++;f.service.nativeFallbackIds.add('original');
   f.rpc.request=async(method,params)=>method==='thread/loaded/list'?{data:[],nextCursor:null}:base(method,params);

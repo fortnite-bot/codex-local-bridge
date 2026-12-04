@@ -20,9 +20,9 @@ export class NativeQueueFallback {
     this.pending.set(id,task);return task;
   }
   async deliver(id){
-    const service=this.service();if(!service||service.disposed)return;await service.queueRecovery;if(service.disposed||service!==this.service())return;
+    const service=this.service();if(!service||service.disposed||service.maintenance)return;await service.queueRecovery;if(service.disposed||service.maintenance||service!==this.service())return;
     for(const row of await this.editorQueue.failed(id)){
-      if(service.disposed||service!==this.service())return;
+      if(service.disposed||service.maintenance||service!==this.service())return;
       const requestId='native_fallback_'+crypto.createHash('sha256').update(JSON.stringify([id,row.id])).digest('hex');
       const signature=crypto.createHash('sha256').update(JSON.stringify(row)).digest('hex');
       const previous=this.journal.entries.get(requestId);
