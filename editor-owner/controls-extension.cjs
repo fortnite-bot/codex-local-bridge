@@ -22,6 +22,9 @@ exports.activate=async function(context){
   });
   client.on('online',({writable})=>output.appendLine(writable?'Native queue controls connected.':'Native queue is readable; this Codex version does not support queue changes.'));
   client.on('offline',()=>output.appendLine('Queue connection closed. Reconnecting without restarting Codex.'));
-  context.subscriptions.push({dispose:()=>client.stop()},vscode.commands.registerCommand('codexBridge.refreshQueueConnection',()=>client.refresh()),vscode.extensions.onDidChange(()=>client.refresh()));
+  const nativeIdentity=()=>{const extension=vscode.extensions.getExtension('openai.chatgpt');return extension?JSON.stringify([extension.extensionPath,extension.packageJSON.version]):null;};
+  let identity=nativeIdentity();
+  const inventoryChanged=()=>{const next=nativeIdentity();if(next!==identity){identity=next;client.refresh();}};
+  context.subscriptions.push({dispose:()=>client.stop()},vscode.commands.registerCommand('codexBridge.refreshQueueConnection',()=>client.refresh()),vscode.extensions.onDidChange(inventoryChanged));
   client.start();
 };

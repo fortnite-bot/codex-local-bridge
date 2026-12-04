@@ -8,8 +8,13 @@ class StorageFixture {
  constructor(queuePath,state){this.queuedFollowUpsPath=queuePath;this.state=state;}
  async getStored(){return this.state;}update(){}enqueueUpdate(){}
 }
+class ViewFixture {
+ constructor(storage,provider){this.globalState=storage;this.codexMcpConnection=provider.codexMcpConnection;this.queuedSendLocks=provider.queuedSendLocksService;this.provider=provider;}
+ broadcastToAllViews(message){assert.equal(this.provider.lockHeld,true);this.provider.refreshes.push(message);}
+ getReadySidebarView(){}broadcastClientCoordination(){}
+}
 class ProviderFixture {
- constructor(storage){this.globalState=storage;this.lockHeld=false;this.releases=[];this.queuedSendLocksService={acquire:async()=>{if(this.lockHeld)return {acquired:false};this.lockHeld=true;return {acquired:true};},release:async args=>{this.lockHeld=false;this.releases.push(args);}};}
+ constructor(storage){this.globalState=storage;this.lockHeld=false;this.releases=[];this.refreshes=[];this.queuedSendLocksService={acquire:async()=>{if(this.lockHeld)return {acquired:false};this.lockHeld=true;return {acquired:true};},release:async args=>{this.lockHeld=false;this.releases.push(args);}};this.codexMcpConnection={};this.view=new ViewFixture(storage,this);}
  getUserSavedConfiguration(){}sendInternalAppServerRequest(){}createMessageGenerationClient(){}
 }
 class ManagerFixture {
@@ -24,7 +29,7 @@ class ManagerFixture {
 }
 test('real inspector adapter validates profile, CAS, native locks and deferrals without exposing operation data as code',async t=>{
  const queuePath=path.join(os.tmpdir(),'bridge-native-host-fixture','queued-follow-ups.json');
- const photo={src:'fixture-photo'},storage=new StorageFixture(queuePath,{thread:[{id:'one',text:'First',context:{imageAttachments:[photo]}},{id:'two',text:'Second'}],other:[{id:'other',text:'Other'}]}),provider=new ProviderFixture(storage),manager=new ManagerFixture(storage,provider);
+ const photo={src:'fixture-photo'},storage=new StorageFixture(queuePath,{thread:[{id:'one',text:'First',context:{prompt:'First',imageAttachments:[photo]}},{id:'two',text:'Second'}],other:[{id:'other',text:'Other'}]}),provider=new ProviderFixture(storage),manager=new ManagerFixture(storage,provider);
  let sessions=0,queries=0,disconnected=0;
  class CountingSession extends Session {connect(){sessions++;return super.connect();}disconnect(){disconnected++;return super.disconnect();}post(method,...args){if(method==='Runtime.queryObjects')queries++;return super.post(method,...args);}}
  const host=new NativeQueueHost({queuePath,SessionClass:CountingSession});t.after(()=>host.close());const warm=await Promise.all([host.snapshot('thread'),host.snapshot('thread')]);let snapshot=warm[0];assert.equal(snapshot.revision,warm[1].revision);assert.deepEqual(snapshot.ids,['one','two']);
@@ -36,8 +41,8 @@ test('real inspector adapter validates profile, CAS, native locks and deferrals 
  manager.beforeUpdate=async()=>{storage.state={...storage.state,other:[{id:'other',text:'Concurrent other change'}]};manager.beforeUpdate=null;};
  const literal='Literal text: ${notCode} "; throw Error("must not execute"); //';
  await host.mutate({threadId:'thread',expectedRevision:snapshot.revision,kind:'edit',id:'one',text:literal});
- assert.equal(storage.state.thread[1].text,literal);assert.deepEqual(storage.state.thread[1].context.imageAttachments,[photo]);assert.equal(storage.state.other[0].text,'Concurrent other change');assert.equal(manager.writes,originalWrites+1);
- snapshot=await host.snapshot('thread');manager.beforeUpdate=async()=>{storage.state={...storage.state,thread:storage.state.thread.map(row=>row.id==='one'?{...row,text:'Concurrent same chat'}:row)};manager.beforeUpdate=null;};
+ assert.equal(storage.state.thread[1].text,literal);assert.deepEqual(storage.state.thread[1].context.imageAttachments,[photo]);assert.equal(storage.state.other[0].text,'Concurrent other change');assert.equal(manager.writes,originalWrites+1);assert.deepEqual(provider.refreshes.at(-1),{type:'global-state-updated',keys:['queued-follow-ups']});assert.equal(storage.state.thread[1].context.prompt,literal);
+ snapshot=await host.snapshot('thread');manager.beforeUpdate=async()=>{storage.state={...storage.state,thread:storage.state.thread.map(row=>row.id==='one'?{...row,text:'Concurrent same chat',context:{...row.context,prompt:'Concurrent same chat'}}:row)};manager.beforeUpdate=null;};
  await assert.rejects(host.mutate({threadId:'thread',expectedRevision:snapshot.revision,kind:'remove',id:'one'}),error=>error.code==='native_queue_conflict');
  assert.equal(storage.state.thread[1].text,'Concurrent same chat');assert.equal(provider.lockHeld,false);assert.equal(manager.deferrals,0);
  snapshot=await host.snapshot('thread');const capturedLocks=provider.queuedSendLocksService;
@@ -55,7 +60,7 @@ test('real inspector adapter validates profile, CAS, native locks and deferrals 
  await began;const keepAlive=setTimeout(()=>release(),2000),writesBeforeTimeout=manager.writes;
  try{await rejected;assert.equal(provider.lockHeld,true);assert.equal(manager.deferrals,1);assert.equal(manager.writes,writesBeforeTimeout);}finally{release();clearTimeout(keepAlive);host.timeoutMs=oldTimeout;}
  await manager.pending;await new Promise(setImmediate);assert.equal(manager.writes,writesBeforeTimeout+1);assert.equal(provider.lockHeld,false);assert.equal(manager.deferrals,0);
- assert.equal(sessions,1);assert.equal(queries,4,'Controls reuse the initial binding without another full-heap discovery');assert.equal(disconnected,1,'Inspector disconnects immediately after discovery');assert.equal(Object.getOwnPropertyNames(globalThis).filter(key=>key.startsWith('__codexBridgeNative_')).length,0);
+ assert.equal(sessions,1);assert.equal(queries,5,'Controls reuse the initial binding without another full-heap discovery');assert.equal(disconnected,1,'Inspector disconnects immediately after discovery');assert.equal(Object.getOwnPropertyNames(globalThis).filter(key=>key.startsWith('__codexBridgeNative_')).length,0);
  await assert.rejects(new NativeQueueHost({queuePath:path.join(os.tmpdir(),'wrong-profile','queued-follow-ups.json')}).snapshot('thread'),error=>error.code==='native_queue_unsupported');
  for(const request of [{threadId:'__proto__',expectedRevision:'a'.repeat(64),kind:'remove',id:'one'},{threadId:'thread',expectedRevision:'a'.repeat(64),kind:'eval',code:'bad'}])await assert.rejects(host.mutate(request),error=>['invalid_native_queue_operation','native_queue_conflict'].includes(error.code));
  const otherStorage=new StorageFixture(path.join(os.tmpdir(),'second-profile','queued-follow-ups.json'),{});
