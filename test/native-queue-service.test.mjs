@@ -23,11 +23,11 @@ async function fixture(t){
     state=operations.applyQueueOperation(state,{...request,expectedJson:json});await fs.writeFile(file,JSON.stringify(state));
     return {revision:createHash('sha256').update(JSON.stringify(state.thread||[])).digest('hex')};
   }};
-  const service=new BridgeService(rpc,{},{editorQueue:queue,editorHosts:hosts});
+  const service=new BridgeService(rpc,{nativeQueueControls:true},{editorQueue:queue,editorHosts:hosts});
   return {service,queue,hosts,file,calls,mutations,state:()=>state};
 }
 
-test('native website queue edit, priority and removal preserve photos and other chats without claiming the editor writer',async t=>{
+test('experimental native storage mutations preserve photos and other chats without claiming the editor writer',async t=>{
   const f=await fixture(t);let view=await f.service.queue('thread'),row=view.data[0];
   assert.equal(row.nativeControls,true);assert.equal(JSON.stringify(view).includes(f.file),false);
   await f.service.changeQueued('thread',{queuedId:row.id,action:'edit',text:'Updated caption',nativeRevision:row.nativeRevision});
@@ -49,6 +49,13 @@ test('unsupported, delivering, failed and changed native queues cannot be edited
   const updated=(await f.service.queue('thread')).data[0];assert.equal(updated.nativeControls,false);
   await assert.rejects(f.service.changeQueued('thread',{...body,nativeRevision:updated.nativeRevision}),error=>error.code==='native_queue_busy');
   await assert.rejects(f.service.changeQueued('thread',{...body,action:'start'}));assert.equal(f.mutations.length,0);
+});
+
+test('native composer mutations stay disabled until actual coordinator delivery is supported',async t=>{
+  const f=await fixture(t);delete f.service.config.nativeQueueControls;
+  const row=(await f.service.queue('thread')).data[0];assert.equal(row.nativeControls,false);
+  for(const action of ['edit','delete','reorder'])await assert.rejects(f.service.changeQueued('thread',{queuedId:row.id,action,text:'Do not mutate',nativeRevision:row.nativeRevision}),error=>error.code==='native_queue_unsupported');
+  assert.equal(f.mutations.length,0);assert.equal(f.state().thread[0].text,'Keep context');
 });
 
 test('native fallback and native queue edits share the same per-thread operation lock',async t=>{
