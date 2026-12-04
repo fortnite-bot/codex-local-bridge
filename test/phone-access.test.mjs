@@ -12,6 +12,7 @@ import {createBrowserBoundary,createBridgeServer} from '../src/http-server.mjs';
 import {SecureChannel,encryptedProtocol} from '../src/channel-crypto.mjs';
 import {ScheduleStore} from '../src/schedule-integrity.mjs';
 import {createStateBackup,restoreStateBackup} from '../src/state-backup.mjs';
+import {Journal} from '../src/journal.mjs';
 
 function fixture(t){
  const runtime=fs.mkdtempSync(path.join(os.tmpdir(),'bridge-phone-access-')),token=crypto.randomBytes(32).toString('base64url'),cipher=new StorageCipher(Buffer.alloc(32,3));
@@ -35,6 +36,7 @@ test('damaged protected access policy stays disabled without silently repairing 
 });
 test('a signed guarded restoration retains the encrypted disabled policy',async t=>{
  const f=fixture(t);fs.writeFileSync(path.join(f.runtime,'config.json'),'{}');
+ const journal=new Journal(path.join(f.runtime,'receipts.jsonl'),{cipher:f.cipher,autoCompact:false});await journal.run('preserved_fixture_receipt','send:fixture',{},async()=>({status:'queued'}));
  const store=new ScheduleStore(path.join(f.runtime,'schedules.json'),path.join(f.runtime,'schedule-signing-key.pem'),{cipher:f.cipher});store.read();store.write({jobs:[]});f.policy.disable();
  const result=await createStateBackup(f.runtime,{version:'fixture',cipher:f.cipher});const destination=path.join(f.runtime,'restored');
  await restoreStateBackup(path.join(f.runtime,'backups',result.backupId),destination,store.publicKey,{cipher:f.cipher});
