@@ -327,8 +327,8 @@ export class BridgeService extends EventEmitter {
     checkId(id);
     const result = await this.rpc.request('thread/queue/list', { threadId:id, limit:50, ...(cursor ? {cursor} : {}) });
     const native=!cursor && this.editorQueue?await this.editorQueue.read(id):[];
-    const scope=this.config.nativeQueueControls===true&&native.length&&this.editorHosts?await this.editorQueue.scope(id):null;
-    const nativeControls=this.config.nativeQueueControls===true&&!!scope&&this.editorHosts.status(scope.file).writable&&!(await this.editorQueue.failed(id)).length&&!this.nativeFallbackThreads.has(id);
+    const scope=this.config.nativeQueueControls!==false&&native.length&&this.editorHosts?await this.editorQueue.scope(id):null;
+    const nativeControls=this.config.nativeQueueControls!==false&&!!scope&&this.editorHosts.status(scope.file).writable&&!(await this.editorQueue.failed(id)).length&&!this.nativeFallbackThreads.has(id);
     const rows=[...native.filter(q=>!this.nativeFallbackIds.has(q.clientUserMessageId)),...(result.data || [])];
     return { data:rows.map(q=>({ id:q.id,input:this.publicItem(id,{id:q.id,type:'userMessage',content:q.input}).content,clientUserMessageId:q.clientUserMessageId,...(q.source?{source:q.source}:{}),...(q.source==='editor'?{nativeControls,...(scope?{nativeRevision:scope.revision}:{})}:{}) })), nextCursor:result.nextCursor || null,...(this.editorQueue?.errors.size?{error:'The native VS Code queue could not be refreshed. Its messages remain in VS Code.'}:{}) };
   }
@@ -554,7 +554,7 @@ export class BridgeService extends EventEmitter {
   }
 
   async changeNativeQueued(id,body){
-    if(this.config.nativeQueueControls!==true)throw new HttpError(409,'Edit native queued messages in VS Code while delivery synchronization is being completed.','native_queue_unsupported');
+    if(this.config.nativeQueueControls===false)throw new HttpError(409,'Native queue editing is disabled in this Bridge configuration.','native_queue_unsupported');
     if(!['edit','delete','reorder'].includes(body.action))throw new HttpError(400,'Use VS Code to send this native queued message now.');
     if(typeof body.nativeRevision!=='string'||!/^[a-f0-9]{64}$/.test(body.nativeRevision))throw new HttpError(400,'A current native queue revision is required.');
     const rawId=checkId(body.queuedId.slice(7));
