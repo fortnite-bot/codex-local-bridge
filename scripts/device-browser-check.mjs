@@ -410,13 +410,11 @@ try {
     'Keep this pending label edit'
   );
   assert.deepEqual(
-    await pendingCard
-      .getByLabel('Device label')
-      .evaluate((input) => ({
-        focused: document.activeElement === input,
-        start: input.selectionStart,
-        end: input.selectionEnd
-      })),
+    await pendingCard.getByLabel('Device label').evaluate((input) => ({
+      focused: document.activeElement === input,
+      start: input.selectionStart,
+      end: input.selectionEnd
+    })),
     { focused: true, start: 2, end: 7 }
   );
   await persistentPage.evaluate(() => {
