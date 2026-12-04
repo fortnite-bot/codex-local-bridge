@@ -33,7 +33,7 @@ try{
     });
   });
   await page.goto(origin+'/?chat=fixture');const card=page.locator('[data-queued-id="editor-one"]');await card.waitFor();
-  assert.equal(await card.locator('img').count(),1);assert.equal(await card.getByRole('button',{name:'Send now',exact:true}).count(),0);
+  assert.equal(await card.locator('img').count(),1);await card.locator('img').evaluate(async image=>{await image.decode();if(image.naturalWidth!==1)throw Error('Queued photo was not decoded');});assert.equal(await card.getByRole('button',{name:'Send now',exact:true}).count(),0);
   await card.getByRole('spinbutton').fill('2');await card.getByRole('button',{name:'Move',exact:true}).click();
   await page.waitForFunction(()=>document.querySelector('[data-queued-id="editor-one"] button')?.disabled===false);
   assert.equal(actions[0].action,'reorder');assert.equal(actions[0].nativeRevision,nativeRevision);assert.deepEqual(actions[0].expectedOrder,['editor-one','editor-two']);assert.equal(actions[0].position,2);
