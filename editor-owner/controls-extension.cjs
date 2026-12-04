@@ -1,0 +1,27 @@
+const vscode=require('vscode'),fs=require('node:fs'),path=require('node:path'),{pathToFileURL}=require('node:url');
+const {EditorHostClient}=require('./editor-host-client.cjs'),{NativeQueueHost}=require('./native-queue-host.cjs');
+
+exports.activate=async function(context){
+  const {install}=JSON.parse(fs.readFileSync(path.join(context.extensionPath,'bridge.json'),'utf8'));
+  if(typeof install!=='string'||!path.isAbsolute(install))throw Error('Bridge installation path is unavailable.');
+  // globalStorageUri is profile-specific. Do not copy a personal profile path
+  // into source or change the native extension's executable/settings.
+  const queuePath=path.join(path.dirname(context.globalStorageUri.fsPath),'openai.chatgpt','queued-follow-ups.json');
+  const output=vscode.window.createOutputChannel('Codex Bridge queue controls');context.subscriptions.push(output);
+  const client=new EditorHostClient({
+    WebSocketClass:require(path.join(install,'node_modules','ws')),
+    getConnection:async()=>{
+      const config=JSON.parse(await fs.promises.readFile(path.join(install,'runtime','config.json'),'utf8'));
+      if(!Number.isSafeInteger(config.webPort)||config.webPort<1||config.webPort>65535)throw Error('Invalid Bridge port.');
+      return {url:'ws://127.0.0.1:'+config.webPort+'/api/editor-host',token:(await fs.promises.readFile(path.join(install,'runtime','backend-token'),'utf8')).trim(),queuePath,version:vscode.extensions.getExtension('openai.chatgpt')?.packageJSON.version||''};
+    },
+    getNativeHost:async()=>new NativeQueueHost({queuePath}),
+    loadChannel:async()=>{
+      const file=path.join(install,'public','channel-crypto.js'),url=pathToFileURL(file);url.searchParams.set('build',String((await fs.promises.stat(file)).mtimeMs));return import(url.href);
+    }
+  });
+  client.on('online',({writable})=>output.appendLine(writable?'Native queue controls connected.':'Native queue is readable; this Codex version does not support queue changes.'));
+  client.on('offline',()=>output.appendLine('Queue connection closed. Reconnecting without restarting Codex.'));
+  context.subscriptions.push({dispose:()=>client.stop()},vscode.commands.registerCommand('codexBridge.refreshQueueConnection',()=>client.refresh()),vscode.extensions.onDidChange(()=>client.refresh()));
+  client.start();
+};

@@ -6,11 +6,11 @@ import { checkId } from './service.mjs';
 import {validateInput,apiUrl,RequestBudget} from './input-security.mjs';
 
 // The outer TLS connection terminates at the PC's private Tailscale Serve route.
-export function installLiveSocket(server,{validate,authorized,clients,threadStreams,streamId,dispatch,allowLegacy=false}) {
+export function installLiveSocket(server,{validate,authorized,clients,threadStreams,streamId,dispatch,allowLegacy=false,localUpgradePaths=['/api/owner']}) {
   const sockets = new WebSocketServer({noServer:true, maxPayload:16*1024*1024+65536, perMessageDeflate:false,
     handleProtocols: offered => offered.has(encryptedProtocol) ? encryptedProtocol : offered.has(protocol) ? protocol : false});
   server.on('upgrade',(req,socket,head) => {
-    if(req.url==='/api/owner')return;
+    if(localUpgradePaths.includes(req.url))return;
     try {
       if (req.url !== '/api/live') throw new HttpError(404,'Unknown socket.');
       validate(req);

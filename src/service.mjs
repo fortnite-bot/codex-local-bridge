@@ -27,10 +27,11 @@ export function limitOutput(value) {
 }
 
 export class BridgeService extends EventEmitter {
-  constructor(rpc, config, { savedQuestions = new SavedQuestions(), requestScope=crypto.randomUUID(), queueIdleMs=60000,editorQueue,editorDrafts } = {}) {
+  constructor(rpc, config, { savedQuestions = new SavedQuestions(), requestScope=crypto.randomUUID(), queueIdleMs=60000,editorQueue,editorDrafts,editorHosts } = {}) {
     super(); this.rpc = rpc; this.config = config; this.subscribed = new Map();
     this.savedQuestions = savedQuestions;
     this.editorQueue=editorQueue;
+    this.editorHosts=editorHosts;
     this.editorDrafts=editorDrafts;
     this.nativeFallbackIds=new Set();
     this.nativeFallbackThreads=new Set();
@@ -326,8 +327,10 @@ export class BridgeService extends EventEmitter {
     checkId(id);
     const result = await this.rpc.request('thread/queue/list', { threadId:id, limit:50, ...(cursor ? {cursor} : {}) });
     const native=!cursor && this.editorQueue?await this.editorQueue.read(id):[];
+    const scope=native.length&&this.editorHosts?await this.editorQueue.scope(id):null;
+    const nativeControls=!!scope&&this.editorHosts.status(scope.file).writable&&!(await this.editorQueue.failed(id)).length&&!this.nativeFallbackThreads.has(id);
     const rows=[...native.filter(q=>!this.nativeFallbackIds.has(q.clientUserMessageId)),...(result.data || [])];
-    return { data:rows.map(q=>({ id:q.id,input:this.publicItem(id,{id:q.id,type:'userMessage',content:q.input}).content,clientUserMessageId:q.clientUserMessageId,...(q.source?{source:q.source}:{}) })), nextCursor:result.nextCursor || null,...(this.editorQueue?.errors.size?{error:'The native VS Code queue could not be refreshed. Its messages remain in VS Code.'}:{}) };
+    return { data:rows.map(q=>({ id:q.id,input:this.publicItem(id,{id:q.id,type:'userMessage',content:q.input}).content,clientUserMessageId:q.clientUserMessageId,...(q.source?{source:q.source}:{}),...(q.source==='editor'?{nativeControls,...(scope?{nativeRevision:scope.revision}:{})}:{}) })), nextCursor:result.nextCursor || null,...(this.editorQueue?.errors.size?{error:'The native VS Code queue could not be refreshed. Its messages remain in VS Code.'}:{}) };
   }
 
   async create({ workspace, title, text, model }) {
@@ -349,6 +352,10 @@ export class BridgeService extends EventEmitter {
   }
 
   async fallbackNative(id,row){
+    return this.withQueue(id,()=>this.fallbackNativeLocked(id,row));
+  }
+
+  async fallbackNativeLocked(id,row){
     checkId(id);checkId(row.id);
     if(row.submissionOptions?.shouldSendPermissionOverrides || row.submissionOptions?.usePermissionSelection)throw new HttpError(409,'Retry this message in VS Code to preserve its permission selection.');
     // Unknown rich context cannot silently disappear through a fallback.
@@ -499,6 +506,7 @@ export class BridgeService extends EventEmitter {
 
   async changeQueued(id,body) {
     checkId(id);
+    if(typeof body.queuedId==='string'&&body.queuedId.startsWith('editor-'))return this.changeNativeQueued(id,body);
     if(body.action==='reorder')return this.withQueue(id,async()=>{
       if(!Number.isSafeInteger(body.position) || body.position<1)throw new HttpError(400,'Enter a positive queue position.');
       if(!Array.isArray(body.expectedOrder) || !body.expectedOrder.length || body.expectedOrder.length>2000 || new Set(body.expectedOrder).size!==body.expectedOrder.length)throw new HttpError(400,'A current queue order is required.');
@@ -542,6 +550,34 @@ export class BridgeService extends EventEmitter {
       } else throw new HttpError(400,'Unknown queue action.');
       this.emit('event',{method:'bridge/queueChanged',params:{threadId:id}});
       return {status:body.action,queuedId:queuedSubmissionId};
+    });
+  }
+
+  async changeNativeQueued(id,body){
+    if(!['edit','delete','reorder'].includes(body.action))throw new HttpError(400,'Use VS Code to send this native queued message now.');
+    if(typeof body.nativeRevision!=='string'||!/^[a-f0-9]{64}$/.test(body.nativeRevision))throw new HttpError(400,'A current native queue revision is required.');
+    const rawId=checkId(body.queuedId.slice(7));
+    return this.withQueue(id,async()=>{
+      const scope=await this.editorQueue?.scope(id);
+      if(!scope||!this.editorHosts?.status(scope.file).writable)throw new HttpError(409,'Native queue controls are unavailable.','native_queue_unavailable');
+      if(scope.revision!==body.nativeRevision||!scope.ids.includes(rawId))throw new HttpError(409,'The queue changed in VS Code. Refresh before editing.','native_queue_conflict');
+      if(this.nativeFallbackThreads.has(id)||scope.ids.some(value=>this.nativeFallbackIds.has(value))||(await this.editorQueue.failed(id)).length)throw new HttpError(409,'A native failure is being reconciled. Refresh before editing.','native_queue_busy');
+      // Passive lookup verifies this local backend knows the thread. Never
+      // resume it or request the primary editor's writer to change its queue.
+      const {thread}=await this.rpc.request('thread/read',{threadId:id,includeTurns:false});
+      if(thread?.id!==id)throw new HttpError(409,'The local chat could not be confirmed.');
+      const params={threadId:id,expectedRevision:body.nativeRevision,kind:body.action==='delete'?'remove':body.action};
+      if(body.action==='edit'){checkText(body.text);params.id=rawId;params.text=body.text;}
+      else if(body.action==='delete')params.id=rawId;
+      else{
+        const order=scope.ids.map(value=>'editor-'+value);
+        if(!Array.isArray(body.expectedOrder)||JSON.stringify(body.expectedOrder)!==JSON.stringify(order)||!Number.isSafeInteger(body.position)||body.position<1||body.position>order.length)throw new HttpError(409,'The native queue order changed. Refresh before moving it.','native_queue_conflict');
+        params.order=[...scope.ids];params.order.splice(params.order.indexOf(rawId),1);params.order.splice(body.position-1,0,rawId);
+      }
+      const result=await this.editorHosts.request(scope.file,'mutate',params);
+      await this.editorQueue.load(scope.file);
+      this.emit('event',{method:'bridge/queueChanged',params:{threadId:id}});
+      return {status:body.action,queuedId:body.queuedId,nativeRevision:result.revision};
     });
   }
 

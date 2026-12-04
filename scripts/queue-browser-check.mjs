@@ -1,0 +1,46 @@
+import assert from 'node:assert/strict';
+import {chromium,webkit} from 'playwright';
+import {SecureChannel} from '../public/channel-crypto.js';
+import {assets,assetContents,buildId} from '../src/assets.mjs';
+
+const browser=process.argv.includes('--webkit')?await webkit.launch():await chromium.launch({channel:'chrome',headless:true}),origin='http://127.0.0.1:38919';
+try{
+  const context=await browser.newContext({viewport:{width:390,height:844},deviceScaleFactor:3,isMobile:true,hasTouch:true,serviceWorkers:'block'});
+  const page=await context.newPage(),errors=[],actions=[],requests=[];let send,sockets=0,revision=0;
+  page.on('pageerror',error=>errors.push(error.message));
+  const thread={id:'fixture',name:'Native queue fixture',cwd:'fixture'},nativeRevision='a'.repeat(64);
+  let rows=[{id:'editor-one',clientUserMessageId:'one',source:'editor',nativeControls:true,nativeRevision,input:[{type:'text',text:'Caption with photo'},{type:'image',url:'/api/threads/fixture/media/photo'}]},{id:'editor-two',source:'editor',nativeControls:true,nativeRevision,input:[{type:'text',text:'Second'}]},{id:'external',input:[{type:'text',text:'Bridge message'}]}];
+  const detail=()=>({thread,controlled:false,activeTurn:null,goal:null,items:[],approvals:[],turns:[],queue:{data:rows,nextCursor:null}});
+  const push=()=>send({event:{method:'bridge/threadSnapshot',streamId:'fixture',revision:++revision,params:{threadId:'fixture',detail:detail()}}});
+  await page.route(origin+'/**',async route=>{
+    const p=new URL(route.request().url()).pathname;if(p.startsWith('/api/'))requests.push(p);
+    if(p==='/api/status')return route.fulfill({json:{backendReady:true,hostname:'fixture',workspaces:['fixture'],serverNow:new Date(),buildId}});
+    if(p==='/api/threads/fixture')return route.fulfill({json:detail()});
+    if(p==='/api/threads')return route.fulfill({json:{data:[thread]}});
+    if(p==='/api/schedules')return route.fulfill({json:{data:[]}});
+    if(p==='/api/threads/fixture/media/photo')return route.fulfill({contentType:'image/png',body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==','base64')});
+    const asset=assets[p];assert.ok(asset,'Unexpected route '+p);return route.fulfill({contentType:asset[1],body:assetContents[asset[0]].toString().replaceAll('__BRIDGE_BUILD__',buildId)});
+  });
+  await page.routeWebSocket('**/api/live',socket=>{
+    sockets++;const channel=new SecureChannel('server');send=async frame=>socket.send(Buffer.from(await channel.seal(frame)));
+    socket.onMessage(async raw=>{
+      if(!channel.ready){socket.send(Buffer.from(await channel.handshake(raw)));return;}
+      const frame=await channel.open(raw);
+      if(frame.subscribe){await push();return send({id:frame.id,result:{threadId:frame.subscribe}});}
+      if(frame.path==='/api/threads/fixture/queue'&&frame.body){actions.push(frame.body);return send({id:frame.id,result:{status:frame.body.action}});}
+      if(frame.path.startsWith('/api/threads/fixture'))return send({id:frame.id,result:detail()});
+      return send({id:frame.id,result:{data:frame.path.startsWith('/api/threads?')?[thread]:[]}});
+    });
+  });
+  await page.goto(origin+'/?chat=fixture');const card=page.locator('[data-queued-id="editor-one"]');await card.waitFor();
+  assert.equal(await card.locator('img').count(),1);assert.equal(await card.getByRole('button',{name:'Send now',exact:true}).count(),0);
+  await card.getByRole('spinbutton').fill('2');await card.getByRole('button',{name:'Move',exact:true}).click();
+  await page.waitForFunction(()=>document.querySelector('[data-queued-id="editor-one"] button')?.disabled===false);
+  assert.equal(actions[0].action,'reorder');assert.equal(actions[0].nativeRevision,nativeRevision);assert.deepEqual(actions[0].expectedOrder,['editor-one','editor-two']);assert.equal(actions[0].position,2);
+  await card.locator('.queued-more summary').click();await card.getByRole('button',{name:'Edit message',exact:true}).click();await page.locator('#queue-edit-text').fill('New caption');
+  await page.locator('#queue-edit-form').getByRole('button',{name:'Save',exact:true}).click();await page.locator('#queue-edit').waitFor({state:'hidden'});
+  assert.equal(actions[1].action,'edit');assert.equal(actions[1].text,'New caption');assert.equal(actions[1].nativeRevision,nativeRevision);assert.equal(actions[1].expectedText,'Caption with photo');assert.equal(await card.locator('img').count(),1);
+  rows=rows.map(row=>row.source==='editor'?{...row,nativeControls:false}:row);await push();await card.getByRole('button',{name:'Move',exact:true}).waitFor({state:'detached'});
+  assert.equal(await card.getByRole('button').count(),0);assert.equal(sockets,1);assert.equal(requests.filter(p=>p.endsWith('/queue')).length,0);assert.deepEqual(errors,[]);
+  console.log('PASS iPhone 13 Pro native queue photo, revision-aware edit/priority, source-specific positions and capability downgrade; one encrypted socket, zero HTTP control requests');
+}finally{await browser.close();}

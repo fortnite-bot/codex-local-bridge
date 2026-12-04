@@ -1,11 +1,14 @@
 import test from 'node:test';import assert from 'node:assert/strict';import http from 'node:http';import path from 'node:path';import os from 'node:os';import {once} from 'node:events';
 import {WebSocket,WebSocketServer} from 'ws';import {EditorHostHub} from '../src/editor-host-hub.mjs';import {EditorHostClient} from '../editor-owner/editor-host-client.cjs';
 import auth from '../editor-owner/editor-channel-auth.cjs';import {SecureChannel,encryptedProtocol} from '../public/channel-crypto.js';
+import {installLiveSocket} from '../src/live-socket.mjs';
 
 const queuePath=path.join(os.tmpdir(),'bridge-editor-channel-fixture','queued-follow-ups.json'),token='fixture-only',revision='a'.repeat(64);
 const loadChannel=async()=>({SecureChannel,encryptedProtocol});
 async function fixture(t){
- const server=http.createServer(),hub=new EditorHostHub(server,token,{allowedQueueFiles:()=>[queuePath]});server.listen(0,'127.0.0.1');await once(server,'listening');
+ const server=http.createServer(),hub=new EditorHostHub(server,token,{allowedQueueFiles:()=>[queuePath]});
+ installLiveSocket(server,{localUpgradePaths:['/api/owner',auth.endpoint],validate(){throw Error('Native clients must not enter the phone channel');},authorized:()=>false,clients:new Set(),threadStreams:{},streamId:'fixture',dispatch:async()=>{throw Error('Not used');}});
+ server.listen(0,'127.0.0.1');await once(server,'listening');
  t.after(()=>{hub.close();server.close();});return {server,hub,url:'ws://127.0.0.1:'+server.address().port+auth.endpoint};
 }
 function client(t,url,nativeHost,extra={}){
