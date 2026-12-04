@@ -22,7 +22,7 @@ export class StateMaintenance {
     });
     this.busy = false;
   }
-  async run(requestId, kind) {
+  async run(requestId, kind, { automatic = false } = {}) {
     if (this.restoreBlocked)
       throw new HttpError(
         503,
@@ -83,7 +83,10 @@ export class StateMaintenance {
           if (kind !== 'backup') throw new HttpError(400, 'Unknown maintenance operation.');
           this.scheduler?.storage.export();
           await this.journal.writing;
-          return createStateBackup(this.runtime, { version: this.version });
+          return createStateBackup(this.runtime, {
+            version: this.version,
+            purpose: automatic ? 'automatic' : 'manual'
+          });
         },
         { surface: 'state_maintenance' }
       );

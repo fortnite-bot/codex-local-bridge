@@ -1,0 +1,44 @@
+{
+  "format": 1,
+  "codex": [
+    {
+      "version": "0.173.0-alpha.4.1",
+      "npmIntegrity": "sha512-tmpuFVJzFexr3d8qam/ZHflyvUFZMUzWw+IRUJGPc77l+LqSCOvgf8pMcufNJ2UvCzMPbq84x1niMmD3+bitVw==",
+      "evidence": "exported-experimental-schema-and-isolated-stdio",
+      "nativeEditorClaim": false
+    }
+  ],
+  "runtime": {
+    "node": [
+      22,
+      24
+    ],
+    "ciPlatforms": [
+      "windows-latest",
+      "ubuntu-latest"
+    ],
+    "deployment": "Windows 10/11; Microsoft VS Code; private Tailscale HTTPS"
+  },
+  "nativeEditor": {
+    "status": "capability-gated; no exhaustive version certification",
+    "liveChecks": [
+      "reading",
+      "queue caption edit preserving identity",
+      "queue visibility"
+    ],
+    "limitations": [
+      "No clean-machine installer acceptance",
+      "No exhaustive Codex extension version matrix",
+      "No future upstream compatibility guarantee"
+    ],
+    "observedCombination": {
+      "bridgeSource": "66db8e628f511846a23a485923e50547668d0e8e",
+      "windows": "10.0.19045 x64",
+      "vscode": "1.149.0",
+      "codexExtension": "26.1123.101703",
+      "codexCli": "0.173.0-alpha.4.1",
+      "ownerCompanion": "1.0.0",
+      "controlsCompanion": "1.3.1"
+    }
+  }
+}

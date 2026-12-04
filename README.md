@@ -6,7 +6,7 @@
 
 Runs on **Windows 10/11**. Open it in your phone's browser through a private Tailscale connection. Your PC must stay on and connected.
 
-**Experimental:** Codex or VS Code updates can require fixes. This does not add phone control to the official ChatGPT app.
+**Experimental:** [Named source releases](https://github.com/fortnite-bot/codex-local-bridge/releases) include version information and checksums. Codex or VS Code updates can require fixes. This does not add phone control to the official ChatGPT app.
 
 ![Codex Local Bridge showing a queued message](docs/images/queue-fixture.png)
 

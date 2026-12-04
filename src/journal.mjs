@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import crypto from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import { readReceiptFile, writeReceiptSnapshot } from './receipt-store.mjs';
 
 export class HttpError extends Error {
@@ -12,8 +13,9 @@ export class HttpError extends Error {
 
 // Persist receipts, never prompt text or credentials. An interrupted delivery is
 // deliberately NOT retried after restart: it may already have reached Codex.
-export class Journal {
+export class Journal extends EventEmitter {
   constructor(file, { compactAfterBytes = 4 * 1024 * 1024, autoCompact = true } = {}) {
+    super();
     this.file = file;
     this.inflight = new Map();
     this.writing = Promise.resolve();
@@ -136,6 +138,7 @@ export class Journal {
       return await promise;
     } finally {
       this.inflight.delete(id);
+      this.emit('settled', { operation });
     }
   }
 }

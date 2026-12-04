@@ -34,7 +34,8 @@ test('real owner relay recovers pending questions across a dropped channel witho
     const resolved=await fs.realpath(directory);if(path.dirname(resolved)!==await fs.realpath(RUNTIME)||!path.basename(resolved).startsWith('owner-replay-test-'))throw Error('Unexpected cleanup path');await fs.rm(resolved,{recursive:true,force:true,maxRetries:5,retryDelay:100});
   });
   await fs.mkdir(path.join(directory,'src'));await fs.mkdir(path.join(directory,'runtime'));
-  for(const name of ['owner-proxy.mjs','shared-editor.mjs','rpc.mjs','config.mjs','item-history.mjs','pending-native-requests.mjs'])await fs.copyFile(path.join(ROOT,'src',name),path.join(directory,'src',name));
+  for(const name of ['owner-proxy.mjs','shared-editor.mjs','rpc.mjs','version.mjs','config.mjs','item-history.mjs','pending-native-requests.mjs'])await fs.copyFile(path.join(ROOT,'src',name),path.join(directory,'src',name));
+  await fs.copyFile(path.join(ROOT,'package.json'),path.join(directory,'package.json'));
   await fs.writeFile(path.join(directory,'native.mjs'),nativeSource);
   await fs.writeFile(path.join(directory,'runtime/config.json'),JSON.stringify({codexPath:process.execPath,workspaces:[directory],backendHost:'127.0.0.1',backendPort:server.address().port,webHost:'127.0.0.1',webPort:server.address().port}));
   await fs.writeFile(path.join(directory,'runtime/backend-token'),'fixture-backend');await fs.writeFile(path.join(directory,'runtime/access-token'),'fixture-access');

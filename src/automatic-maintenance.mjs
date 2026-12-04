@@ -1,0 +1,77 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { automaticBackups, pruneAutomaticBackups } from './state-backup.mjs';
+
+// Startup and durable changes are wakeups. No repeating timer scans idle state.
+export class AutomaticMaintenance {
+  constructor(maintenance, { enabled = true, now = Date.now, intervalMs = 86400000 } = {}) {
+    Object.assign(this, { maintenance, enabled, now, intervalMs });
+    this.listener = ({ operation }) => {
+      if (!operation.startsWith('maintenance:')) this.wake();
+    };
+    this.lastBackupAt = 0;
+    this.nextAttemptAt = 0;
+    this.closed = false;
+    this.error = null;
+  }
+  start() {
+    if (this.started || !this.enabled || this.maintenance.restoreBlocked) return;
+    this.started = true;
+    this.maintenance.journal.on('settled', this.listener);
+    this.wake();
+  }
+  wake() {
+    if (
+      this.closed ||
+      !this.enabled ||
+      this.maintenance.restoreBlocked ||
+      this.pending ||
+      this.maintenance.busy ||
+      this.now() < this.nextAttemptAt ||
+      this.now() - this.lastBackupAt < this.intervalMs
+    )
+      return this.pending;
+    this.pending = Promise.resolve()
+      .then(async () => {
+        const { runtime } = this.maintenance;
+        let publicKey;
+        try {
+          publicKey = crypto
+            .createPublicKey(await fs.readFile(path.join(runtime, 'schedule-signing-key.pem')))
+            .export({ format: 'pem', type: 'spki' });
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error;
+        }
+        const existing = publicKey ? await automaticBackups(runtime, publicKey) : [];
+        if (existing.length)
+          this.lastBackupAt = Math.max(this.lastBackupAt, Date.parse(existing[0].createdAt));
+        if (
+          this.closed ||
+          this.maintenance.busy ||
+          this.now() - this.lastBackupAt < this.intervalMs
+        )
+          return;
+        const backup = await this.maintenance.run(crypto.randomUUID(), 'backup', {
+          automatic: true
+        });
+        this.lastBackupAt = this.now();
+        this.nextAttemptAt = 0;
+        this.error = null;
+        await pruneAutomaticBackups(runtime, backup.publicKey, 3);
+      })
+      .catch(() => {
+        this.nextAttemptAt = this.now() + 300000;
+        this.error =
+          'Automatic backup could not complete. Existing state and snapshots were retained; check storage and manual maintenance.';
+      })
+      .finally(() => {
+        this.pending = null;
+      });
+    return this.pending;
+  }
+  stop() {
+    this.closed = true;
+    this.maintenance.journal.off('settled', this.listener);
+  }
+}

@@ -8,6 +8,14 @@ The project is experimental. Codex's app-server protocol, the editor's launcher 
 
 Inspector discovery is isolated in `editor-owner/native-discovery.cjs`; private binding validation and execution stay in the native queue adapter. Its capability-based interface separates readable state, queue editing, queued dispatch, admission and server-queue observation. This makes unsupported changes safer to contain, not stable across upstream releases. Core history/streaming and normal app-server operations do not depend on heap discovery. Use the existing per-capability opt-ins; no general permission to bypass a missing native interface is implied.
 
+## Versioned evidence
+
+The maintained targets are in [compatibility-targets.json](compatibility-targets.json). [CI](../.github/workflows/ci.yml) installs Codex CLI **0.173.0-alpha.4.1** with its pinned npm integrity, checks 14 request contracts plus approval/event methods against its exported experimental schema, and initializes an isolated read-only stdio connection on Windows and Linux. It does not enqueue a prompt, invoke a model or use a signed-in account. Each run uploads a sanitized schema digest, exact CLI version, platform and checked methods.
+
+Native editor evidence is narrower: Bridge source `66db8e6` was observed on Windows 10 build 19045 x64, VS Code **1.149.0**, official Codex extension **26.1123.101703**, CLI **0.173.0-alpha.4.1**, owner companion **1.0.0** and controls companion **1.3.1**. Conversation/queue reads and an unchanged-caption edit round-tripped through the live native coordinator, preserving message identities. This is one local combination, not a clean-machine test or certification of every control. The source packages now carry owner **1.0.1** and controls **1.3.2**; isolated package tests verify their contents, not activation inside that editor.
+
+To repeat the protocol check, install the exact declared CLI separately and run `npm run check:upstream -- --codex <absolute-executable-or-wrapper.js> --output <report.json>`. A new target requires a reviewed integrity value, passing contract/transport reports and separately recorded native evidence for any native-editor claim. Passing schema checks alone cannot validate inspector discovery or private GUI behavior. The [upstream app-server documentation](https://github.com/openai/codex/blob/main/codex-rs/app-server/README.md) describes schema export; the checked contract is defined by the requests Bridge actually sends.
+
 ## Using the phone alongside VS Code
 
 When no chat is selected, the home screen shows pending questions and approvals from connected/loaded chats and previously observed saved questions. If exactly one chat has a new, undismissed request, it opens automatically. An incomplete check is shown rather than treated as an empty result. Returning to the chat list does not repeatedly reopen the same question.

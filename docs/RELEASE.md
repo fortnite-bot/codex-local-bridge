@@ -1,46 +1,30 @@
-# Source revision and release checklist
+# Versions and releases
 
-The project distributes the current default branch as source. The root package is private and is not published to npm. Companion packages have separate integration versions.
+Download named snapshots from [GitHub Releases](https://github.com/fortnite-bot/codex-local-bridge/releases). The initial `v0.2.0-alpha.1` release is experimental **source**, not a packaged Windows installer. Follow [Getting started](GETTING-STARTED.md). No upstream executables, local credentials, runtime data or machine-configured VSIX files belong in a public release.
 
-Use this checklist from a source Git checkout for a candidate source revision or a deliberate future tagged release. The managed installation is not a development checkout; it does not include the Git history, test tree, or full development dependencies. Record the exact commit and evidence in the pull request/release notes; avoid adding static test-count claims to the README.
+## Version policy
 
-## Prepare a candidate
+Application tags match `package.json` and `package-lock.json`: `v<version>`. A prerelease suffix such as `-alpha.1` identifies experimental behavior. While the application is below 1.0, minor versions may introduce incompatible behavior; patch versions fix compatible behavior. Release notes must describe changed configuration/storage contracts and upgrade steps. The latest published prerelease and current default branch receive fixes without an older-version backport or response-time promise.
 
-- [ ] Use a clean source checkout and an identifiable commit; never copy a running installation into a distributable archive.
-- [ ] Run `npm ci` and `npm run check`.
-- [ ] With Python 3 available as `python` on PATH, run `npm run check:package` to build and inspect both companion VSIX packages in isolation. This does not install extensions or access an account.
-- [ ] Run `npm audit --audit-level=moderate`; triage findings without broad suppressions.
-- [ ] Rebuild both browser bundles and require `git diff --exit-code -- public/wire.js public/channel-crypto.js` to pass against the candidate commit.
-- [ ] Run all four WebKit fixtures described in [Contributing](../CONTRIBUTING.md).
-- [ ] Review the Windows/Node and Linux/Node CI results on the actual candidate, including browser, dependency, generated-bundle, and secret checks.
-- [ ] Run the pinned/checksummed Gitleaks version configured in [CI](../.github/workflows/ci.yml) over the source and complete Git history with redacted output. Resolve findings before distribution.
-- [ ] Review configuration examples, native capability gates, limitations, and operations instructions against the shipped behavior.
-- [ ] For installer or companion changes, separately record whether a safe Windows installation/native compatibility check was performed. Fixture success does not establish a live installation result.
-- [ ] Update the [Unreleased change history](CHANGELOG.md#unreleased) with user-facing changes and any upgrade implications.
-- [ ] Update setup, configuration, compatibility and operations docs for any changed behavior.
+The two companions have separate package versions because they load inside VS Code independently. Every release manifest identifies their source versions. A running editor retains its loaded companion until normal reconnection; publishing a release does not reload it. Browser build IDs identify static content, not a separate product version.
 
-## Inspect the distributed tree
+## What the download proves
 
-- [ ] Inspect tracked and nonignored new files. Exclude runtime directories, credentials, personal paths/device names, account exports, logs, private screenshots, generated VSIX packages, and upstream engine/editor binaries.
-- [ ] Check that documented source/runtime dependencies and required documentation/notices are included in the applicable distribution path.
-- [ ] If producing local companion packages, verify manifest identity/version and intended installation path. These packages contain machine-specific installation configuration and are not generic public artifacts.
-- [ ] Confirm license and bundled-code notices still match included material.
-- [ ] Verify a separate clone of the candidate revision and its documented account-free checks. Inspect the remote tree, not just the working directory.
+- `codex-local-bridge-<version>-source.zip` is built from the tagged Git commit with a stable archive prefix.
+- `release-manifest.json` records the source commit/date, application and companion versions, declared compatibility scope, archive size and digest.
+- `SHA256SUMS` covers the source ZIP and manifest. On Windows, compare `Get-FileHash -Algorithm SHA256 <download>` with its entry. Checksums detect changed bytes; they do not establish trust in an unrelated download site.
+- The [release workflow](../.github/workflows/release.yml) reruns the [CI workflow](../.github/workflows/ci.yml), including Windows/Linux Node 22/24, extracted-archive checks, WebKit fixtures, package checks, secret/history scanning and exact upstream protocol checks. Reports belong to that tag/commit, not an earlier green branch.
 
-## Repository controls
+An upstream protocol report is not certification of native inspector compatibility, a physical phone, fresh Windows installation, rollback, security audit or months of uptime. See the [versioned compatibility evidence](COMPATIBILITY.md#versioned-evidence).
 
-- [ ] Confirm the required CI contexts are still enforced for the target branch. A workflow file alone does not establish that a merge rule exists.
-- [ ] Review workflow permissions and immutable Action dependencies; preserve credential isolation for pull requests.
-- [ ] Confirm private vulnerability reporting and available dependency/secret protections, and record anything inaccessible or unavailable.
-- [ ] Use the current maintainer policy in [SECURITY.md](../SECURITY.md); do not promise an unstaffed response deadline.
+## Prepare a release
 
-## If creating a tagged release
+1. Update the application/lockfile version together, write a matching version section in [Changelog](CHANGELOG.md), and update configuration, security, operations and compatibility guidance where behavior changed.
+2. Review exact dependency pins, upstream npm integrity and native evidence scope. Never silently broaden a compatibility target.
+3. Run `npm ci`, `npm run check`, `npm run check:package`, all four WebKit fixtures and the declared upstream checks. Rebuild browser bundles and require no generated diff. Scan source and full Git history with the pinned Gitleaks version in CI.
+4. Commit the candidate. From a clean checkout, run `npm run check:distribution` and `npm run build:release -- --tag v<version> --out <new-directory>`. The distribution check extracts the actual archive, installs its locked dependencies and runs account-free syntax, docs, static, formatting and behavior checks outside the original checkout. No installation/account/native-editor acceptance is implied.
+5. Review the final PR and exact-head CI/CodeQL results. Merge into the default branch and require its verification results before creating the matching version tag at that exact commit.
+6. Push the tag. The release workflow accepts only a default-branch commit with the matching package version. It creates a draft, uploads all source assets and checksums, then publishes. Prerelease versions are marked as such. Existing assets are not overwritten on rerun; resolve a failed draft deliberately or use a new version for corrections.
+7. Verify published assets against the manifest and checksums, the tag's source commit and workflow result. Where GitHub immutable releases are enabled, check the release's Immutable indicator and use `gh release verify <tag>` / `gh release verify-asset <tag> <file>` as supported by your GitHub CLI. See [GitHub's integrity guidance](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases).
 
-- [ ] Choose a new version/tag intentionally and make the relationship among source revision, root package, companion versions, and any artifacts explicit.
-- [ ] Prepare user-facing notes from the [change history](CHANGELOG.md), describing changes, fixes, known issues, compatibility, and required migration actions. Keep unpublished work under Unreleased until a release is actually made.
-- [ ] Identify the exact source commit and verified artifact origin. Add checksums or stronger provenance/signatures if distributing binaries that need them.
-- [ ] Document any breaking configuration, protocol, or native-storage assumptions and the practical upgrade path.
-- [ ] Leave an existing published version immutable; distribute corrections under a new identifier.
-- [ ] Check the published links, artifacts and installation instructions.
-
-Do not upload local verification artifacts containing account, device, conversation, or credential data. Public evidence can summarize sanitized results and link to synthetic tests and CI. A release must not claim certification, exhaustive upstream compatibility, tested rollback, or long-duration reliability without the corresponding evidence.
+Do not republish a version with different contents. A correction gets a new identifier. Keep private test logs, pairing links, device/workspace names and operational backups out of notes and artifacts. Preserve native ownership, permissions, uncertain deliveries and Stop intent during any local upgrade; see [Operations](OPERATIONS.md#upgrading-an-installation).

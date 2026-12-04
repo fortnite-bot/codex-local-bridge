@@ -94,7 +94,8 @@ export class QueueLifecycle extends EventEmitter {
   /** @param {string} id */
   queueCanAdvance(id) {
     return (
-      !this.disposed && !this.suspended &&
+      !this.disposed &&
+      !this.suspended &&
       !this.recoveringQueues &&
       this.waitingQueues.has(id) &&
       !this.pausedQueues.has(id)

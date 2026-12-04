@@ -14,6 +14,7 @@
   "files": [
     "src/queue-lifecycle.mjs",
     "src/request-lifecycle.mjs",
-    "test/types/lifecycle-contracts.ts"
+    "test/types/lifecycle-contracts.ts",
+    "src/queue-controls.mjs"
   ]
 }
