@@ -91,3 +91,11 @@ test('Stop waits for the recorded guardian to end and rejects a different acknow
  const server=net.createServer(socket=>{socket.once('data',bytes=>{const message=JSON.parse(bytes.toString());assert.equal(message.token,token);socket.end(JSON.stringify({ok:true,installationId:state.id,pid,role:'guardian',stopped:true})+'\n');setTimeout(()=>{alive=false;},100);});});await new Promise(resolve=>server.listen(hostPipe(state.id),resolve));t.after(()=>new Promise(resolve=>server.close(resolve)));const host=new InstallationHost(root,{async inspect(){inspections++;return {alive,owned:true};}});await host.stopDeliberately();assert.equal(alive,false);assert.ok(inspections>=2);assert.equal((await lifecycleState(root)).desired,'stopped');
  pid=54321;inspections=0;await assert.rejects(host.stopDeliberately(),/identity changed/);assert.equal(inspections,0);assert.equal((await lifecycleState(root)).desired,'stopped');
 });
+
+
+
+test('transient Windows lock-open refusals retry acquisition without changing durable Stop prematurely',{skip:process.platform!=='win32'},async t=>{
+const {root}=await fixture(t);await setLifecycle(root,'stopped');const file=path.join(root,'data/lifecycle.lock'),original=fs.open;let refused=0;
+fs.open=async(target,...args)=>{if(target===file&&refused++<2)throw Object.assign(Error('Synthetic Windows delete-pending refusal'),{code:'EPERM'});return original(target,...args);};
+try{await setLifecycle(root,'running');assert.equal((await lifecycleState(root)).desired,'running');assert.equal(refused,3);await assert.rejects(fs.access(file),{code:'ENOENT'});}finally{fs.open=original;}
+});

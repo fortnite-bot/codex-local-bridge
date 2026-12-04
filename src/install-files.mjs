@@ -78,7 +78,10 @@ export async function setLifecycle(root, desired) {
     try {
       handle = await fs.open(file, 'wx', 0o600);
     } catch (error) {
-      if (error.code !== 'EEXIST' || Date.now() >= until)
+      const retryable =
+        error.code === 'EEXIST' ||
+        (process.platform === 'win32' && ['EPERM', 'EACCES', 'EBUSY'].includes(error.code));
+      if (!retryable || Date.now() >= until)
         throw Error(
           'Lifecycle ownership is busy or uncertain. Use recovery after its owner exits.'
         );
