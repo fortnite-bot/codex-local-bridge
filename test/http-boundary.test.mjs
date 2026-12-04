@@ -46,6 +46,7 @@ test('real HTTP production boundary validates hosts, origins, cookies, expiry, i
   assert.equal((await f.request('/api/example')).status,401);
   assert.equal((await f.request('/api/example',{headers:{Host:'hostile.example',Authorization:'Bearer '+f.token}})).status,403);
   assert.equal((await f.request('/api/example',{headers:{Origin:'https://hostile.example',Authorization:'Bearer '+f.token}})).status,403);
+  assert.equal((await f.request('/api/example',{headers:{'X-Forwarded-Host':'hostile.example','X-Forwarded-Proto':'https',Origin:'https://hostile.example',Authorization:'Bearer '+f.token}})).status,403);
   const login=await f.request('/api/login',{method:'POST',headers:{'Content-Type':'application/json',Host:'phone.example','X-Forwarded-Proto':'https',Origin:'https://phone.example'},body:JSON.stringify({token:f.token})});
   assert.equal(login.status,200);const cookie=login.headers.get('set-cookie');assert.match(cookie,/HttpOnly; SameSite=Strict; Max-Age=60; Secure/);assert.match(login.headers.get('strict-transport-security'),/max-age/);
   const headers={Cookie:cookie.split(';')[0]};assert.equal((await f.request('/api/example',{headers})).status,200);
