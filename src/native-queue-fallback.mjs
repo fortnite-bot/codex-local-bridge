@@ -20,12 +20,14 @@ export class NativeQueueFallback {
     this.pending.set(id,task);return task;
   }
   async deliver(id){
-    const service=this.service();if(!service)return;
+    const service=this.service();if(!service||service.disposed)return;await service.queueRecovery;if(service.disposed||service!==this.service())return;
     for(const row of await this.editorQueue.failed(id)){
+      if(service.disposed||service!==this.service())return;
       const requestId='native_fallback_'+crypto.createHash('sha256').update(JSON.stringify([id,row.id])).digest('hex');
       const signature=crypto.createHash('sha256').update(JSON.stringify(row)).digest('hex');
       const previous=this.journal.entries.get(requestId);
       if(previous?.state==='complete'){this.accepted.add(row.id);service.nativeFallbackIds.add(row.id);if(previous.result?.status==='queued')service.nativeFallbackThreads.add(id);continue;}
+      if(service.pausedQueues?.has(id))continue;
       if(previous)continue;
       const result=await this.journal.run(requestId,'native-fallback:'+id,{signature},()=>service.fallbackNative(id,row),{surface:'native_queue_failure'});
       this.accepted.add(row.id);service.nativeFallbackIds.add(row.id);

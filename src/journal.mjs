@@ -42,14 +42,15 @@ export class Journal {
       if (previous.state === 'complete') return previous.result;
       throw new HttpError(409, 'This action may have been delivered before a disconnect. Refresh the chat before sending a new action.', 'delivery_unknown');
     }
+    const requestedAt = new Date().toISOString();
     const promise = (async () => {
-      await this.append({ id, fingerprint, operation, state: 'pending', at: new Date().toISOString(), ...(client ? { client } : {}) });
+      await this.append({ id, fingerprint, operation, state: 'pending', at: requestedAt, requestedAt, ...(client ? { client } : {}) });
       try {
         const result = await action();
-        await this.append({ id, fingerprint, operation, state: 'complete', at: new Date().toISOString(), result, ...(client ? { client } : {}) });
+        await this.append({ id, fingerprint, operation, state: 'complete', at: new Date().toISOString(), requestedAt, result, ...(client ? { client } : {}) });
         return result;
       } catch (e) {
-        await this.append({ id, fingerprint, operation, state: 'uncertain', at: new Date().toISOString(), error: String(e.message).slice(0, 2000), ...(e.threadId ? { threadId: e.threadId } : {}), ...(client ? { client } : {}) });
+        await this.append({ id, fingerprint, operation, state: 'uncertain', at: new Date().toISOString(), requestedAt, error: String(e.message).slice(0, 2000), ...(e.threadId ? { threadId: e.threadId } : {}), ...(client ? { client } : {}) });
         throw e;
       }
     })();

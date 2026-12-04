@@ -71,7 +71,7 @@ VS Code also has a separate composer queue. Its pending text and photos appear i
 
 Normally VS Code consumes those records. When a recorded native send failure appears, the Bridge can hand a supported text/photo message to the app-server queue using the same client message ID. It checks existing queued and delivered identities before adding it. A known native failure bypasses the normal idle grace period while preserving FIFO, including messages already ahead of it. Failed messages cannot be edited while fallback is being reconciled, and fallback shares the per-chat queue operation lock. An active response is not interrupted to make room.
 
-For other Bridge queue entries, the native consumer gets an idle minute before the Bridge attempts activation. Stop pauses automatic advancement. An uncertain delivery after a disconnect is not automatically repeated. Messages with unsupported rich context, explicit permission overrides, or an incompatible captured Plan mode remain in VS Code for a native retry.
+For other Bridge queue entries, the native consumer gets an idle minute before the Bridge attempts activation. Stop pauses automatic advancement. Recovery restores confirmed Stop and resume requests before observing queues or retrying native failures; a later queue notification cannot silently undo Stop. Unverifiable native queue state stays paused. An uncertain delivery after a disconnect is not automatically repeated. Messages with unsupported rich context, explicit permission overrides, or an incompatible captured Plan mode remain in VS Code for a native retry.
 
 ### Unsent drafts
 
