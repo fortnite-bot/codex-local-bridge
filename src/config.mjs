@@ -5,14 +5,54 @@ import { fileURLToPath } from 'node:url';
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const RUNTIME = path.join(ROOT, 'runtime');
 
-export function loadConfig() {
-  const c = JSON.parse(fs.readFileSync(path.join(RUNTIME, 'config.json'), 'utf8').replace(/^\uFEFF/, ''));
-  if (!path.isAbsolute(c.codexPath) || !fs.existsSync(c.codexPath)) throw new Error('Configured Codex executable is missing. Run setup again.');
-  if (!c.workspaces?.length || c.workspaces.some(w => !path.isAbsolute(w))) throw new Error('Configure absolute workspace paths.');
+export function validateConfig(c) {
+  if (!c || typeof c !== 'object' || Array.isArray(c)) throw new Error('Bridge configuration must be a JSON object. See docs/CONFIGURATION.md.');
+  if (typeof c.codexPath !== 'string' || !path.isAbsolute(c.codexPath)) throw new Error('Configure an absolute codexPath. Run setup again.');
+  let executableExists = false;
+  try { executableExists = fs.statSync(c.codexPath).isFile(); } catch { /* Report the setting, never its private value. */ }
+  if (!executableExists) throw new Error('Configured Codex executable is missing or is not a file. Run setup again.');
+  if (!Array.isArray(c.workspaces) || !c.workspaces.length || c.workspaces.some(w => typeof w !== 'string' || !path.isAbsolute(w))) throw new Error('Configure workspaces as a non-empty array of absolute paths.');
+  for (const name of ['allowLan', 'nativeQueueControls', 'nativeServerQueue', 'nativeQueuedDispatch', 'nativeQueueAdmission']) {
+    if (c[name] !== undefined && typeof c[name] !== 'boolean') throw new Error(`${name} must be a JSON boolean (true or false), not text.`);
+  }
   if (!['127.0.0.1', '::1'].includes(c.backendHost)) throw new Error('The Codex transport must remain on loopback.');
-  if (!['127.0.0.1', '::1'].includes(c.webHost) && !c.allowLan) throw new Error('Non-loopback HTTP requires explicit allowLan configuration.');
-  for (const p of [c.webPort, c.backendPort]) if (!Number.isInteger(p) || p < 1024 || p > 65535) throw new Error('Invalid port.');
+  if (typeof c.webHost !== 'string' || !c.webHost.trim()) throw new Error('Configure webHost as a non-empty host string.');
+  if (!['127.0.0.1', '::1'].includes(c.webHost) && c.allowLan !== true) throw new Error('Non-loopback HTTP requires explicit allowLan: true.');
+  for (const name of ['webPort', 'backendPort', ...(c.supervisorPort === undefined ? [] : ['supervisorPort'])]) {
+    if (!Number.isInteger(c[name]) || c[name] < 1024 || c[name] > 65535) throw new Error(`${name} must be an integer from 1024 to 65535.`);
+  }
+  if (c.allowedHosts !== undefined && (!Array.isArray(c.allowedHosts) || c.allowedHosts.some(host => !validAllowedHost(host)))) {
+    throw new Error('allowedHosts must be an array of hostnames without schemes, ports, paths, or wildcards.');
+  }
+  if (c.publicOrigin !== undefined && c.publicOrigin !== null && c.publicOrigin !== '') {
+    let url;
+    try { if (typeof c.publicOrigin === 'string') url = new URL(c.publicOrigin); } catch { /* Use an actionable error without echoing credentials. */ }
+    if (!url || url.protocol !== 'https:' || url.username || url.password || c.publicOrigin !== url.origin) {
+      throw new Error('publicOrigin must be an HTTPS origin without credentials, a path, query, fragment, or trailing slash.');
+    }
+  }
   return c;
+}
+
+function validAllowedHost(host) {
+  if (typeof host !== 'string' || !host || /[\s*\\/#?@]/.test(host)) return false;
+  try {
+    const url = new URL(`http://${host}`);
+    return url.hostname === host.toLowerCase() && url.host === url.hostname;
+  } catch { return false; }
+}
+
+export function loadConfig(file = path.join(RUNTIME, 'config.json')) {
+  let source;
+  try { source = fs.readFileSync(file, 'utf8'); }
+  catch (error) {
+    if (error.code === 'ENOENT') throw new Error('Bridge configuration is missing. Run setup first; see docs/CONFIGURATION.md.');
+    throw new Error('Could not read Bridge configuration. Check file access; see docs/CONFIGURATION.md.');
+  }
+  let config;
+  try { config = JSON.parse(source.replace(/^\uFEFF/, '')); }
+  catch { throw new Error('Bridge configuration must contain valid JSON. Check runtime/config.json; see docs/CONFIGURATION.md.'); }
+  return validateConfig(config);
 }
 
 export function secrets() {

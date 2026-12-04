@@ -25,6 +25,7 @@ import {NativeQueueFallback} from './native-queue-fallback.mjs';
 import {EditorDrafts} from './editor-drafts.mjs';
 
 const config = loadConfig();
+const { version } = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 const { accessToken, backendToken } = secrets();
 const journal = new Journal(path.join(RUNTIME, 'receipts.jsonl'));
 const clients = new Set();
@@ -172,7 +173,7 @@ async function dispatch(req, method, url, getBody) {
   if (url.pathname === '/api/status' && method === 'GET') return {
     hostname: os.hostname(), backendReady: Boolean(rpc?.ready), backendPid: backendState?.pid,
     backendError: rpc?.ready ? null : backendError, workspaces: config.workspaces,
-    publicOrigin: config.publicOrigin || null, version: '0.3.0', buildId,
+    publicOrigin: config.publicOrigin || null, version, buildId,
     timeZone: DEFAULT_TIME_ZONE, serverNow: new Date().toISOString(), schedulerError
   };
   if (url.pathname === '/api/schedules' && method === 'GET') {
