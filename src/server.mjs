@@ -378,7 +378,7 @@ editorHosts.on('changed',file=>{
   if(config.nativeServerQueue===true)editorHosts.replayServerQueues();
   const known=[...editorQueue.files.keys(),...editorQueue.watchers.keys()].find(value=>process.platform==='win32'?value.toLowerCase()===file.toLowerCase():value===file)||file;
   editorQueue.add(known).then(()=>{
-    for(const id of editorQueue.files.get(known)?.keys()||[])threadStreams.queueChanged(id);
+    for(const id of editorQueue.files.get(known)?.keys()||[]){threadStreams.queueChanged(id);nativeFallback.changed(id).catch(()=>{});}
   }).catch(()=>{});
 });
 installLiveSocket(server,{
