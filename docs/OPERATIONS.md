@@ -59,6 +59,8 @@ The PC cannot execute work while powered off, and a graphical VS Code session re
 
 Starting an editor is separate from sending a message. Requests with uncertain delivery are not automatically repeated after a restart. Canceling a schedule while the editor opens prevents its message from being sent.
 
+The schedule dialog suggests your phone's time zone unless an installation default was chosen. Use **Time zone** to change it for that message. Editing an existing schedule keeps its saved zone, including when you travel. Dates are interpreted in the selected zone; a missing or repeated local time during a daylight-saving change requires choosing another time. **Usage Reset** stays tied to the actual reset instant when changing zones.
+
 ## Executable repair
 
 After an official extension update moves its CLI, use the existing supported executable:

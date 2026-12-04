@@ -3,7 +3,7 @@ import {ChildChats} from './child-chats.js';
 import {installSupervisors} from './supervisors.js';
 import {imageDrafts} from './attachments.js';
 import {RequestDismissals,HomeAttention} from './attention.js';
-import {localScheduleValue,scheduleMaximum,creditsResetTime} from './schedule-time.js';
+import {localScheduleValue,scheduleMaximum,creditsResetTime,suggestedScheduleZone,scheduleZones} from './schedule-time.js';
 import {sessionControls} from './session-controls.js';
 import {mobileLayout,fitPhoneViewport} from './viewport.js';
 import {toolCard} from './tool-card.js';
@@ -490,7 +490,7 @@ function openSchedule(job = null) {
   const threadId = job?.threadId || state.threadId;
   if (!threadId) return;
   if ($('schedules-dialog').open) $('schedules-dialog').close();
-  const timeZone = job?.timeZone || state.status?.timeZone || 'Europe/Amsterdam';
+  const timeZone = job?.timeZone || (state.status?.timeZoneConfigured ? state.status.timeZone : suggestedScheduleZone(state.status?.timeZone || 'UTC'));
   const now = new Date(Date.now() + (state.clockOffset || 0));
   scheduleDraft = { threadId, id:job?.id || null, timeZone, composerText:job ? null : $('message').value };
   $('schedule-heading').textContent = job ? 'Edit scheduled message' : 'Schedule a message';
@@ -503,7 +503,9 @@ function openSchedule(job = null) {
   $('schedule-when').value='custom';$('schedule-time').disabled=false;$('schedule-time').required=true;
   $('schedule-shortcut-note').textContent='Choose a time within one month.';
   $('schedule-mode').value = job?.mode || 'queue';
-  $('schedule-zone').textContent = `Time zone: ${timeZone}`;
+  $('schedule-time-zone').replaceChildren(...scheduleZones(timeZone).map(zone=>{const option=document.createElement('option');option.value=option.textContent=zone;return option;}));
+  $('schedule-time-zone').value=timeZone;
+  $('schedule-zone').textContent = job?'This message keeps its saved time zone.':'Your phone’s time zone is suggested. You can choose another.';
   $('save-schedule').textContent = job ? 'Save changes' : 'Schedule';
   $('save-schedule').disabled=false;
   $('schedule-error').hidden = true; scheduleExplanation();
@@ -511,6 +513,15 @@ function openSchedule(job = null) {
 }
 $('schedule').onclick = () => openSchedule();
 $('schedule-mode').onchange = scheduleExplanation;
+$('schedule-time-zone').onchange=()=>{
+  if(!scheduleDraft)return;
+  scheduleResetVersion++;
+  scheduleDraft.timeZone=$('schedule-time-zone').value;
+  const now=new Date(Date.now()+(state.clockOffset||0)),field=$('schedule-time');
+  field.min=localScheduleValue(now,scheduleDraft.timeZone);field.max=scheduleMaximum(now,scheduleDraft.timeZone);
+  field.setCustomValidity(field.value>field.max?'Schedule messages no more than one month ahead.':'');
+  if($('schedule-when').value==='reset')$('schedule-when').onchange();
+};
 $('schedule-when').onchange=async()=>{
   const version=++scheduleResetVersion,draft=scheduleDraft,choice=$('schedule-when').value;if(!draft)return;
   $('save-schedule').disabled=scheduleSaving;

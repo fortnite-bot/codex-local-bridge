@@ -18,8 +18,9 @@ const write=text=>db.prepare('INSERT OR REPLACE INTO ItemTable VALUES (?,?)').ru
 write('Native draft one');const mirror=new EditorDrafts({userRoot:null,files:[file]});
 const browser=process.argv.includes('--webkit')?await webkit.launch():await chromium.launch({channel:'chrome',headless:true}),origin='http://127.0.0.1:38919';
 try{
-  const context=await browser.newContext({viewport:{width:390,height:844},deviceScaleFactor:3,isMobile:true,hasTouch:true,serviceWorkers:'block'});
+  const context=await browser.newContext({viewport:{width:390,height:844},deviceScaleFactor:3,isMobile:true,hasTouch:true,serviceWorkers:'block',timezoneId:'America/New_York'});
   const page=await context.newPage(),errors=[],requests=[],scheduled=[];let send,sockets=0,revision=0,activeTurn=null;
+  const scheduleRows=()=>scheduled.map((body,index)=>({...body,id:'scheduled_'+index,status:'scheduled',threadTitle:'Synthetic schedule',createdAt:new Date().toISOString(),dueAt:new Date().toISOString()}));
   let reset=Math.floor(Date.now()/1000)+3600,usageAvailable=true;
   page.on('pageerror',error=>errors.push(error.message));
   const thread={id:'fixture',name:'Draft integration fixture',cwd:'fixture'},detail=()=>({thread,controlled:true,activeTurn,goal:null,items:[],approvals:[],turns:[],queue:{data:[],nextCursor:null},nativeDraft:mirror.read('fixture')});
@@ -45,6 +46,7 @@ try{
       if(frame.path==='/api/schedules/audit')return send({id:frame.id,result:auditStore.export()});
       if(frame.path==='/api/usage')return send({id:frame.id,result:{windows:usageAvailable?[{remainingPercent:0,resetsAt:reset}]:[]}});
       if(frame.path==='/api/schedules'&&frame.body){scheduled.push(frame.body);return send({id:frame.id,result:{status:'scheduled'}});}
+      if(frame.path.startsWith('/api/schedules'))return send({id:frame.id,result:{data:scheduleRows()}});
       if(frame.path.startsWith('/api/threads/fixture'))return send({id:frame.id,result:detail()});
       return send({id:frame.id,result:{data:frame.path.startsWith('/api/threads?')?[thread]:[]}});
     });
@@ -77,14 +79,22 @@ try{
     const resetValue=await page.locator('#schedule-time').inputValue();assert.ok(resetValue);
     // datetime-local serializes a whole minute without :00. Compare its exact
     // wall-clock value, including nonzero seconds, independently of that spelling.
-    const expected=Date.parse(localScheduleValue(new Date((reset+60)*1000),'Europe/Amsterdam')+'Z');
+    const expected=Date.parse(localScheduleValue(new Date((reset+60)*1000),'America/New_York')+'Z');
     assert.ok(Number.isFinite(expected));assert.equal(Date.parse(resetValue+'Z'),expected);
   }
-  const zone=await page.locator('#schedule-zone').textContent();assert.ok(zone.includes('Europe/Amsterdam'));
+  assert.equal(await page.locator('#schedule-time-zone').inputValue(),'America/New_York');
+  await page.locator('#schedule-time-zone').selectOption('Europe/Amsterdam');
+  await page.waitForFunction(()=>!document.getElementById('save-schedule').disabled);
+  assert.equal(Date.parse((await page.locator('#schedule-time').inputValue())+'Z'),Date.parse(localScheduleValue(new Date((reset+60)*1000),'Europe/Amsterdam')+'Z'));
   await page.locator('#schedule-when').selectOption('now');assert.equal(await page.locator('#schedule-time').isDisabled(),true);
   await page.locator('#save-schedule').click();await page.locator('#schedule-dialog').waitFor({state:'hidden'});
-  assert.equal(scheduled.length,1);assert.equal(scheduled[0].timing,'now');
+  assert.equal(scheduled.length,1);assert.equal(scheduled[0].timing,'now');assert.equal(scheduled[0].timeZone,'Europe/Amsterdam');
+  await page.locator('#scheduled-panel').getByRole('button',{name:'Edit',exact:true}).click();
+  await page.locator('#schedule-dialog').waitFor({state:'visible'});
+  assert.equal(await page.locator('#schedule-time-zone').inputValue(),'Europe/Amsterdam','An existing message keeps its own zone while the phone uses New York');
+  await page.locator('#cancel-schedule-dialog').click();
   await page.locator('#composer-more').click();await page.locator('#schedule').click();
+  assert.equal(await page.locator('#schedule-time-zone').inputValue(),'America/New_York');
   usageAvailable=false;await page.locator('#schedule-when').selectOption('reset');
   await page.waitForFunction(()=>document.getElementById('schedule-when').value==='custom');
   assert.match(await page.locator('#schedule-shortcut-note').textContent(),/unavailable/);

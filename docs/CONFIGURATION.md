@@ -28,6 +28,7 @@ Existing configuration and token files are retained by setup. Updating source co
 | Field | Initial or fallback value | Meaning |
 | --- | --- | --- |
 | `codexPath` | Required; setup resolves `--codex` | Absolute path to the configured existing Codex executable. The managed installer points it to its local matching engine copy. |
+| `timeZone` | Phone's local zone suggested when unset | Optional default scheduling zone, such as `Europe/Amsterdam`. The schedule dialog can override it for each message. Existing messages retain their saved zone; invalid or ambiguous local times are rejected. |
 | `workspaces` | Required; setup resolves `--workspace`, or defaults to the source directory's parent | Nonempty array of absolute workspace paths. New chat creation is restricted to this configured list. Supplying an explicit workspace is recommended. |
 | `backendHost` | `127.0.0.1` | Local app-server address. Only `127.0.0.1` and `::1` are accepted. |
 | `backendPort` | `4862` | Integer port from 1024 through 65535 for the shared backend. |
