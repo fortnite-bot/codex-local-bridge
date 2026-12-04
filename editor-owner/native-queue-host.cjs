@@ -5,25 +5,47 @@ const validId=value=>typeof value==='string'&&/^[a-zA-Z0-9_-]{1,120}$/.test(valu
 const revision=json=>crypto.createHash('sha256').update(json).digest('hex');
 
 // Inspector is connected only to this extension host, never to an external
-// process or listening port. All evaluated functions are trusted static code;
-// operation data travels as protocol arguments and cannot become source code.
+// process or listening port. Discovery runs once per host lifetime. A temporary
+// same-process handoff retains only the three verified native objects; inspector
+// handles and the full-heap query are released before any queue control runs.
 class NativeQueueHost {
   constructor({queuePath,SessionClass=Session,timeoutMs=30000}){
     if(typeof queuePath!=='string'||!path.isAbsolute(queuePath)||path.basename(queuePath)!=='queued-follow-ups.json')throw error('Invalid native queue profile.');
     this.queuePath=path.resolve(queuePath).replaceAll('\\','/').toLowerCase();this.SessionClass=SessionClass;this.timeoutMs=timeoutMs;
   }
-  async withNative(callback){
-    const session=new this.SessionClass(),group='bridge-queue-'+crypto.randomUUID();let connected=false;
-    const post=(method,params={},mutating=false)=>new Promise((resolve,reject)=>{
+  close(){this.closed=true;this.nativePromise=null;this.native=null;this.cancelDiscovery?.();}
+  validate(native){
+    const {storage,provider,manager,queueStore,coordinator,locks,methods}=native;
+    if(this.closed||manager.disposed!==false||manager.hostId!=='local'||provider.globalState!==storage||manager.storage!==queueStore||manager.turnCoordinator!==coordinator||provider.queuedSendLocksService!==locks||typeof storage.queuedFollowUpsPath!=='string'||path.resolve(storage.queuedFollowUpsPath).replaceAll('\\','/').toLowerCase()!==this.queuePath||storage.getStored!==methods.getStored||queueStore.updateQueuedFollowUps!==methods.update||queueStore.loadQueuedFollowUps!==methods.load||coordinator.deferAutomaticTurns!==methods.defer||locks.acquire!==methods.acquire||locks.release!==methods.release)throw error('The native queue interface changed. Reconnect before editing.');
+  }
+  async withNative(callback,{mutating=false}={}){
+    if(this.closed)throw error('The native queue connection is closed.');
+    this.nativePromise??=this.discover();
+    const native=await this.nativePromise;
+    this.validate(native);
+    let timer;
+    try{
+      return await Promise.race([Promise.resolve().then(()=>{this.validate(native);return callback(native);}),new Promise((_resolve,reject)=>{
+        timer=setTimeout(()=>reject(error(mutating?'Queue change could not be confirmed. Refresh before retrying.':'The native queue connection timed out.',mutating?'delivery_unknown':'native_queue_unavailable',mutating?502:503)),this.timeoutMs);timer.unref();
+      })]);
+    }finally{clearTimeout(timer);}
+  }
+  async discover(){
+    const session=new this.SessionClass(),group='bridge-queue-'+crypto.randomUUID(),handoff='__codexBridgeNative_'+crypto.randomUUID().replaceAll('-','');let connected=false;
+    let captured;
+    Object.defineProperty(globalThis,handoff,{configurable:true,value:(storage,provider,manager)=>{captured={storage,provider,manager};}});
+    const cancel=()=>{if(connected){connected=false;try{session.disconnect();}catch{}}};this.cancelDiscovery=cancel;
+    const post=(method,params={})=>new Promise((resolve,reject)=>{
+      if(this.closed){reject(error('The native queue connection is closed.'));return;}
       let settled=false;
-      const timer=setTimeout(()=>{if(!settled){settled=true;reject(error(mutating?'Queue change could not be confirmed. Refresh before retrying.':'The native queue connection timed out.',mutating?'delivery_unknown':'native_queue_unavailable',503));}},this.timeoutMs);timer.unref();
+      const timer=setTimeout(()=>{if(!settled){settled=true;reject(error('The native queue connection timed out.','native_queue_unavailable',503));}},this.timeoutMs);timer.unref();
       try{session.post(method,params,(failure,result)=>{
         if(settled)return;settled=true;clearTimeout(timer);
-        if(failure||result?.exceptionDetails)reject(error(mutating?'Queue change could not be confirmed. Refresh before retrying.':'This native queue interface is unavailable.',mutating?'delivery_unknown':'native_queue_unsupported',mutating?502:409));else resolve(result);
+        if(failure||result?.exceptionDetails)reject(error('This native queue interface is unavailable.'));else resolve(result);
       });}catch(failure){if(!settled){settled=true;clearTimeout(timer);reject(error('This native queue interface is unavailable.'));}}
     });
-    const call=async(objectId,fn,args=[],{byValue=true,mutating=false}={})=>{
-      const response=await post('Runtime.callFunctionOn',{objectId,functionDeclaration:typeof fn==='string'?fn:fn.toString(),arguments:args,objectGroup:group,awaitPromise:true,returnByValue:byValue},mutating);
+    const call=async(objectId,fn,args=[],{byValue=true}={})=>{
+      const response=await post('Runtime.callFunctionOn',{objectId,functionDeclaration:fn.toString(),arguments:args,objectGroup:group,awaitPromise:true,returnByValue:byValue});
       return response.result;
     };
     try{
@@ -47,21 +69,30 @@ class NativeQueueHost {
       const provider=await unique(await call(providers.objectId,function(storage){return this.filter(value=>Object.getOwnPropertyDescriptor(value,'globalState')?.value===storage&&typeof value.queuedSendLocksService?.acquire==='function'&&typeof value.queuedSendLocksService?.release==='function');},[{objectId:storage.objectId}],{byValue:false}));
       const managers=await instances(['assertActive','sendFollowUpMessage','addQueuedMessageExecutionListener']);
       const manager=await unique(await call(managers.objectId,function(){return this.filter(value=>value.hostId==='local'&&value.disposed===false&&typeof value.storage?.loadQueuedFollowUps==='function'&&typeof value.storage?.updateQueuedFollowUps==='function'&&typeof value.turnCoordinator?.deferAutomaticTurns==='function');},[],{byValue:false}));
-      return await callback({call,storage,provider,manager});
+      const {result:receiver}=await post('Runtime.evaluate',{expression:'globalThis['+JSON.stringify(handoff)+']',objectGroup:group});
+      if(receiver.type!=='function'||!receiver.objectId)throw error('The native queue is in an unsupported execution context.');
+      await call(manager.objectId,function(storage,provider,receive){receive(storage,provider,this);},[{objectId:storage.objectId},{objectId:provider.objectId},{objectId:receiver.objectId}]);
+      const native=captured;
+      if(!native?.storage||!native?.provider||!native?.manager)throw error('The native queue is in an unsupported execution context.');
+      const queueStore=native.manager.storage,coordinator=native.manager.turnCoordinator,locks=native.provider.queuedSendLocksService;
+      const binding={...native,queueStore,coordinator,locks,methods:{getStored:native.storage.getStored,load:queueStore.loadQueuedFollowUps,update:queueStore.updateQueuedFollowUps,defer:coordinator.deferAutomaticTurns,acquire:locks.acquire,release:locks.release}};
+      this.validate(binding);this.native=binding;return binding;
     }finally{
+      delete globalThis[handoff];
       if(connected){try{await post('Runtime.releaseObjectGroup',{objectGroup:group});}catch{}finally{try{session.disconnect();}catch{}}}
+      if(this.cancelDiscovery===cancel)this.cancelDiscovery=null;
     }
   }
   async readRows(native,threadId){
-    const result=await native.call(native.storage.objectId,async function(threadId){
-      const state=(await this.getStored('queued-follow-ups'))??{};
-      if(typeof state!=='object'||Array.isArray(state))throw Error('Unsupported native queue');
-      const rows=Object.hasOwn(state,threadId)?state[threadId]:[];
-      if(!Array.isArray(rows)||rows.length>1000)throw Error('Unsupported native queue');
-      return JSON.stringify(rows);
-    },[{value:threadId}]);
-    if(typeof result.value!=='string'||result.value.length>64*1024*1024)throw error('The native queue is too large or unavailable.');
-    return result.value;
+    this.validate(native);
+    const state=(await native.storage.getStored('queued-follow-ups'))??{};
+    this.validate(native);
+    if(typeof state!=='object'||Array.isArray(state))throw error('Unsupported native queue');
+    const rows=Object.hasOwn(state,threadId)?state[threadId]:[];
+    if(!Array.isArray(rows)||rows.length>1000)throw error('Unsupported native queue');
+    const json=JSON.stringify(rows);
+    if(typeof json!=='string'||json.length>64*1024*1024)throw error('The native queue is too large or unavailable.');
+    return json;
   }
   async snapshot(threadId){
     if(!validId(threadId))throw error('Invalid chat ID.','invalid_native_queue_operation',400);
@@ -74,30 +105,35 @@ class NativeQueueHost {
       if(revision(json)!==request.expectedRevision)throw error('The queue changed in VS Code. Refresh it before editing.','native_queue_conflict');
       const {expectedRevision,...operation}=request;operation.expectedJson=json;
       const preview=applyQueueOperation({[request.threadId]:JSON.parse(json)},operation),nextJson=JSON.stringify(preview[request.threadId]??[]);
-      const source='async function(storage,provider,operation,lockId){const apply='+applyQueueOperation.toString()+';'+String.raw`
+      const {queueStore,coordinator,locks,methods}=native;
+      try{
         const known=new Set(['invalid_native_queue_operation','native_queue_unsupported','native_queue_conflict','native_queue_busy']);
-        let held=false,deferral;
+        let held=false,deferral,updating=false,transformFailure;
         const messageId=operation.id??operation.order?.[0]??'bridge_queue_empty';
-        const lock={conversationId:operation.threadId,messageId,lockId};
+        const lock={conversationId:operation.threadId,messageId,lockId:crypto.randomUUID()};
         try{
-          if(this.disposed||provider.globalState!==storage)throw Object.assign(Error('The native manager is reconnecting.'),{code:'native_queue_unsupported',status:409});
-          held=(await provider.queuedSendLocksService.acquire(lock))?.acquired===true;
+          this.validate(native);
+          held=(await methods.acquire.call(locks,lock))?.acquired===true;
           if(!held)throw Object.assign(Error('A native message is being sent. Wait before editing.'),{code:'native_queue_busy',status:409});
-          deferral=this.turnCoordinator.deferAutomaticTurns(operation.threadId);
+          this.validate(native);
+          deferral=methods.defer.call(coordinator,operation.threadId);
           if(typeof deferral?.[Symbol.dispose]!=='function')throw Object.assign(Error('The native queue interface changed.'),{code:'native_queue_unsupported',status:409});
-          await this.storage.updateQueuedFollowUps(state=>apply(state,operation));
-          return {ok:true};
+          updating=true;
+          await methods.update.call(queueStore,state=>{try{this.validate(native);return applyQueueOperation(state,operation);}catch(failure){transformFailure=failure;throw failure;}});
         }catch(failure){
-          return {ok:false,code:known.has(failure.code)?failure.code:'delivery_unknown',status:known.has(failure.code)?failure.status:502,message:known.has(failure.code)?failure.message:'Queue change could not be confirmed. Refresh before retrying.'};
+          throw (!updating||failure===transformFailure)&&known.has(failure.code)?failure:error('Queue change could not be confirmed. Refresh before retrying.','delivery_unknown',502);
         }finally{
-          try{if(held)await provider.queuedSendLocksService.release({...lock,sent:false});}
-          finally{if(typeof deferral?.[Symbol.dispose]==='function')deferral[Symbol.dispose]();}
+          let cleanupFailed=false;
+          try{if(held)await methods.release.call(locks,{...lock,sent:false});}catch{cleanupFailed=true;}
+          try{if(typeof deferral?.[Symbol.dispose]==='function')deferral[Symbol.dispose]();}catch{cleanupFailed=true;}
+          if(cleanupFailed)throw error('Queue change could not be confirmed. Refresh before retrying.','delivery_unknown',502);
         }
-      }`;
-      const result=await native.call(native.manager.objectId,source,[{objectId:native.storage.objectId},{objectId:native.provider.objectId},{value:operation},{value:crypto.randomUUID()}],{mutating:true});
-      if(result.value?.ok!==true)throw error(result.value?.message??'Queue change could not be confirmed. Refresh before retrying.',result.value?.code??'delivery_unknown',result.value?.status??502);
+      }catch(failure){
+        if(['invalid_native_queue_operation','native_queue_unsupported','native_queue_conflict','native_queue_busy','delivery_unknown'].includes(failure.code))throw failure;
+        throw error('Queue change could not be confirmed. Refresh before retrying.','delivery_unknown',502);
+      }
       return {status:'updated',revision:revision(nextJson)};
-    });
+    },{mutating:true});
   }
 }
 module.exports={NativeQueueHost};

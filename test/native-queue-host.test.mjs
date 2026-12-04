@@ -1,5 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';import path from 'node:path';import os from 'node:os';
 import {NativeQueueHost} from '../editor-owner/native-queue-host.cjs';
+import {Session} from 'node:inspector';
 
 // Renamed fixture classes run through a real same-process inspector session.
 // No app, listening debugger port, account or filesystem writes are involved.
@@ -21,10 +22,12 @@ class ManagerFixture {
  }
  assertActive(){}sendFollowUpMessage(){}addQueuedMessageExecutionListener(){}
 }
-test('real inspector adapter validates profile, CAS, native locks and deferrals without exposing operation data as code',async()=>{
+test('real inspector adapter validates profile, CAS, native locks and deferrals without exposing operation data as code',async t=>{
  const queuePath=path.join(os.tmpdir(),'bridge-native-host-fixture','queued-follow-ups.json');
  const photo={src:'fixture-photo'},storage=new StorageFixture(queuePath,{thread:[{id:'one',text:'First',context:{imageAttachments:[photo]}},{id:'two',text:'Second'}],other:[{id:'other',text:'Other'}]}),provider=new ProviderFixture(storage),manager=new ManagerFixture(storage,provider);
- const host=new NativeQueueHost({queuePath});let snapshot=await host.snapshot('thread');assert.deepEqual(snapshot.ids,['one','two']);
+ let sessions=0,queries=0,disconnected=0;
+ class CountingSession extends Session {connect(){sessions++;return super.connect();}disconnect(){disconnected++;return super.disconnect();}post(method,...args){if(method==='Runtime.queryObjects')queries++;return super.post(method,...args);}}
+ const host=new NativeQueueHost({queuePath,SessionClass:CountingSession});t.after(()=>host.close());const warm=await Promise.all([host.snapshot('thread'),host.snapshot('thread')]);let snapshot=warm[0];assert.equal(snapshot.revision,warm[1].revision);assert.deepEqual(snapshot.ids,['one','two']);
  const changed=await host.mutate({threadId:'thread',expectedRevision:snapshot.revision,kind:'reorder',order:['two','one']});assert.equal(changed.status,'updated');assert.deepEqual(storage.state.thread.map(row=>row.id),['two','one']);
  await assert.rejects(host.mutate({threadId:'thread',expectedRevision:snapshot.revision,kind:'edit',id:'one',text:'Stale'}),error=>error.code==='native_queue_conflict');
  snapshot=await host.snapshot('thread');provider.lockHeld=true;
@@ -37,17 +40,34 @@ test('real inspector adapter validates profile, CAS, native locks and deferrals 
  snapshot=await host.snapshot('thread');manager.beforeUpdate=async()=>{storage.state={...storage.state,thread:storage.state.thread.map(row=>row.id==='one'?{...row,text:'Concurrent same chat'}:row)};manager.beforeUpdate=null;};
  await assert.rejects(host.mutate({threadId:'thread',expectedRevision:snapshot.revision,kind:'remove',id:'one'}),error=>error.code==='native_queue_conflict');
  assert.equal(storage.state.thread[1].text,'Concurrent same chat');assert.equal(provider.lockHeld,false);assert.equal(manager.deferrals,0);
- snapshot=await host.snapshot('thread');manager.afterUpdate=async()=>{throw Error('Fixture failure after write');};
+ snapshot=await host.snapshot('thread');const capturedLocks=provider.queuedSendLocksService;
+ manager.beforeUpdate=async()=>{provider.queuedSendLocksService={acquire:async()=>({acquired:true}),release:async()=>{throw Error('Released the wrong native lock service');}};manager.beforeUpdate=null;};
+ await assert.rejects(host.mutate({threadId:'thread',expectedRevision:snapshot.revision,kind:'edit',id:'one',text:'Must not change a replaced native context'}),error=>error.code==='native_queue_unsupported');
+ assert.equal(provider.lockHeld,false);assert.equal(manager.deferrals,0);assert.equal(storage.state.thread[1].text,'Concurrent same chat');provider.queuedSendLocksService=capturedLocks;
+ snapshot=await host.snapshot('thread');manager.afterUpdate=async()=>{throw Object.assign(Error('Fixture failure after write'),{code:'native_queue_busy'});};
  const beforeUnknown=manager.writes;
  await assert.rejects(host.mutate({threadId:'thread',expectedRevision:snapshot.revision,kind:'edit',id:'one',text:'Delivered but acknowledgement lost'}),error=>error.code==='delivery_unknown');
  assert.equal(manager.writes,beforeUnknown+1,'Never retry an uncertain native write');assert.equal(storage.state.thread[1].text,'Delivered but acknowledgement lost');assert.equal(provider.lockHeld,false);assert.equal(manager.deferrals,0);manager.afterUpdate=null;
  assert.ok(provider.releases.every(release=>release.sent===false));
+ snapshot=await host.snapshot('thread');let release,started;const began=new Promise(resolve=>started=resolve);
+ manager.beforeUpdate=async()=>{started();await new Promise(resolve=>release=resolve);manager.beforeUpdate=null;};
+ const oldTimeout=host.timeoutMs;host.timeoutMs=20;const timed=host.mutate({threadId:'thread',expectedRevision:snapshot.revision,kind:'edit',id:'one',text:'Write settles after timeout'}),rejected=assert.rejects(timed,error=>error.code==='delivery_unknown');
+ await began;const keepAlive=setTimeout(()=>release(),2000),writesBeforeTimeout=manager.writes;
+ try{await rejected;assert.equal(provider.lockHeld,true);assert.equal(manager.deferrals,1);assert.equal(manager.writes,writesBeforeTimeout);}finally{release();clearTimeout(keepAlive);host.timeoutMs=oldTimeout;}
+ await manager.pending;await new Promise(setImmediate);assert.equal(manager.writes,writesBeforeTimeout+1);assert.equal(provider.lockHeld,false);assert.equal(manager.deferrals,0);
+ assert.equal(sessions,1);assert.equal(queries,4,'Controls reuse the initial binding without another full-heap discovery');assert.equal(disconnected,1,'Inspector disconnects immediately after discovery');assert.equal(Object.getOwnPropertyNames(globalThis).filter(key=>key.startsWith('__codexBridgeNative_')).length,0);
  await assert.rejects(new NativeQueueHost({queuePath:path.join(os.tmpdir(),'wrong-profile','queued-follow-ups.json')}).snapshot('thread'),error=>error.code==='native_queue_unsupported');
  for(const request of [{threadId:'__proto__',expectedRevision:'a'.repeat(64),kind:'remove',id:'one'},{threadId:'thread',expectedRevision:'a'.repeat(64),kind:'eval',code:'bad'}])await assert.rejects(host.mutate(request),error=>['invalid_native_queue_operation','native_queue_conflict'].includes(error.code));
  const otherStorage=new StorageFixture(path.join(os.tmpdir(),'second-profile','queued-follow-ups.json'),{});
- await assert.rejects(host.snapshot('thread'),error=>error.code==='native_queue_unsupported');
- assert.ok(otherStorage);manager.disposed=true;
+ // A binding established while unique stays tied to that exact manager/store;
+ // a later unrelated store cannot redirect it. Fresh ambiguous discovery fails.
+ assert.deepEqual((await host.snapshot('thread')).ids,['two','one']);assert.deepEqual(otherStorage.state,{});
+ const fresh=new NativeQueueHost({queuePath});t.after(()=>fresh.close());await assert.rejects(fresh.snapshot('thread'),error=>error.code==='native_queue_unsupported');
+ manager.disposed=true;await assert.rejects(host.snapshot('thread'),error=>error.code==='native_queue_unsupported');
+ manager.disposed=false;const captured=manager.storage;manager.storage={...captured};await assert.rejects(host.snapshot('thread'),error=>error.code==='native_queue_unsupported');manager.storage=captured;
+ host.close();await assert.rejects(host.snapshot('thread'),error=>error.code==='native_queue_unsupported');
 });
+
 test('an extension host without a working inspector fails closed before touching native state',async()=>{
  class UnavailableSession {connect(){throw Error('Fixture inspector unavailable');}}
  const host=new NativeQueueHost({queuePath:path.join(os.tmpdir(),'fixture','queued-follow-ups.json'),SessionClass:UnavailableSession});

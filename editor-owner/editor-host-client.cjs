@@ -7,6 +7,7 @@ class EditorHostClient extends EventEmitter {
     super();Object.assign(this,{getConnection,getNativeHost,loadChannel,WebSocketClass,retryMs});this.hostId=crypto.randomUUID();this.started=false;this.attempt=0;this.generation=0;
   }
   start(){if(this.started)return;this.started=true;this.connect().catch(()=>this.schedule());}
+  releaseHost(host){if(arguments.length===0)host=this.nativeHost;if(this.nativeHost===host)this.nativeHost=null;try{host?.close?.();}catch{}}
   schedule(){
     if(!this.started||this.retry||this.socket)return;
     this.retry=setTimeout(()=>{this.retry=null;if(this.started)this.connect().catch(()=>this.schedule());},Math.min(30000,this.retryMs*2**Math.min(this.attempt++,5)));this.retry.unref();
@@ -16,16 +17,21 @@ class EditorHostClient extends EventEmitter {
     const config=await this.getConnection(),url=new URL(config.url);
     if(url.protocol!=='ws:'||!['127.0.0.1','[::1]','localhost'].includes(url.hostname)||url.pathname!==auth.endpoint||url.search||url.hash||url.username||url.password||typeof config.token!=='string'||!config.token)throw Error('Invalid local editor channel configuration');
     const {SecureChannel,encryptedProtocol}=await this.loadChannel();let nativeHost,writable=false;
-    try{nativeHost=await this.getNativeHost();await nativeHost.snapshot('bridge_queue_capabilities');writable=true;}catch{}
-    if(!this.started||generation!==this.generation)return;
+    try{
+      if(!this.started||generation!==this.generation)return;
+      nativeHost=await this.getNativeHost();
+      if(!this.started||generation!==this.generation){this.releaseHost(nativeHost);return;}
+      this.nativeHost=nativeHost;await nativeHost.snapshot('bridge_queue_capabilities');writable=true;
+    }catch{this.releaseHost(nativeHost);}
+    if(!this.started||generation!==this.generation){this.releaseHost(nativeHost);return;}
     const channel=new SecureChannel('client'),offer=Buffer.from(await channel.offer()),headers=auth.upgradeHeaders(config.token),nonce=headers['x-bridge-editor-nonce'];
-    if(!this.started||generation!==this.generation)return;
+    if(!this.started||generation!==this.generation){this.releaseHost(nativeHost);return;}
     const ws=this.socket=new this.WebSocketClass(url.href,encryptedProtocol,{headers,maxPayload:512*1024,perMessageDeflate:false});
     let reply,authenticated=false,online=false,pending=0,decoding=0,receiving=Promise.resolve();
     const deadline=setTimeout(()=>{if(!online)ws.terminate();},10000);deadline.unref();
     const send=async frame=>{if(ws.readyState!==1||ws.bufferedAmount>1024*1024)throw Error('Editor channel closed');const bytes=await channel.seal(frame);if(ws.readyState!==1)throw Error('Editor channel closed');ws.send(bytes);};
     ws.on('open',()=>ws.send(offer));ws.on('error',()=>ws.terminate());
-    ws.on('close',()=>{clearTimeout(deadline);if(this.socket!==ws)return;this.socket=null;this.emit('offline');this.schedule();});
+    ws.on('close',()=>{clearTimeout(deadline);if(this.socket!==ws)return;this.socket=null;this.releaseHost(nativeHost);this.emit('offline');this.schedule();});
     const handleRequest=async frame=>{
       try{
         if(!writable)throw Object.assign(Error('Native queue controls are unavailable.'),{code:'native_queue_unsupported',status:409});
@@ -34,7 +40,7 @@ class EditorHostClient extends EventEmitter {
       }catch(failure){
         const code=known.has(failure.code)?failure.code:frame.method==='mutate'?'delivery_unknown':'native_queue_unavailable';
         await send({type:'reply',id:frame.id,error:{code,message:known.has(failure.code)?String(failure.message).slice(0,300):'Native queue operation could not be confirmed.'}}).catch(()=>{});
-        if(code==='native_queue_unsupported'&&writable){writable=false;await send({type:'capabilities',writable:false}).catch(()=>{});}
+        if(code==='native_queue_unsupported'&&writable){writable=false;this.releaseHost(nativeHost);await send({type:'capabilities',writable:false}).catch(()=>{});}
       }finally{pending--;}
     };
     ws.on('message',(raw,binary)=>{
@@ -56,7 +62,7 @@ class EditorHostClient extends EventEmitter {
       }).catch(()=>ws.close(1008)).finally(()=>{decoding--;});
     });
   }
-  refresh(){if(!this.started)return;this.generation++;clearTimeout(this.retry);this.retry=null;const ws=this.socket;this.socket=null;ws?.terminate();this.connect().catch(()=>this.schedule());}
-  stop(){this.started=false;this.generation++;clearTimeout(this.retry);this.retry=null;const ws=this.socket;this.socket=null;ws?.terminate();}
+  refresh(){if(!this.started)return;this.generation++;clearTimeout(this.retry);this.retry=null;const ws=this.socket;this.socket=null;this.releaseHost();ws?.terminate();this.connect().catch(()=>this.schedule());}
+  stop(){this.started=false;this.generation++;clearTimeout(this.retry);this.retry=null;const ws=this.socket;this.socket=null;this.releaseHost();ws?.terminate();}
 }
 module.exports={EditorHostClient};

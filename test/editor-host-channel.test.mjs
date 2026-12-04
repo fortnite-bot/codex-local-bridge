@@ -37,6 +37,25 @@ test('upgrade proofs cannot be replayed and channel proofs bind both records and
  const nonce=headers['x-bridge-editor-nonce'],offer=Buffer.from('client-key-record'),reply=Buffer.from('server-key-record'),proof=auth.channelProof(token,'server',nonce,offer,reply);
  for(const candidate of [auth.channelProof(token,'client',nonce,offer,reply),auth.channelProof(token,'server',nonce,Buffer.from('changed'),reply),auth.channelProof(token,'server',nonce,offer,Buffer.from('changed'))])assert.equal(auth.equal(candidate,proof),false);
 });
+
+test('refresh, disconnect, stop and capability failure close the bound native context',async t=>{
+ const {hub,url}=await fixture(t),created=[];let fail=false;
+ const c=client(t,url,null,{getNativeHost:async()=>{const host={closed:false,close(){this.closed=true;},snapshot:async()=>({revision,ids:['one'],count:1}),mutate:async()=>{if(fail)throw Object.assign(Error('Retired native context'),{code:'native_queue_unsupported'});return {status:'updated',revision};}};created.push(host);return host;}});
+ let online=once(c,'online');c.start();await online;assert.equal(created[0].closed,false);
+ online=once(c,'online');c.refresh();assert.equal(created[0].closed,true);await online;assert.equal(created[1].closed,false);
+ fail=true;await assert.rejects(hub.request(queuePath,'mutate',{threadId:'thread',expectedRevision:revision,kind:'remove',id:'one'}),error=>error.code==='native_queue_unsupported');assert.equal(created[1].closed,true);
+ fail=false;online=once(c,'online');c.refresh();await online;
+ const offline=once(c,'offline');c.socket.terminate();await offline;assert.equal(created[2].closed,true);
+ online=once(c,'online');c.refresh();await online;c.stop();assert.equal(created[3].closed,true);assert.equal(c.nativeHost,null);
+});
+
+test('a stale factory rejection cannot close the newer connected native context',async t=>{
+ const {hub,url}=await fixture(t);let rejectOld,began,calls=0;
+ const started=new Promise(resolve=>began=resolve),fresh={closed:false,close(){this.closed=true;},snapshot:async()=>({revision,ids:[],count:0})};
+ const c=client(t,url,null,{getNativeHost:async()=>{if(++calls===1){began();return new Promise((_resolve,reject)=>rejectOld=reject);}return fresh;}});
+ c.start();await started;const online=once(c,'online');c.refresh();await online;rejectOld(Error('Old startup cancelled'));await new Promise(setImmediate);
+ assert.equal(fresh.closed,false);assert.equal(c.nativeHost,fresh);assert.equal(hub.status(queuePath).writable,true);
+});
 test('wrong-profile and unsupported native hosts never become writable',async t=>{
  const {hub,url}=await fixture(t),native={snapshot:async()=>({revision,ids:[],count:0}),mutate:async()=>{throw Error('Must not execute');}};
  const wrong=client(t,url,native,{getConnection:async()=>({url,token,queuePath:path.join(os.tmpdir(),'wrong','queued-follow-ups.json')})}),offline=once(wrong,'offline');wrong.start();await offline;wrong.stop();assert.equal(hub.hosts.size,0);
