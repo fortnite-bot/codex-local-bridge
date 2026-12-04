@@ -14,6 +14,7 @@ import { MessageScheduler, DEFAULT_TIME_ZONE } from './scheduler.mjs';
 import { ThreadStreams } from './thread-streams.mjs';
 import {watchSavedState} from './saved-state-watch.mjs';
 import {OwnerHub,RoutedRpc} from './owner-hub.mjs';
+import {EditorHostHub} from './editor-host-hub.mjs';
 import {EditorQueue,defaultEditorQueues} from './editor-queue.mjs';
 import { SavedQuestions } from './saved-questions.mjs';
 import { recoverBackend } from './recovery.mjs';
@@ -47,7 +48,8 @@ const threadStreams = new ThreadStreams({
   revision: nextRevision
 });
 const attempts = new Map();
-const editorQueue=new EditorQueue(defaultEditorQueues());
+const editorQueueFiles=()=>[...new Set([...defaultEditorQueues(),...defaultEditorQueues(path.join(RUNTIME,'vscode-data','User'))])];
+const editorQueue=new EditorQueue(editorQueueFiles());
 const editorDrafts=new EditorDrafts();
 editorDrafts.on('changed',id=>threadStreams.invalidate(id,0));
 editorQueue.on('changed',id=>{threadStreams.queueChanged(id);nativeFallback?.changed(id);});
@@ -349,7 +351,15 @@ export const server = http.createServer(async (req, res) => {
 });
 
 const ownerHub=new OwnerHub(server,backendToken,{statusFile:path.join(RUNTIME,'native-owners.json')});
+const editorHosts=new EditorHostHub(server,backendToken,{allowedQueueFiles:editorQueueFiles});
+editorHosts.on('changed',file=>{
+  const known=[...editorQueue.files.keys(),...editorQueue.watchers.keys()].find(value=>process.platform==='win32'?value.toLowerCase()===file.toLowerCase():value===file)||file;
+  editorQueue.add(known).then(()=>{
+    for(const id of editorQueue.files.get(known)?.keys()||[])threadStreams.queueChanged(id);
+  }).catch(()=>{});
+});
 installLiveSocket(server,{
+  localUpgradePaths:['/api/owner','/api/editor-host'],
   validate(req) {
     refreshPublicConfig(); checkOrigin(req);
     if (!req.headers.origin || req.headers.origin !== origin(req)) throw new HttpError(403,'Origin required.');
@@ -372,7 +382,7 @@ server.listen(config.webPort, config.webHost, async () => {
     connect:()=>connectBackend(loadConfig(),backendToken),
     connected:state=>{
       rpc?.dispose();
-      backendState=state;rpc=new RoutedRpc(state.rpc,ownerHub);service=new BridgeService(rpc,config,{editorQueue,editorDrafts,savedQuestions:new SavedQuestions({receipts:journal,redact:text=>text.replaceAll(accessToken,'[access code]').replaceAll(backendToken,'[access code]')}),requestScope:state.pid&&state.startedAt?JSON.stringify([state.pid,state.startedAt]):crypto.randomUUID()});
+      backendState=state;rpc=new RoutedRpc(state.rpc,ownerHub);service=new BridgeService(rpc,config,{editorQueue,editorDrafts,editorHosts,savedQuestions:new SavedQuestions({receipts:journal,redact:text=>text.replaceAll(accessToken,'[access code]').replaceAll(backendToken,'[access code]')}),requestScope:state.pid&&state.startedAt?JSON.stringify([state.pid,state.startedAt]):crypto.randomUUID()});
       service.on('event',publish);backendError=null;threadStreams.reset();scheduler?.arm();
       nativeFallback.recover().catch(()=>{});
       service.recoverQueues(journal.entries.values()).catch(e=>console.error('Could not restore a queue observer: '+e.message));
@@ -392,6 +402,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => {
   editorQueue.close();
   editorDrafts.close();
   ownerHub.close();
+  editorHosts.close();
   for (const client of clients) client.send({ method: 'bridge/disconnected', params: {} });
   rpc?.close(); server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 2000).unref();

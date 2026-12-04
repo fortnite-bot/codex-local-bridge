@@ -1,0 +1,55 @@
+import test from 'node:test';import assert from 'node:assert/strict';import path from 'node:path';import os from 'node:os';
+import {NativeQueueHost} from '../editor-owner/native-queue-host.cjs';
+
+// Renamed fixture classes run through a real same-process inspector session.
+// No app, listening debugger port, account or filesystem writes are involved.
+class StorageFixture {
+ constructor(queuePath,state){this.queuedFollowUpsPath=queuePath;this.state=state;}
+ async getStored(){return this.state;}update(){}enqueueUpdate(){}
+}
+class ProviderFixture {
+ constructor(storage){this.globalState=storage;this.lockHeld=false;this.releases=[];this.queuedSendLocksService={acquire:async()=>{if(this.lockHeld)return {acquired:false};this.lockHeld=true;return {acquired:true};},release:async args=>{this.lockHeld=false;this.releases.push(args);}};}
+ getUserSavedConfiguration(){}sendInternalAppServerRequest(){}createMessageGenerationClient(){}
+}
+class ManagerFixture {
+ constructor(storage,provider){
+  this.hostId='local';this.disposed=false;this.deferrals=0;this.writes=0;this.pending=Promise.resolve();this.provider=provider;
+  this.storage={loadQueuedFollowUps:async()=>storage.state,updateQueuedFollowUps:transform=>{
+   const next=this.pending.catch(()=>{}).then(async()=>{if(this.beforeUpdate)await this.beforeUpdate();storage.state=transform(storage.state);this.writes++;if(this.afterUpdate)await this.afterUpdate();});this.pending=next;return next;
+  }};
+  this.turnCoordinator={deferAutomaticTurns:()=>{this.deferrals++;let done=false;return {[Symbol.dispose]:()=>{if(done)throw Error('Disposed twice');done=true;assert.equal(provider.lockHeld,false,'Release native send lock before resuming execution');this.deferrals--;}};}};
+ }
+ assertActive(){}sendFollowUpMessage(){}addQueuedMessageExecutionListener(){}
+}
+test('real inspector adapter validates profile, CAS, native locks and deferrals without exposing operation data as code',async()=>{
+ const queuePath=path.join(os.tmpdir(),'bridge-native-host-fixture','queued-follow-ups.json');
+ const photo={src:'fixture-photo'},storage=new StorageFixture(queuePath,{thread:[{id:'one',text:'First',context:{imageAttachments:[photo]}},{id:'two',text:'Second'}],other:[{id:'other',text:'Other'}]}),provider=new ProviderFixture(storage),manager=new ManagerFixture(storage,provider);
+ const host=new NativeQueueHost({queuePath});let snapshot=await host.snapshot('thread');assert.deepEqual(snapshot.ids,['one','two']);
+ const changed=await host.mutate({threadId:'thread',expectedRevision:snapshot.revision,kind:'reorder',order:['two','one']});assert.equal(changed.status,'updated');assert.deepEqual(storage.state.thread.map(row=>row.id),['two','one']);
+ await assert.rejects(host.mutate({threadId:'thread',expectedRevision:snapshot.revision,kind:'edit',id:'one',text:'Stale'}),error=>error.code==='native_queue_conflict');
+ snapshot=await host.snapshot('thread');provider.lockHeld=true;
+ await assert.rejects(host.mutate({threadId:'thread',expectedRevision:snapshot.revision,kind:'remove',id:'one'}),error=>error.code==='native_queue_busy');provider.lockHeld=false;
+ const originalWrites=manager.writes;
+ manager.beforeUpdate=async()=>{storage.state={...storage.state,other:[{id:'other',text:'Concurrent other change'}]};manager.beforeUpdate=null;};
+ const literal='Literal text: ${notCode} "; throw Error("must not execute"); //';
+ await host.mutate({threadId:'thread',expectedRevision:snapshot.revision,kind:'edit',id:'one',text:literal});
+ assert.equal(storage.state.thread[1].text,literal);assert.deepEqual(storage.state.thread[1].context.imageAttachments,[photo]);assert.equal(storage.state.other[0].text,'Concurrent other change');assert.equal(manager.writes,originalWrites+1);
+ snapshot=await host.snapshot('thread');manager.beforeUpdate=async()=>{storage.state={...storage.state,thread:storage.state.thread.map(row=>row.id==='one'?{...row,text:'Concurrent same chat'}:row)};manager.beforeUpdate=null;};
+ await assert.rejects(host.mutate({threadId:'thread',expectedRevision:snapshot.revision,kind:'remove',id:'one'}),error=>error.code==='native_queue_conflict');
+ assert.equal(storage.state.thread[1].text,'Concurrent same chat');assert.equal(provider.lockHeld,false);assert.equal(manager.deferrals,0);
+ snapshot=await host.snapshot('thread');manager.afterUpdate=async()=>{throw Error('Fixture failure after write');};
+ const beforeUnknown=manager.writes;
+ await assert.rejects(host.mutate({threadId:'thread',expectedRevision:snapshot.revision,kind:'edit',id:'one',text:'Delivered but acknowledgement lost'}),error=>error.code==='delivery_unknown');
+ assert.equal(manager.writes,beforeUnknown+1,'Never retry an uncertain native write');assert.equal(storage.state.thread[1].text,'Delivered but acknowledgement lost');assert.equal(provider.lockHeld,false);assert.equal(manager.deferrals,0);manager.afterUpdate=null;
+ assert.ok(provider.releases.every(release=>release.sent===false));
+ await assert.rejects(new NativeQueueHost({queuePath:path.join(os.tmpdir(),'wrong-profile','queued-follow-ups.json')}).snapshot('thread'),error=>error.code==='native_queue_unsupported');
+ for(const request of [{threadId:'__proto__',expectedRevision:'a'.repeat(64),kind:'remove',id:'one'},{threadId:'thread',expectedRevision:'a'.repeat(64),kind:'eval',code:'bad'}])await assert.rejects(host.mutate(request),error=>['invalid_native_queue_operation','native_queue_conflict'].includes(error.code));
+ const otherStorage=new StorageFixture(path.join(os.tmpdir(),'second-profile','queued-follow-ups.json'),{});
+ await assert.rejects(host.snapshot('thread'),error=>error.code==='native_queue_unsupported');
+ assert.ok(otherStorage);manager.disposed=true;
+});
+test('an extension host without a working inspector fails closed before touching native state',async()=>{
+ class UnavailableSession {connect(){throw Error('Fixture inspector unavailable');}}
+ const host=new NativeQueueHost({queuePath:path.join(os.tmpdir(),'fixture','queued-follow-ups.json'),SessionClass:UnavailableSession});
+ await assert.rejects(host.snapshot('thread'),error=>error.code==='native_queue_unsupported'&&error.status===409);
+});

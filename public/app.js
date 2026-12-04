@@ -50,6 +50,7 @@ async function queueAction(action,item,detail,editedText) {
   pendingQueueActions.set(key,requestId);
   try {
     await api('/api/threads/'+thread+'/queue',{requestId,queuedId:item.id,action,
+      ...(item.source==='editor'?{nativeRevision:item.nativeRevision}:{}),
       ...(action==='steer'?{expectedTurnId:detail.activeTurn.id}:{}),
       ...(action==='reorder'?editedText:{}),
       ...(action==='edit'?{text:editedText,expectedText:item.input[0].text}:{})});

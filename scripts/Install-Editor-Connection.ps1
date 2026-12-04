@@ -15,4 +15,8 @@ if (-not (Test-Path -LiteralPath $bridgeExecutable)) {
 if ($LASTEXITCODE -ne 0) { throw 'Could not package the editor connection.' }
 & $bridgeCode.Source --install-extension (Join-Path $bridgeSource 'runtime\codex-bridge-owner-1.0.0.vsix') --force
 if ($LASTEXITCODE -ne 0) { throw 'Could not install the editor connection.' }
+& python (Join-Path $bridgeSource 'scripts\package-owner-extension.py') --install $bridgeInstall --controls
+if ($LASTEXITCODE -ne 0) { throw 'Could not package native queue controls.' }
+& $bridgeCode.Source --install-extension (Join-Path $bridgeSource 'runtime\codex-bridge-controls-1.0.0.vsix') --force
+if ($LASTEXITCODE -ne 0) { throw 'Could not install native queue controls.' }
 Write-Output 'Installed the local editor connection. Active sessions were not reloaded. Newly opened native connections use the matching Codex executable.'

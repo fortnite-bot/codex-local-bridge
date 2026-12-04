@@ -67,11 +67,11 @@ export class QueuedMessagesView {
         for(const picture of pictures){const image=el('img');image.alt='Queued image';image.src=picture.url;image.loading='lazy';images.append(image);}
         card.append(images);
       }
-      if (!this.onAction || q.starting || q.source==='editor') continue;
+      if (!this.onAction || q.starting || (q.source==='editor'&&!q.nativeControls)) continue;
       const actions=el('div','queued-actions');
-      const order=rows.filter(row=>row.source!=='editor'&&!row.starting).map(row=>row.id);
+      const order=rows.filter(row=>(row.source==='editor')===(q.source==='editor')&&!row.starting).map(row=>row.id);
       if(order.length>1){
-        const label=el('label','queue-position','Position '),position=el('input');
+        const label=el('label','queue-position',rows.some(row=>(row.source==='editor')!==(q.source==='editor'))?(q.source==='editor'?'VS Code position ':'Bridge position '):'Position '),position=el('input');
         position.type='number';position.inputMode='numeric';position.min='1';position.max=String(order.length);position.step='1';position.value=String(order.indexOf(q.id)+1);position.setAttribute('aria-label','Send position for queued message '+(index+1));
         const save=el('button','subtle','Move');save.type='button';
         save.onclick=async()=>{if(!position.reportValidity())return;save.disabled=true;try{await this.onAction('reorder',q,detail,{position:Number(position.value),expectedOrder:order});}finally{save.disabled=false;}};
@@ -82,10 +82,10 @@ export class QueuedMessagesView {
         node.onclick=()=>this.onAction(action,q,detail);
         parent.append(node);
       };
-      if (detail.controlled) button(detail.activeTurn?'Steer':'Send now',detail.activeTurn?'steer':'start',actions);
+      if (detail.controlled&&q.source!=='editor') button(detail.activeTurn?'Steer':'Send now',detail.activeTurn?'steer':'start',actions);
       const menu=el('details','queued-more');
       const toggle=el('summary','','•••');toggle.setAttribute('aria-label','Queued message actions');menu.append(toggle);
-      if (q.input?.length===1 && q.input[0].type==='text' && !q.input[0].text_elements?.length) button('Edit message','edit',menu);
+      if (q.input?.[0]?.type==='text'&&!q.input[0].text_elements?.length&&(q.source==='editor'||q.input.length===1)) button('Edit message','edit',menu);
       button('Delete queued message','delete',menu);
       actions.append(menu);card.append(actions);
     }

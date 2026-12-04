@@ -1,0 +1,83 @@
+import {EventEmitter} from 'node:events';import path from 'node:path';
+import {WebSocketServer,WebSocket} from 'ws';
+import {SecureChannel,encryptedProtocol} from '../public/channel-crypto.js';
+import {HttpError} from './journal.mjs';import {validateInput} from './input-security.mjs';
+import auth from '../editor-owner/editor-channel-auth.cjs';
+import operations from '../editor-owner/queue-operations.cjs';
+
+const normalize=file=>process.platform==='win32'?path.resolve(file).toLowerCase():path.resolve(file);
+const validId=value=>typeof value==='string'&&/^[a-zA-Z0-9_-]{1,120}$/.test(value)&&!['__proto__','constructor','prototype'].includes(value);
+const codes={invalid_native_queue_operation:400,native_queue_conflict:409,native_queue_busy:409,native_queue_unsupported:409,native_queue_unavailable:503,delivery_unknown:502};
+const unavailable=mutating=>new HttpError(mutating?502:503,mutating?'Queue change could not be confirmed. Refresh before retrying.':'The native queue connection is unavailable.',mutating?'delivery_unknown':'native_queue_unavailable');
+
+// Dedicated authenticated loopback channel. It carries named queue operations,
+// never arbitrary native methods or source code. The phone keeps its own WSS.
+export class EditorHostHub extends EventEmitter {
+  constructor(server,token,{allowedQueueFiles,requestTimeout=30000}={}){
+    if(typeof token!=='string'||!token)throw Error('An editor channel authentication key is required.');
+    super();this.token=token;this.allowedQueueFiles=allowedQueueFiles;this.requestTimeout=requestTimeout;this.hosts=new Map();this.nonces=new Map();this.sequence=0;
+    this.wss=new WebSocketServer({noServer:true,maxPayload:512*1024,perMessageDeflate:false,handleProtocols:protocols=>protocols.has(encryptedProtocol)?encryptedProtocol:false});
+    server.on('upgrade',(req,socket,head)=>{
+      if(req.url!==auth.endpoint)return;
+      const local=['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress),nonce=auth.verifyUpgrade(token,req.headers);
+      const offered=(req.headers['sec-websocket-protocol']||'').split(',').map(value=>value.trim());
+      if(!local||req.headers.origin||!nonce||this.nonces.has(nonce)||!offered.includes(encryptedProtocol)||this.wss.clients.size>=32){socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');return;}
+      this.nonces.set(nonce,Date.now());while(this.nonces.size>4096)this.nonces.delete(this.nonces.keys().next().value);
+      this.wss.handleUpgrade(req,socket,head,ws=>{this.accept(ws,nonce);this.wss.emit('connection',ws,req);});
+    });
+  }
+  accept(ws,nonce){
+    const channel=new SecureChannel('server');let offer,reply,authenticated=false,host,alive=true,decoding=0,receiving=Promise.resolve();
+    const ready=setTimeout(()=>{if(!host)ws.terminate();},10000);ready.unref();
+    const heartbeat=setTimeout(function idlePing(){if(!alive)return ws.terminate();alive=false;ws.ping();heartbeat.refresh();},30000);heartbeat.unref();
+    const received=()=>{alive=true;heartbeat.refresh();};ws.on('pong',received);ws.on('error',()=>ws.terminate());
+    const send=async frame=>{if(ws.readyState!==WebSocket.OPEN||ws.bufferedAmount>1024*1024)throw unavailable(false);const bytes=await channel.seal(frame);if(ws.readyState!==WebSocket.OPEN)throw unavailable(false);ws.send(bytes);};
+    ws.on('message',(raw,binary)=>{
+      received();if(!binary||++decoding>32)return ws.close(1008);
+      receiving=receiving.then(async()=>{
+        if(!channel.ready){offer=Buffer.from(raw);reply=Buffer.from(await channel.handshake(raw));ws.send(reply);await send({type:'serverProof',proof:auth.channelProof(this.token,'server',nonce,offer,reply)});return;}
+        const frame=await channel.open(raw);validateInput(frame);
+        if(!authenticated){if(frame.type!=='clientProof'||!auth.equal(frame.proof,auth.channelProof(this.token,'client',nonce,offer,reply)))throw Error('Invalid client proof');authenticated=true;offer=reply=null;return;}
+        if(!host){
+          if(frame.type!=='hello'||typeof frame.hostId!=='string'||!/^[a-f0-9-]{36}$/.test(frame.hostId)||!Number.isSafeInteger(frame.pid)||frame.pid<1||typeof frame.queuePath!=='string'||!path.isAbsolute(frame.queuePath)||typeof frame.writable!=='boolean'||typeof frame.version!=='string'||frame.version.length>100)throw Error('Invalid editor hello');
+          const file=normalize(frame.queuePath),allowed=new Set((this.allowedQueueFiles?.()||[]).map(normalize));if(!allowed.has(file))throw Error('Wrong native queue profile');
+          this.hosts.get(frame.hostId)?.ws.terminate();
+          host={id:frame.hostId,pid:frame.pid,file,writable:frame.writable,version:frame.version,ws,send,pending:new Map()};this.hosts.set(host.id,host);clearTimeout(ready);
+          await send({type:'helloAck'});this.emit('changed',file);return;
+        }
+        if(frame.type==='capabilities'){if(typeof frame.writable!=='boolean')throw Error('Invalid editor capabilities');host.writable=frame.writable;this.emit('changed',host.file);return;}
+        if(frame.type!=='reply'||!Number.isSafeInteger(frame.id))throw Error('Invalid editor reply');
+        const pending=host.pending.get(frame.id);if(!pending)return;
+        host.pending.delete(frame.id);clearTimeout(pending.timer);
+        if(frame.error){
+          const code=typeof frame.error.code==='string'&&Object.hasOwn(codes,frame.error.code)?frame.error.code:pending.mutating?'delivery_unknown':'native_queue_unavailable';
+          pending.reject(new HttpError(codes[code],typeof frame.error.message==='string'?frame.error.message.slice(0,300):'Native queue operation failed.',code));return;
+        }
+        const result=frame.result;
+        const validRevision=typeof result?.revision==='string'&&/^[a-f0-9]{64}$/.test(result.revision);
+        const valid=pending.mutating?result?.status==='updated'&&validRevision:validRevision&&Array.isArray(result.ids)&&result.ids.length<=1000&&result.ids.every(validId)&&new Set(result.ids).size===result.ids.length&&result.count===result.ids.length;
+        valid?pending.resolve(result):pending.reject(unavailable(pending.mutating));
+      }).catch(()=>ws.close(1008)).finally(()=>{decoding--;});
+    });
+    ws.on('close',()=>{
+      clearTimeout(ready);clearTimeout(heartbeat);if(!host)return;
+      if(this.hosts.get(host.id)===host)this.hosts.delete(host.id);
+      for(const pending of host.pending.values()){clearTimeout(pending.timer);pending.reject(unavailable(pending.mutating));}host.pending.clear();this.emit('changed',host.file);
+    });
+  }
+  status(file){const hosts=[...this.hosts.values()].filter(host=>host.file===normalize(file)&&host.ws.readyState===WebSocket.OPEN);return {writable:hosts.length===1&&hosts[0].writable,reason:hosts.length>1?'native_queue_ambiguous':hosts.length===1&&!hosts[0].writable?'native_queue_unsupported':hosts.length===0?'native_queue_unavailable':null};}
+  request(file,method,params){
+    if(!['snapshot','mutate'].includes(method))return Promise.reject(new HttpError(400,'Unknown native queue operation.'));
+    try{validateInput(params);if(!validId(params.threadId))throw new HttpError(400,'Invalid chat ID.');if(method==='mutate')operations.validateQueueRequest(params);else if(Object.keys(params).length!==1)throw new HttpError(400,'Invalid native queue snapshot.');}catch(error){return Promise.reject(error);}
+    const status=this.status(file);if(!status.writable)return Promise.reject(new HttpError(status.reason==='native_queue_unavailable'?503:409,status.reason==='native_queue_ambiguous'?'More than one editor host uses this native queue profile.':'Native queue controls are unavailable.',status.reason));
+    const host=[...this.hosts.values()].find(host=>host.file===normalize(file)&&host.ws.readyState===WebSocket.OPEN),mutating=method==='mutate';
+    if(host.pending.size>=16)return Promise.reject(new HttpError(429,'Too many native queue requests.'));
+    const id=++this.sequence;
+    return new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>{host.pending.delete(id);reject(unavailable(mutating));},this.requestTimeout);timer.unref();
+      host.pending.set(id,{resolve,reject,timer,mutating});
+      host.send({type:'request',id,method,params}).catch(()=>{if(!host.pending.delete(id))return;clearTimeout(timer);reject(unavailable(mutating));});
+    });
+  }
+  close(){for(const host of this.hosts.values())host.ws.terminate();for(const ws of this.wss.clients)ws.terminate();this.wss.close();}
+}

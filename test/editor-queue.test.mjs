@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {once} from 'node:events';
+import {createHash} from 'node:crypto';
 import {EditorQueue,defaultEditorQueues} from '../src/editor-queue.mjs';
 
 test('native composer text and photos mirror on atomic saves without changing native permissions or files',async t=>{
@@ -34,4 +35,32 @@ test('native queues in named VS Code profiles are discovered alongside the defau
   assert.deepEqual(files,[path.join(root,'globalStorage','openai.chatgpt','queued-follow-ups.json'),queueFile]);
   const queue=new EditorQueue(files);t.after(()=>queue.close());
   assert.equal((await queue.read('thread'))[0].clientUserMessageId,'profile-message');
+});
+
+test('native revisions change only for the affected chat, include hidden metadata, and refuse ambiguous profiles',async t=>{
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'bridge-editor-queue-'));
+  t.after(async()=>{const absolute=await fs.realpath(dir);if(path.dirname(absolute)!==await fs.realpath(os.tmpdir())||!path.basename(absolute).startsWith('bridge-editor-queue-'))throw Error('Unexpected cleanup path');await fs.rm(absolute,{recursive:true,force:true});});
+  const file=path.join(dir,'queued-follow-ups.json'),other=path.join(dir,'another.json');
+  const data={first:[{id:'one',text:'Photo',context:{imageAttachments:[{src:'data:image/png;base64,eA=='}]}}],second:[{id:'two',text:'Other chat'}]};
+  await fs.writeFile(file,JSON.stringify(data));
+  const queue=new EditorQueue([file]);t.after(()=>queue.close());await queue.ready;
+  const changes=[];queue.on('changed',id=>changes.push(id));
+  await queue.load(file);assert.deepEqual(changes,[]);
+  const before=await queue.scope('first');
+  assert.equal(before.revision,createHash('sha256').update(JSON.stringify(data.first)).digest('hex'));
+  data.first[0].pausedReason='Could not be sent';await fs.writeFile(file,JSON.stringify(data));await queue.load(file);
+  assert.deepEqual(changes,['first']);assert.notEqual((await queue.scope('first')).revision,before.revision);
+  await fs.writeFile(other,JSON.stringify({first:data.first}));await queue.add(other);assert.equal(await queue.scope('first'),null);
+  await fs.writeFile(file,'invalid');await assert.rejects(queue.load(file));assert.equal(await queue.scope('second'),null);
+});
+
+test('a queue whose profile directory is created after startup is discovered from filesystem events',async t=>{
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'bridge-editor-queue-'));
+  t.after(async()=>{const absolute=await fs.realpath(dir);if(path.dirname(absolute)!==await fs.realpath(os.tmpdir())||!path.basename(absolute).startsWith('bridge-editor-queue-'))throw Error('Unexpected cleanup path');await fs.rm(absolute,{recursive:true,force:true});});
+  const file=path.join(dir,'new-profile','globalStorage','openai.chatgpt','queued-follow-ups.json');
+  const queue=new EditorQueue([file]);t.after(()=>queue.close());await queue.ready;
+  const changed=once(queue,'changed',{signal:AbortSignal.timeout(5000)});
+  await fs.mkdir(path.dirname(file),{recursive:true});await fs.writeFile(file,JSON.stringify({thread:[{id:'new',text:'Created later'}]}));
+  assert.deepEqual(await changed,['thread']);assert.equal((await queue.read('thread'))[0].input[0].text,'Created later');
+  assert.equal(queue.watchers.get(file).directory,path.dirname(file));
 });
