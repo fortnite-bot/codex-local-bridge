@@ -44,6 +44,23 @@ test('a new native turn resumes previously paused observation without moving own
  t.mock.timers.enable({apis:['setTimeout']});const f=fixture('interrupted');await f.service.recoverQueues([receipt]);let resumed=0;f.service.on('event',event=>{if(event.method==='bridge/queueResumed')resumed++;});f.rpc.emit('notification',{method:'turn/started',params:{threadId:'thread',turn:{id:'native-next'}}});assert.equal(f.service.pausedQueues.has('thread'),false);assert.equal(resumed,1);assert.deepEqual(f.starts,[]);
 });
 
+test('native resume re-arms accepted remaining work after the resumed turn completes',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});const f=fixture('interrupted');await f.service.recoverQueues([receipt]);
+ f.rpc.emit('notification',{method:'turn/started',params:{threadId:'thread',turn:{id:'native-next'}}});f.rpc.emit('notification',{method:'turn/completed',params:{threadId:'thread',turn:{id:'native-next',status:'completed'}}});await f.settle();
+ t.mock.timers.tick(59999);await f.settle();assert.deepEqual(f.starts,[]);t.mock.timers.tick(1);await f.settle();assert.equal(f.starts.length,1);
+});
+
+test('a native turn after interruption cannot adopt unrelated queue work without an accepted Bridge submission',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});const f=fixture('interrupted');
+ f.rpc.emit('notification',{method:'turn/completed',params:{threadId:'thread',turn:{id:'last',status:'interrupted'}}});f.rpc.emit('notification',{method:'turn/started',params:{threadId:'thread',turn:{id:'native-next'}}});f.rpc.emit('notification',{method:'turn/completed',params:{threadId:'thread',turn:{id:'native-next',status:'completed'}}});t.mock.timers.tick(60000);await f.settle();assert.deepEqual(f.starts,[]);
+});
+
+test('native resume can re-arm a confirmed Queue when its owner joined after the loaded-thread snapshot',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});const f=fixture('interrupted'),base=f.rpc.request;f.rpc.request=async(method,params)=>method==='thread/loaded/list'?{data:[],nextCursor:null}:base(method,params);
+ await f.service.recoverQueues([receipt,{state:'complete',operation:'stop:thread',result:{threadId:'thread',turnId:'last',status:'stop_requested'}}]);t.mock.timers.tick(60000);await f.settle();assert.deepEqual(f.starts,[]);
+ f.rpc.emit('notification',{method:'turn/started',params:{threadId:'thread',turn:{id:'native-next'}}});f.rpc.emit('notification',{method:'turn/completed',params:{threadId:'thread',turn:{id:'native-next',status:'completed'}}});await f.settle();t.mock.timers.tick(60000);await f.settle();assert.deepEqual(f.starts,['queued']);
+});
+
 test('a Queue already in flight cannot undo a later Stop',async t=>{
  t.mock.timers.enable({apis:['setTimeout']});const f=fixture('completed'),base=f.rpc.request;let release,began;const started=new Promise(resolve=>began=resolve);f.rpc.request=async(method,params)=>{if(method==='thread/queue/add'){began();await new Promise(resolve=>release=resolve);}return base(method,params);};const sending=f.service.send('thread',{mode:'queue',text:'Wait for me',requestId:'request_1234567890'});await started;f.service.pauseQueue('thread','last');release();await sending;await f.settle();t.mock.timers.tick(60000);await f.settle();assert.equal(f.service.pausedQueues.has('thread'),true);assert.deepEqual(f.starts,[]);
 });

@@ -15,7 +15,7 @@ const unavailable=mutating=>new HttpError(mutating?502:503,mutating?'Queue chang
 export class EditorHostHub extends EventEmitter {
   constructor(server,token,{allowedQueueFiles,requestTimeout=30000,serverQueues=false}={}){
     if(typeof token!=='string'||!token)throw Error('An editor channel authentication key is required.');
-    super();this.token=token;this.allowedQueueFiles=allowedQueueFiles;this.requestTimeout=requestTimeout;this.serverQueues=serverQueues;this.hosts=new Map();this.nonces=new Map();this.sequence=0;this.requestedServerQueues=new Set();this.serverObservers=new Map();this.serverDirty=new Set();this.closed=false;
+    super();this.token=token;this.allowedQueueFiles=allowedQueueFiles;this.requestTimeout=requestTimeout;this.serverQueues=serverQueues;this.hosts=new Map();this.nonces=new Map();this.sequence=0;this.requestedServerQueues=new Set();this.serverObservers=new Map();this.serverDirty=new Set();this.observationStatus=new Map();this.closed=false;
     this.wss=new WebSocketServer({noServer:true,maxPayload:512*1024,perMessageDeflate:false,handleProtocols:protocols=>protocols.has(encryptedProtocol)?encryptedProtocol:false});
     server.on('upgrade',(req,socket,head)=>{
       if(req.url!==auth.endpoint)return;
@@ -88,6 +88,7 @@ export class EditorHostHub extends EventEmitter {
     this.requestedServerQueues.delete(id);this.requestedServerQueues.add(id);
     while(this.requestedServerQueues.size>1000)this.requestedServerQueues.delete(this.requestedServerQueues.values().next().value);
   }
+  serverQueueStatus(id){return this.observationStatus.get(id)||{observed:false,reason:this.requestedServerQueues.has(id)?'waiting_for_companion':'not_requested'};}
   observeServerQueue(threadId){
     if(!validId(threadId))return Promise.reject(new HttpError(400,'Invalid chat ID.'));
     if(this.closed)return Promise.resolve({observed:false});
@@ -95,14 +96,16 @@ export class EditorHostHub extends EventEmitter {
     this.serverDirty.add(threadId);
     if(this.serverObservers.has(threadId))return this.serverObservers.get(threadId);
     const operation=Promise.resolve().then(async()=>{
-      let result={observed:false};
+      let result={observed:false,reason:'no_supported_companion'};
       while(this.serverDirty.delete(threadId)&&!this.closed){
         const files=[...new Set([...this.hosts.values()].filter(host=>host.serverQueueVersion===1&&this.status(host.file).writable).map(host=>host.file))];
         const replies=await Promise.allSettled(files.map(async file=>({file,result:await this.request(file,'serverQueueInfo',{threadId})})));
         const owners=replies.filter(reply=>reply.status==='fulfilled'&&reply.value.result.serverQueueVersion===1&&reply.value.result.ownsThread).map(reply=>reply.value);
-        result={observed:false};
-        if(!this.closed&&owners.length===1)try{result=await this.request(owners[0].file,'observeServerQueue',{threadId});}catch{}
+        result={observed:false,reason:files.length?'no_attached_native_owner':'no_supported_companion'};
+        if(owners.length>1)result.reason='ambiguous_native_owner';
+        else if(!this.closed&&owners.length===1)try{result=await this.request(owners[0].file,'observeServerQueue',{threadId});if(!result.observed)result={...result,reason:'unsupported_queue_or_existing_adapter'};}catch(error){result={observed:false,reason:Object.hasOwn(codes,error?.code)?error.code:'native_queue_unavailable'};}
       }
+      if(!this.closed){const previous=this.observationStatus.get(threadId);this.observationStatus.delete(threadId);this.observationStatus.set(threadId,result);while(this.observationStatus.size>1000)this.observationStatus.delete(this.observationStatus.keys().next().value);if(previous?.observed!==result.observed)this.emit('serverQueueObserved',threadId);}
       return result;
     }).finally(()=>{if(this.serverObservers.get(threadId)===operation)this.serverObservers.delete(threadId);});
     this.serverObservers.set(threadId,operation);return operation;

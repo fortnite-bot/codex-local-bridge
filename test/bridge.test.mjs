@@ -51,6 +51,12 @@ test('Queue receipts do not wait for native view attachment and the disabled fea
  const disabled=new BridgeService(rpc,{workspaces:[],nativeServerQueue:false},{editorHosts:{observeServerQueue(){throw Error('Disabled adapter must not be installed');}}});t.after(()=>disabled.dispose());await disabled.send('owned',{mode:'queue',text:'Still accepted',requestId:'another_request'});
 });
 
+test('an observed native server adapter gives both views the same source group order',async t=>{
+ const rpc=new FakeRpc();rpc.request=async()=>({data:[{id:'server',clientUserMessageId:'server_client',input:[{type:'text',text:'Server'}]}]});let observed=true;
+ const service=new BridgeService(rpc,{workspaces:[],nativeQueueControls:false,nativeServerQueue:true},{editorQueue:{read:async()=>[{id:'editor-local',clientUserMessageId:'local',source:'editor',input:[{type:'text',text:'Native'}]}],errors:new Map()},editorHosts:{serverQueueStatus:()=>({observed})}});t.after(()=>service.dispose());
+ assert.deepEqual((await service.queue('thread')).data.map(row=>row.id),['server','editor-local']);observed=false;assert.deepEqual((await service.queue('thread')).data.map(row=>row.id),['editor-local','server']);
+});
+
 test('malformed creation fields are rejected before creating a native thread',async()=>{
   const rpc=new FakeRpc(),service=new BridgeService(rpc,{workspaces:[process.cwd()]});
   for(const body of [{workspace:{},text:'hello'},{workspace:process.cwd(),title:{},text:'hello'},{workspace:process.cwd(),model:[],text:'hello'}])await assert.rejects(service.create(body),/must be text/);
