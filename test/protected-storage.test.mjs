@@ -19,9 +19,9 @@ import {appendProtectedLog,readProtectedLog} from '../src/protected-logging.mjs'
 const secret='PRIVATE_PROMPT_SENTINEL_c4921b33_Unicode_\u2603_Keep_exact';
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==','base64');
 test('historical diagnostics and new private logs remain readable only through server storage access',async t=>{
- const f=await fixture(t);for(const name of ['old-report.json','schedules.interrupted.tmp','web.log'])await fs.writeFile(path.join(f.root,name),secret);
+ const f=await fixture(t);for(const name of ['old-report.json','old-helper.mjs','schedules.interrupted.tmp','web.log'])await fs.writeFile(path.join(f.root,name),secret);
  await fs.writeFile(path.join(f.root,'config.json'),'{}');protectDiagnostics(f.root,f.cipher);
- for(const name of ['old-report.json','schedules.interrupted.tmp']){assert.equal((await fs.readFile(path.join(f.root,name))).includes(Buffer.from(secret)),false);assert.equal(readProtectedFile(path.join(f.root,name),f.cipher).toString(),secret);}
+ for(const name of ['old-report.json','old-helper.mjs','schedules.interrupted.tmp']){assert.equal((await fs.readFile(path.join(f.root,name))).includes(Buffer.from(secret)),false);assert.equal(readProtectedFile(path.join(f.root,name),f.cipher).toString(),secret);}
  assert.equal((await fs.readFile(path.join(f.root,'web.log'))).length,0);const archive=(await fs.readdir(f.root)).find(name=>name.startsWith('web.log.')&&name.endsWith('.cbe'));assert.equal(readProtectedFile(path.join(f.root,archive),f.cipher).toString(),secret);
  const log=path.join(f.root,'server-private.cblog');appendProtectedLog(log,secret,f.cipher);appendProtectedLog(log,' second',f.cipher);assert.equal((await fs.readFile(log)).includes(Buffer.from(secret)),false);assert.equal(readProtectedLog(log,f.cipher).toString(),secret+' second');
  assert.equal((await fs.readFile(path.join(f.root,'config.json'),'utf8')),'{}');

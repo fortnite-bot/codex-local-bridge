@@ -52,7 +52,7 @@ export function protectDiagnostics(runtime, cipher) {
   for (const entry of fs.readdirSync(runtime, { withFileTypes: true })) {
     if (!entry.isFile() || entry.isSymbolicLink() || operational.has(entry.name)) continue;
     if (
-      !/\.(?:json|jsonl|txt|png|jpe?g|webp)$|^(?:schedules\.|receipts\.).*\.(?:tmp|compact)$/.test(
+      !/\.(?:json|jsonl|txt|png|jpe?g|webp|mjs|cjs|ps1|py)$|^(?:schedules\.|receipts\.).*\.(?:tmp|compact)$/.test(
         entry.name
       )
     )
