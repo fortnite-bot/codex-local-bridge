@@ -8,6 +8,8 @@ The Bridge is an agent-control surface. Prompt injection in repository content o
 
 ## Controls and verification
 
+Live-test descriptions below are historical maintainer reports already present in the [baseline source revision](https://github.com/fortnite-bot/codex-local-bridge/commit/9684819e4d89611a2480c9400338e3e12913d359). They are preserved with their original limits; they do not establish that a current Windows installation or a newer upstream extension was exercised by the repository audit. Current executed checks and remaining verification are recorded in the [maturity checklist](PROJECT-MATURITY.md), with detailed native behavior in [Compatibility](COMPATIBILITY.md).
+
 | Boundary | Control | Evidence / limit |
 | --- | --- | --- |
 | Network | Loopback by default; private Tailscale Serve HTTPS; configured Host and exact Origin checks | Origin rejection exercised at the actual WebSocket upgrade boundary. Correct tailnet policy and proxy configuration remain operator responsibilities. |
