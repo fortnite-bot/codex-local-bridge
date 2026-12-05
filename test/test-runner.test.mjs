@@ -21,15 +21,18 @@ async function fixture(t) {
   });
   return root;
 }
-function run(root) {
-  const env = { ...process.env };
+function run(root, fixtureEnv = {}) {
+  const env = { ...process.env, ...fixtureEnv };
   delete env.NODE_TEST_CONTEXT;
   return execute(
     process.execPath,
     [
       '--input-type=module',
       '--eval',
-      `import {runTests} from ${JSON.stringify(runner)}; runTests(${JSON.stringify(root)});`
+      'const {runTests} = await import(process.argv[1]); runTests(process.argv[2]);',
+      '--',
+      runner,
+      root
     ],
     { env, windowsHide: true, timeout: 15000, maxBuffer: 1024 * 1024 }
   );
@@ -62,9 +65,9 @@ test('an actual assertion failure propagates through the runner unchanged and is
     marker = path.join(root, 'executions.txt');
   await fs.writeFile(
     path.join(root, 'test', 'fails.test.mjs'),
-    `import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';test('independent consequential failure',()=>{fs.appendFileSync(${JSON.stringify(marker)},'once\\n');assert.equal(1,2);});`
+    "import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';test('independent consequential failure',()=>{fs.appendFileSync(process.env.PHONE_TEST_RUNNER_MARKER,'once\\n');assert.equal(1,2);});"
   );
-  await assert.rejects(run(root), (error) => {
+  await assert.rejects(run(root, { PHONE_TEST_RUNNER_MARKER: marker }), (error) => {
     assert.equal(error.code, 1);
     assert.match(error.stdout, /independent consequential failure/);
     assert.match(error.stdout, /fail 1/);
