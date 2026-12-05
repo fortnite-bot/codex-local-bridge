@@ -1,6 +1,6 @@
 {
   "name": "codex-local-bridge",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "private": true,
   "type": "module",
   "description": "Control Codex running on your Windows computer from your phone",

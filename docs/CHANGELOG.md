@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.2
+
+- Restore Review for genuinely paused native chats when their turn summary omits findings. Use the native review to verify the current turn, and retain known paused status while its connection is unavailable. Keep terminal new-chat warnings hidden.
+
 ## 1.0.1
 
 - Hide terminal precaution warnings that require a new chat. Keep Review status and explicit Continue/Send to Chat for recoverable same-chat reviews.

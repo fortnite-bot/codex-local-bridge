@@ -76,3 +76,9 @@ test('terminal native safety failures without same-chat continuation are omitted
     assert.equal(f.calls.length,0);
   }
 });
+
+test('paused findings remain readable when native continuation is temporarily unavailable',()=>{
+  const f=fixture();f.native.manager.requestClient.getAppServerVersion=()=>null;
+  const snapshot=review.readNativeReview(f.native,'chat');
+  assert.equal(snapshot.explanation,'Full synthetic findings');assert.equal(snapshot.canContinue,false);assert.equal(snapshot.canSendToChat,false);assert.equal(f.calls.length,0);
+});

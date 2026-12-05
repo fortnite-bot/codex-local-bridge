@@ -57,7 +57,7 @@ try {
     thread: threads.find((row) => row.id === 'a'),
     items: head,
     controlled: true,
-    reviewRequired:fixtureReview?.canContinue===true&&fixtureReview?.canSendToChat===true,
+    reviewRequired:Boolean(latestNativeTurn?.error?.misalignment?.steer?.message?.trim() || (latestNativeTurn?.error?.codexErrorInfo==='misalignmentPolicyViolation'&&!Object.hasOwn(latestNativeTurn.error,'misalignment')&&fixtureReview?.turnId===latestNativeTurn.id)),
     activeTurn: latestNativeTurn ? (latestNativeTurn.status==='inProgress'?latestNativeTurn:null) : {id:'running'},
     turns: latestNativeTurn ? [latestNativeTurn] : [],
     queue: { data: [] },
@@ -415,15 +415,33 @@ try {
     assert.equal(await page.locator('#message').inputValue(),'Keep this draft during review');
   }
 
-  for(const capabilities of [null,{canContinue:false,canSendToChat:true},{canContinue:true,canSendToChat:false}]){
-    fixtureReview=capabilities?{threadId:'a',turnId:'unavailable_review',revision:'a'.repeat(64),explanation:'Synthetic findings',...capabilities}:null;
-    await emit('turn/completed',{threadId:'a',turn:safetyTurn('unavailable_review')});
+  let unavailableIndex=0;
+  for(const capabilities of [null,{canContinue:false,canSendToChat:false},{canContinue:true,canSendToChat:false}]){
+    const turnId='unavailable_review_'+unavailableIndex++;
+    fixtureReview=capabilities?{threadId:'a',turnId,revision:'a'.repeat(64),explanation:'Synthetic findings',...capabilities}:null;
+    await emit('turn/completed',{threadId:'a',turn:safetyTurn(turnId)});
     await push();
-    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
-    assert.equal(await page.locator('#native-review').isVisible(),false);
-    assert.equal(await page.locator('#native-review-dialog').isVisible(),false);
-    assert.equal(await page.locator('#queue').isEnabled(),true);
+    await page.locator('#native-review-dialog').waitFor({state:'visible'});
+    assert.equal(await page.locator('#native-review').isVisible(),true);
+    assert.equal(await page.locator('#queue').isDisabled(),true);
+    assert.equal(await page.locator('#continue-native-review').isDisabled(),true);
+    assert.equal(await page.locator('#send-review-to-chat').isDisabled(),true);
+    assert.equal(await page.locator('#message').inputValue(),'Keep this draft during review');
+    fixtureReview={threadId:'a',turnId,revision:'a'.repeat(64),explanation:'Synthetic findings',canContinue:true,canSendToChat:true};
+    await page.locator('#refresh-native-review').click();
+    await page.locator('#native-review-ack').check();
+    assert.equal(await page.locator('#continue-native-review').isEnabled(),true);
+    assert.equal(await page.locator('#send-review-to-chat').isEnabled(),true);
+    await page.locator('#close-native-review').click();
+    assert.equal(writes.filter(row=>row.path.endsWith('/review')).length,0,'Restoring a capability never accepts the review');
   }
+  fixtureReview={threadId:'a',turnId:'partial_saved_review',revision:'a'.repeat(64),explanation:'Native findings for partial saved history',canContinue:true,canSendToChat:true};
+  await emit('turn/completed',{threadId:'a',turn:{id:'partial_saved_review',status:'failed',error:{codexErrorInfo:'misalignmentPolicyViolation'}}});
+  await push();
+  await page.locator('#native-review-dialog').waitFor({state:'visible'});
+  await page.locator('#native-review-findings').getByText(fixtureReview.explanation,{exact:true}).waitFor();
+  assert.equal(await page.locator('#native-review').isVisible(),true);
+  await page.locator('#close-native-review').click();
   fixtureReview = {threadId:'a',turnId:'safety_pause',revision:'a'.repeat(64),explanation:'Synthetic findings <script>throw new Error("must stay text")</script>',canContinue:true,canSendToChat:true};
   await emit('turn/completed', {threadId:'a',turn:{id:'safety_pause',status:'failed',error:{codexErrorInfo:'misalignmentPolicyViolation',misalignment:{detailedExplanation:'Synthetic findings <script>throw new Error("must stay text")</script>',steer:{message:'Native continuation context'}}}}});
   await page.locator('#native-review-dialog').waitFor({state:'visible'});

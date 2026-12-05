@@ -1,5 +1,5 @@
 import {nativeReview,installNativeReview} from './native-review.js';
-import {isContinuableNativeReview} from './review-state.js';
+import {isContinuableNativeReview,isNativePrecaution} from './review-state.js';
 import {ComposerDrafts} from './composer-drafts.js';
 import {ChildChats} from './child-chats.js';
 import {installSupervisors} from './supervisors.js';
@@ -277,7 +277,7 @@ const renderSessionControls=sessionControls({api,getDetail:()=>state.detail,refr
 });
 function renderHeader() {
   const d = state.detail;
-  const review = nativeReview(d?.turns, d?.reviewRequired === true);
+  const review = nativeReview(d?.turns, d?.reviewRequired);
   updateNativeReview();
   $('native-review').hidden = !review;
   renderSessionControls(d);
@@ -711,10 +711,10 @@ function receiveEvent(m) {
   if (live.event(m)) renderStreamedMessages(p.itemId || p.item?.id);
   if (state.detail && ['turn/started','turn/completed'].includes(m.method)) {
     state.detail.activeTurn = m.method === 'turn/started' ? p.turn : null;
-    state.detail.reviewRequired = false;
+    state.detail.reviewRequired = m.method === 'turn/completed' && isContinuableNativeReview(p.turn);
     if (p.turn?.id) state.detail.turns = [p.turn, ...(state.detail.turns || []).filter(t => t.id !== p.turn.id)];
     live.turnRevision = m.revision; renderHeader();
-    if (m.method === 'turn/completed' && isContinuableNativeReview(p.turn)) refreshDetail().catch(() => {});
+    if (m.method === 'turn/completed' && isNativePrecaution(p.turn)) refreshDetail().catch(() => {});
   }
 }
 function subscribe() {

@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import { RolloutActivity } from './thread-streams.mjs';
-import { isContinuableNativeReview } from '../public/review-state.js';
+import { isContinuableNativeReview, isNativePrecaution } from '../public/review-state.js';
 
 // Request-driven observation only: bounded native reads and mtime checks, no
 // polling loop, writer attachment or assumption that a saved start is still live.
@@ -90,10 +90,10 @@ export class ThreadStatus {
     if (event.method === 'turn/completed')
       entry.summary = {
         ...entry.summary,
-        reviewRequired: this.review ? false : isContinuableNativeReview(p.turn)
+        reviewRequired: isContinuableNativeReview(p.turn)
       };
     entry.version++;
-    if (event.method === 'turn/completed' && this.review && isContinuableNativeReview(p.turn)) {
+    if (event.method === 'turn/completed' && this.review && isNativePrecaution(p.turn)) {
       const version = entry.version;
       Promise.resolve()
         .then(() => this.review(id, p.turn))

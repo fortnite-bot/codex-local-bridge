@@ -1,4 +1,4 @@
-import {isContinuableNativeReview} from './review-state.js';
+import {nativeReview} from './native-review.js';
 
 const visibleTypes = new Set(['userMessage','agentMessage','plan','commandExecution','mcpToolCall','fileChange','dynamicToolCall','imageView','savedToolCall','collabAgentToolCall']);
 const nativeTools=new Set(['commandExecution','mcpToolCall','fileChange','dynamicToolCall','imageView']);
@@ -119,7 +119,7 @@ export function promptSegment(entries){
 export function threadStatusLabel(thread){
   const status=thread.thread?.status||thread.status, flags=status?.activeFlags||[];
   const latest=thread.turns?.[0];
-  if(thread.reviewRequired === true && (!latest || isContinuableNativeReview(latest)))return 'Review';
+  if(latest ? nativeReview([latest], thread.reviewRequired) : thread.reviewRequired === true)return 'Review';
   const pending=(thread.approvals||[]).filter(request=>!['queued','sending','resolved'].includes(request.status));
   if(thread.questionPending||flags.includes('waitingOnUserInput')||pending.some(request=>request.method==='item/tool/requestUserInput'))return 'Question';
   if(thread.approvalPending||flags.includes('waitingOnApproval')||pending.length)return 'Review';
