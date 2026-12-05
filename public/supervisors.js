@@ -1,3 +1,4 @@
+import {threadStatusLabel} from './live-state.js';
 const el = (tag, text) => {
   const node = document.createElement(tag);
   if (text !== undefined) node.textContent = text;
@@ -148,17 +149,12 @@ export function installSupervisors({
           'p',
           worker.title +
             ' · ' +
-            (worker.waitingForInput
-              ? 'Needs input'
-              : worker.activeTurnId && worker.state === 'queued'
-                ? 'Running · follow-up queued'
-                : worker.statusObserved && worker.state === 'running'
-                  ? 'Observed working'
-                  : worker.statusKnown === false
-                    ? 'Status unavailable (last known ' + worker.state + ')'
-                    : worker.state)
+            threadStatusLabel({approvalPending:worker.waitingForInput,status:{type:worker.activeTurnId||worker.state==='running'?'active':'idle'}})
         );
+      status.title=worker.statusKnown===false?'Last observed activity; connection is recovering.':worker.state;
       section.append(status);
+      if(worker.state==='queued')section.append(el('small','Follow-up queued'));
+      if(worker.state==='uncertain')section.append(el('small','Delivery is unconfirmed. Check the chat before retrying.'));
       if (worker.threadId) {
         childChats.mount(section, {
           kind: 'bridge',

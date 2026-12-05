@@ -124,6 +124,26 @@ export class BridgeService extends EventEmitter {
     this.agentLinks = new Map();
     this.childVisibility = new ChildOutputVisibility();
     this.threadStatuses = new ThreadStatus(rpc, {
+      describe: async (id) => {
+        const [goal, turns] = await Promise.allSettled([
+          rpc.request('thread/goal/get', { threadId: id }, 2000),
+          rpc.request(
+            'thread/turns/list',
+            { threadId: id, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' },
+            2000
+          )
+        ]);
+        const summary = {};
+        if (goal.status === 'fulfilled') summary.goalStatus = goal.value?.goal?.status || null;
+        if (turns.status === 'fulfilled') {
+          const latest = turns.value?.data?.[0];
+          summary.reviewRequired =
+            latest?.status === 'failed' &&
+            latest.error?.codexErrorInfo === 'misalignmentPolicyViolation';
+        }
+        return summary;
+      },
+      changed: () => this.emit('event', { method: 'bridge/statusesChanged', params: {} }),
       ...statusOptions,
       evidence: (id) => ({
         active: this.active.get(id),
@@ -338,6 +358,12 @@ export class BridgeService extends EventEmitter {
         statusFileUnavailable: t.statusFileUnavailable,
         statusObserved: t.statusObserved,
         statusSource: t.statusSource,
+        goalStatus: t.goalStatus,
+        reviewRequired: t.reviewRequired,
+        approvals: this.approvalViews(t.id).map((request) => ({
+          method: request.method,
+          status: request.status
+        })),
         updatedAt: t.updatedAt,
         source: t.source
       }))
@@ -1191,6 +1217,7 @@ export class BridgeService extends EventEmitter {
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
+    this.threadStatuses.close();
     for (const [event, listener] of this.rpcListeners) this.rpc.off(event, listener);
     this.rpcListeners = [];
     this.recentCreations.clear();
@@ -1513,6 +1540,7 @@ export class BridgeService extends EventEmitter {
         ...(body.tokenBudget != null ? { tokenBudget: body.tokenBudget } : {})
       });
     } else throw new HttpError(400, 'Unknown goal action.');
+    this.threadStatuses.notify({ method: 'bridge/goalChanged', params: { threadId: id } });
     this.emit('event', { method: 'bridge/goalChanged', params: { threadId: id } });
     return { threadId: id, status: body.action };
   }

@@ -221,26 +221,41 @@ try {
   const original = await page
     .locator('#threads button')
     .evaluateAll((nodes) => nodes.map((node) => node.dataset.id));
+  const originalThreads=threads;
+  threads=[
+    {...threads[0],goalStatus:'active'},
+    {...threads[1],reviewRequired:true},
+    {...threads[2],approvals:[{method:'item/tool/requestUserInput',status:'pending'}]},
+    {...threads[3],status:{type:'notLoaded'},statusKnown:false},
+    {id:'e',name:'Synthetic chat e',cwd:'fixture',status:{type:'active'}}
+  ];
+  await emit('bridge/threadsChanged',{});
+  await page.locator('#threads button').nth(4).waitFor();
+  assert.deepEqual((await page.locator('#threads small').allTextContents()).map(text=>text.split(' · ')[0]).sort(),['● Goal running','● Question','● Review','● Running','● Stopped'].sort());
+  threads=originalThreads;await emit('bridge/threadsChanged',{});
+  await page.waitForFunction(()=>document.querySelectorAll('#threads button').length===4);
   await emit('bridge/disconnected', {});
-  await page.locator('#threads small').filter({ hasText: 'Last seen running' }).nth(3).waitFor();
+  await page.locator('#threads small').filter({ hasText: 'Running' }).nth(3).waitFor();
+  await page.waitForFunction(()=>document.querySelector('#threads button')?.title.startsWith('Last observed'));
+  assert.match(await page.locator('#threads button').first().getAttribute('title'),/Last observed/);
   assert.equal(
     await page
       .locator('#threads small')
       .filter({ hasText: /^● Running ·/ })
       .count(),
-    0
+    4
   );
   threads = threads.map((row) =>
     row.id === 'b' ? { ...row, statusKnown: false, statusObserved: true, statusStale: true } : row
   );
   await emit('bridge/threadsChanged', { statusUnavailableFor: 'b' });
-  await page.locator('#threads small').filter({ hasText: 'Observed working' }).waitFor();
+  await page.locator('#threads small').filter({ hasText: 'Running' }).nth(3).waitFor();
   assert.equal(
     await page
       .locator('#threads small')
       .filter({ hasText: /^● Running ·/ })
       .count(),
-    3
+    4
   );
   threads = threads.map((row) => ({
     ...row,
@@ -358,8 +373,9 @@ try {
     .fill('Keep synthetic follow-up');
   team.workers[0].statusKnown = false;
   await push();
+  await page.waitForFunction(()=>[...document.querySelectorAll('button')].find(button=>button.textContent==='Stop subchat')?.disabled===true);
   await page
-    .getByText('Synthetic worker 1 · Status unavailable (last known running)', { exact: true })
+    .getByText('Synthetic worker 1 · Running', { exact: true })
     .waitFor();
   assert.equal(
     await page.getByRole('button', { name: 'Stop subchat', exact: true }).first().isDisabled(),
@@ -367,7 +383,7 @@ try {
   );
   team.workers[0].statusObserved = true;
   await push();
-  await page.getByText('Synthetic worker 1 · Observed working', { exact: true }).waitFor();
+  await page.getByText('Synthetic worker 1 · Running', { exact: true }).waitFor();
   assert.equal(
     await page.getByRole('button', { name: 'Stop subchat', exact: true }).first().isDisabled(),
     true
@@ -376,8 +392,9 @@ try {
   team.workers[0].statusKnown = true;
   team.workers[0].state = 'queued';
   await push();
+  await page.waitForFunction(()=>[...document.querySelectorAll('button')].find(button=>button.textContent==='Stop subchat')?.disabled===false);
   await page
-    .getByText('Synthetic worker 1 · Running · follow-up queued', { exact: true })
+    .getByText('Synthetic worker 1 · Running', { exact: true })
     .waitFor();
   assert.equal(
     await page.getByRole('button', { name: 'Stop subchat', exact: true }).first().isEnabled(),
@@ -387,7 +404,7 @@ try {
   team.workers[0].activeTurnId = null;
   team.workers[0].statusKnown = true;
   await push();
-  await page.getByText('Synthetic worker 1 · idle', { exact: true }).waitFor();
+  await page.getByText('Synthetic worker 1 · Stopped', { exact: true }).waitFor();
   assert.equal(
     await page
       .getByRole('textbox', { name: 'Follow-up for Synthetic worker 1', exact: true })
@@ -413,7 +430,7 @@ try {
   assert.deepEqual(errors, []);
   await page.locator('#message').fill('Keep this draft during review');
   await emit('turn/completed', {threadId:'a',turn:{id:'safety_pause',status:'failed',error:{codexErrorInfo:'misalignmentPolicyViolation'}}});
-  await page.getByText('Review required', {exact:true}).waitFor();
+  await page.getByText('Review', {exact:true}).waitFor();
   assert.equal(await page.locator('#native-review').isVisible(), true);
   assert.equal(await page.locator('#queue').isDisabled(), true);
   assert.equal(await page.locator('#message').inputValue(), 'Keep this draft during review');

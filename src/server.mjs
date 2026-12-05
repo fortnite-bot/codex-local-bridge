@@ -168,7 +168,7 @@ function publish(event) {
     return;
   }
   if (threadId && /^(?:turn\/(started|completed)|thread\/(queue|goal|status|name)\/|bridge\/(approval|queueChanged|requestResolved|goalChanged|settingsChanged)|serverRequest\/resolved)/.test(event.method)) threadStreams.invalidate(threadId);
-  if (event.method==='bridge/ownerChanged' || /^(?:turn\/(started|completed)|thread\/(started|archived|unarchived|name\/updated|status\/changed))$/.test(event.method)) {
+  if (/^bridge\/(?:ownerChanged|statusesChanged|goalChanged|approval|requestResolved)$/.test(event.method) || /^(?:turn\/(started|completed)|thread\/(started|archived|unarchived|name\/updated|status\/changed|goal\/.*))$/.test(event.method)) {
     for (const client of clients) client.send({method:'bridge/threadsChanged',streamId,revision:stamped.revision,params:event.method==='bridge/ownerChanged'?{statusUnavailableFor:threadId}:{}});
   }
   const visibleItems = ['userMessage','agentMessage','plan','commandExecution','mcpToolCall','fileChange','dynamicToolCall','imageView','collabAgentToolCall'];

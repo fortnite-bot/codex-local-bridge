@@ -46,7 +46,7 @@ const pendingRequests = new PendingRequestsView($('approvals'), {
   send:(request, body) => api(`/api/approvals/${request}`, body), refresh:() => refreshDetail(), notice, requestId:id,dismissals,changed:()=>{homeAttention.render(!state.threadId);renderHeader();}
 });
 async function refreshAttention(){
-  try{const value=await api('/api/attention');$('attention-unavailable').textContent=value.loading?'Checking questions…':'Some chats could not be checked. Reconnecting…';$('attention-unavailable').hidden=Boolean(state.threadId)||!value.incomplete;homeAttention.receive(value,{home:!state.threadId});}
+  try{const value=await api('/api/attention');$('attention-unavailable').textContent=value.loading?'Checking questions…':'Some chats could not be checked. Reconnecting…';$('attention-unavailable').hidden=Boolean(state.threadId)||!value.incomplete;homeAttention.receive(value,{home:!state.threadId});renderThreads();}
   catch{$('attention-unavailable').hidden=Boolean(state.threadId);}
 }
 window.addEventListener('storage',event=>{if(event.key!=='bridge-dismissed-requests')return;dismissals=new RequestDismissals();homeAttention.dismissals=pendingRequests.dismissals=dismissals;homeAttention.render(!state.threadId);renderApprovals();renderHeader();});
@@ -197,7 +197,9 @@ function renderThreads(){
     const button = el('button', `thread${t.id === state.threadId ? ' selected' : ''}`);
     button.append(el('strong', '', t.name || t.preview || 'Untitled chat'));
     const name = t.cwd?.replaceAll('\\', '/').split('/').filter(Boolean).at(-1) || 'Local chat';
-    const activity=threadStatusLabel(t);
+    const group=homeAttention.groups.find(group=>group.threadId===t.id);
+    const activity=threadStatusLabel({...t,questionPending:group?.requests.some(request=>request.question),approvalPending:group?.requests.some(request=>!request.question)});
+    button.title=t.statusStale||t.statusKnown===false?'Last observed activity. Connection status is shown separately.':activity;
     button.append(el('small', '', `${activity?'● '+activity+' · ':''}${name}`));
     button.dataset.id = t.id; button.onclick = () => openThread(t.id); $('threads').append(button);
   }
@@ -284,16 +286,14 @@ function renderHeader() {
   $('workspace-label').textContent = d.thread.cwd;
   const active = Boolean(d.activeTurn), goalActive = d.goal?.status === 'active';
   const observedActive = !d.controlled && Boolean(d.observed?.activeTurn);
-  const questions = (d.approvals || []).filter(a => a.method === 'item/tool/requestUserInput' && !pendingRequests.resolved.has(a.id)&&!pendingRequests.isDismissed(a));
-  const approvals=(d.approvals||[]).some(a=>a.method!=='item/tool/requestUserInput'&&!pendingRequests.resolved.has(a.id)&&!pendingRequests.isDismissed(a));
-  $('run-state').textContent = questions.length ? questions.every(q=>q.status==='queued') ? 'Answer queued' : 'Answer needed' : approvals?'Approval needed':goalActive && d.controlled ? 'Goal running' : active ? streamConnected?'Running':'Last seen running' : observedActive ? 'Observed working'+(d.observed.activity&&d.observed.activity!=='Working'?' · '+d.observed.activity:'') : d.controlled ? 'Ready' : 'Queue available';
+  $('run-state').textContent = threadStatusLabel({...d,approvals:(d.approvals||[]).filter(request=>!pendingRequests.resolved.has(request.id))});
   $('run-state').classList.toggle('running', active || observedActive);
   $('stream-state').textContent = streamConnected ? d.controlled ? 'Live' : 'Live · saved progress' : 'Reconnecting…';
   $('stream-state').classList.toggle('connected', streamConnected);
   $('resume-goal').hidden = !d.controlled || !['paused', 'blocked'].includes(d.goal?.status);
   $('resume-goal').disabled = busy;
   if (review) {
-    $('run-state').textContent = 'Review required';
+    $('run-state').textContent = 'Review';
     $('run-state').classList.remove('running');
     $('resume-goal').hidden = true;
   }
@@ -657,7 +657,7 @@ function receiveEvent(m) {
     if($('devices-dialog').open)deviceViews.refresh().catch(()=>{});
     return;
   }
-  if(m.method==='bridge/attention'){ $('attention-unavailable').textContent='Some chats could not be checked. Reconnecting…';$('attention-unavailable').hidden=Boolean(state.threadId)||!p.incomplete;homeAttention.receive(p,{home:!state.threadId});return;}
+  if(m.method==='bridge/attention'){ $('attention-unavailable').textContent='Some chats could not be checked. Reconnecting…';$('attention-unavailable').hidden=Boolean(state.threadId)||!p.incomplete;homeAttention.receive(p,{home:!state.threadId});renderThreads();return;}
   if(m.method==='bridge/attentionUnavailable'){if(!state.threadId)$('attention-unavailable').hidden=false;return;}
   if (m.method === 'bridge/threadsChanged') { if(p.statusUnavailableFor)staleThreadStatuses(p.statusUnavailableFor);listChanged(); return; }
   if(m.method==='bridge/ownerChanged'){staleThreadStatuses(p.threadId);if(p.threadId===state.threadId){streamConnected=false;renderHeader();}listChanged();return;}

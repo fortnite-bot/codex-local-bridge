@@ -112,10 +112,16 @@ export function promptSegment(entries){
   return {items:entries.slice(0,end),remaining:entries.slice(end),boundary:end>0&&(entries[end-1].item||entries[end-1]).type==='userMessage'};
 }
 
-// A saved start or an expired owner read is never a confirmed running process.
+// Activity and transport freshness are separate. A disconnected view retains
+// its last observed activity; it must not invent a completion or an extra state.
 export function threadStatusLabel(thread){
-  const active=thread.status?.type==='active';
-  if(thread.statusObserved&&active)return 'Observed working';
-  if(thread.statusKnown===false||thread.statusStale)return active?'Last seen running':'Status unavailable';
-  return active?'Running':'';
+  const status=thread.thread?.status||thread.status, flags=status?.activeFlags||[];
+  const latest=thread.turns?.[0];
+  if(thread.reviewRequired||latest?.status==='failed'&&latest.error?.codexErrorInfo==='misalignmentPolicyViolation')return 'Review';
+  const pending=(thread.approvals||[]).filter(request=>!['queued','sending','resolved'].includes(request.status));
+  if(thread.questionPending||flags.includes('waitingOnUserInput')||pending.some(request=>request.method==='item/tool/requestUserInput'))return 'Question';
+  if(thread.approvalPending||flags.includes('waitingOnApproval')||pending.length)return 'Review';
+  if((thread.goal?.status||thread.goalStatus)==='active')return 'Goal running';
+  if(thread.activeTurn||thread.observed?.activeTurn||status?.type==='active')return 'Running';
+  return 'Stopped';
 }

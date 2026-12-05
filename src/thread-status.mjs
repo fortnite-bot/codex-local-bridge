@@ -16,7 +16,9 @@ export class ThreadStatus {
       fileCheckMs = 1000,
       stat = (file) => fs.stat(file),
       activity = () => new RolloutActivity(),
-      evidence = () => ({})
+      evidence = () => ({}),
+      describe = null,
+      changed = null
     } = {}
   ) {
     Object.assign(this, {
@@ -30,11 +32,14 @@ export class ThreadStatus {
       fileCheckMs,
       stat,
       activity,
-      evidence
+      evidence,
+      describe,
+      changed
     });
     this.entries = new Map();
     this.pending = new Map();
     this.filePending = new Map();
+    this.warmQueue = new Set();
   }
   entry(id) {
     let entry = this.entries.get(id);
@@ -64,10 +69,28 @@ export class ThreadStatus {
   notify(event) {
     const p = event.params || {},
       id = p.threadId || p.thread?.id;
+    if (id && /^(?:thread\/goal\/|bridge\/(?:goalChanged|ownerMutation))/.test(event.method)) {
+      const entry = this.entry(id);
+      if (entry) {
+        entry.version++;
+        entry.dirty = true;
+        if (p.goal) entry.summary = { ...entry.summary, goalStatus: p.goal.status };
+      }
+      return;
+    }
     if (!id || !['turn/started', 'turn/completed', 'thread/status/changed'].includes(event.method))
       return;
     const entry = this.entry(id);
     if (!entry) return;
+    if (event.method === 'turn/started')
+      entry.summary = { ...entry.summary, reviewRequired: false };
+    if (event.method === 'turn/completed')
+      entry.summary = {
+        ...entry.summary,
+        reviewRequired:
+          p.turn?.status === 'failed' &&
+          p.turn.error?.codexErrorInfo === 'misalignmentPolicyViolation'
+      };
     entry.version++;
     entry.fileChecked = -Infinity;
     const { active, completed } = this.evidence(id);
@@ -85,7 +108,7 @@ export class ThreadStatus {
       return;
     }
     Object.assign(entry, {
-      status,
+      status: ['active', 'idle'].includes(status.type) ? status : entry.status || status,
       known: ['active', 'idle'].includes(status.type),
       source: 'live',
       checkedAt: this.now(),
@@ -107,7 +130,9 @@ export class ThreadStatus {
         if (thread?.id !== entry.id) throw Error('Thread status unavailable');
         if (this.entries.get(entry.id) !== entry || entry.version !== version) return;
         Object.assign(entry, {
-          status: thread.status,
+          status: ['active', 'idle'].includes(thread.status?.type)
+            ? thread.status
+            : entry.status || thread.status,
           known: ['active', 'idle'].includes(thread.status?.type),
           source: 'owner',
           checkedAt: this.now(),
@@ -119,6 +144,11 @@ export class ThreadStatus {
           entry.signature = null;
           entry.observed = null;
           entry.fileChecked = -Infinity;
+        }
+        if (this.describe) {
+          const summary = await this.describe(entry.id);
+          if (!this.closed && this.entries.get(entry.id) === entry && entry.version === version)
+            entry.summary = { ...entry.summary, ...summary };
         }
       } catch {
         if (this.entries.get(entry.id) === entry && entry.version === version)
@@ -178,7 +208,7 @@ export class ThreadStatus {
         statusSource: 'unavailable'
       };
     const fresh = !entry.dirty && entry.known && this.now() - entry.checkedAt < this.freshMs;
-    let status = entry.status || { type: 'notLoaded' },
+    let status = entry.status || original.status || { type: 'notLoaded' },
       source = entry.source,
       observed = false;
     if (!fresh && entry.observed && 'activeTurn' in entry.observed) {
@@ -190,6 +220,7 @@ export class ThreadStatus {
     }
     return {
       ...original,
+      ...entry.summary,
       status,
       statusKnown: fresh,
       statusStale: !fresh,
@@ -203,6 +234,40 @@ export class ThreadStatus {
           }
         : {})
     };
+  }
+  warm(entries) {
+    if (!this.changed || this.closed) return;
+    for (const entry of entries)
+      // Warming completes this page's initial/event-invalidated observation.
+      // Age alone must not make our own pushed refresh start another sweep.
+      if (entry.dirty || entry.lastAttempt === -Infinity) this.warmQueue.add(entry);
+    if (this.warming || !this.warmQueue.size) return;
+    this.warming = (async () => {
+      let updated = false;
+      while (!this.closed && this.warmQueue.size) {
+        const batch = [...this.warmQueue].slice(0, Math.max(1, this.maxProbes));
+        for (const entry of batch) this.warmQueue.delete(entry);
+        await Promise.all(
+          batch.map(async (entry) => {
+            if (this.entries.get(entry.id) !== entry) return;
+            if (this.pending.has(entry.id)) await this.pending.get(entry.id);
+            else await this.probe(entry);
+            if (entry.path && !entry.known && !this.closed) {
+              if (this.filePending.has(entry.id)) await this.filePending.get(entry.id);
+              else await this.saved(entry);
+            }
+            updated = true;
+          })
+        );
+      }
+      if (updated && !this.closed) this.changed();
+    })().finally(() => {
+      this.warming = null;
+    });
+  }
+  close() {
+    this.closed = true;
+    this.warmQueue.clear();
   }
   async rows(originals) {
     const entries = [...new Map(originals.map((row) => [row.id, row])).values()]
@@ -240,6 +305,8 @@ export class ThreadStatus {
       ...entries.map((entry) => this.filePending.get(entry.id)).filter(Boolean),
       ...saved.map((entry) => this.saved(entry))
     ]);
-    return originals.map((row) => this.project(row, this.entries.get(row.id)));
+    const result = originals.map((row) => this.project(row, this.entries.get(row.id)));
+    this.warm(entries);
+    return result;
   }
 }

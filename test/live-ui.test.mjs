@@ -39,6 +39,8 @@ test('four independently owned chats report running through passive owner reads;
     calls.push({ method, params });
     if (method === 'thread/list')
       return { data: ['a', 'b', 'c', 'd'].map((id) => ({ id, status: { type: 'notLoaded' } })) };
+    if(method==='thread/goal/get')return {goal:null};
+    if(method==='thread/turns/list')return {data:[]};
     assert.equal(method, 'thread/read');
     return {
       thread: {
@@ -69,7 +71,7 @@ test('four independently owned chats report running through passive owner reads;
     (await service.list()).data.map((row) => row.status.type),
     ['active', 'idle', 'active', 'active']
   );
-  assert.ok(calls.every((call) => ['thread/list', 'thread/read'].includes(call.method)));
+  assert.ok(calls.every((call) => ['thread/list', 'thread/read', 'thread/goal/get', 'thread/turns/list'].includes(call.method)));
   assert.ok(
     calls
       .filter((call) => call.method === 'thread/read')
