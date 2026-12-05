@@ -34,6 +34,20 @@ test('an uncertain action is never automatically repeated', async t => {
   await assert.rejects(new Journal(file).run('uncertain_123456789', 'send:t1', {}, action), /may have been delivered/);
   assert.equal(calls,1);
 });
+test('legacy native preflight refusal is reconciled append-only under its original identity, never a transport uncertainty',async t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'codex-bridge-reconcile-'));t.after(()=>removeTestDirectory(dir));
+ const file=path.join(dir,'receipts.jsonl'),j=new Journal(file),id='native_recovery_12345',operation='native-fallback:thread',input={signature:'original'};
+ await assert.rejects(j.run(id,operation,input,async()=>{throw Error('This failed message has unsupported or additional context. Retry it in VS Code to preserve that context.');}));
+ assert.equal(await j.reconcileNativeValidationRejection(id,operation,{signature:'edited'}),false);
+ assert.equal(await j.reconcileNativeValidationRejection(id,operation,input),true);
+ const lines=fs.readFileSync(file,'utf8').trim().split('\n').map(JSON.parse);
+ assert.equal(lines.at(-2).state,'uncertain');assert.equal(lines.at(-1).state,'rejected');
+ assert.equal(lines.at(-1).reconciliation.originalError,lines.at(-2).error);
+ let sends=0;await j.run(id,operation,input,async()=>{sends++;return {status:'queued'};});
+ await new Journal(file).run(id,operation,input,async()=>{sends++;});assert.equal(sends,1);
+ await assert.rejects(j.run('native_transport_123',operation,input,async()=>{throw Error('Connection lost after send');}));
+ assert.equal(await j.reconcileNativeValidationRejection('native_transport_123',operation,input),false);
+});
 
 class FakeRpc extends EventEmitter {
   constructor() { super(); this.epoch=1; this.calls=[]; }

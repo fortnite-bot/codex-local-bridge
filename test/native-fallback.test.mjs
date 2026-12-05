@@ -60,6 +60,18 @@ test('captured native mode must match known thread settings and unsupported perm
   assert.equal((await service.fallbackNative('thread',captured)).status,'queued');
   assert.equal(rpc.calls.filter(call=>call.method==='thread/queue/add').length,1);
 });
+test('a captured standard service tier falls back only while it matches authoritative thread settings',async t=>{
+ const {row,rpc,service}=fixture();t.after(()=>service.dispose());
+ row.submissionOptions={serviceTier:'default'};
+ await assert.rejects(service.fallbackNative('thread',row),/preserve that context/);
+ assert.equal(rpc.calls.length,0);
+ service.settings.set('thread',{serviceTier:'default'});
+ assert.equal((await service.fallbackNative('thread',row)).status,'queued');
+ assert.equal(rpc.calls.filter(c=>c.method==='thread/queue/add').length,1);
+ service.settings.set('thread',{serviceTier:'priority'});
+ await assert.rejects(service.fallbackNative('thread',row),/preserve that context/);
+ assert.equal(rpc.calls.filter(c=>c.method==='thread/queue/add').length,1);
+});
 
 test('a captured mode change during fallback history reads is refused before adding the input',async t=>{
   const {row,rpc,service}=fixture();t.after(()=>service.dispose());

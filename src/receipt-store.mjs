@@ -43,7 +43,15 @@ export function readReceiptFile(file, { cipher, plaintext } = {}) {
       !/^[a-f0-9]{64}$/.test(record.fingerprint) ||
       typeof record.operation !== 'string' ||
       !record.operation ||
-      !['pending', 'complete', 'uncertain'].includes(record.state)
+      !['pending', 'complete', 'uncertain', 'rejected'].includes(record.state)
+    )
+      throw damaged(line);
+    if (
+      record.state === 'rejected' &&
+      (!record.operation.startsWith('native-fallback:') ||
+        record.reconciliation?.kind !== 'local-validation-before-backend' ||
+        record.reconciliation.previousState !== 'uncertain' ||
+        typeof record.reconciliation.originalError !== 'string')
     )
       throw damaged(line);
     const previous = entries.get(record.id);

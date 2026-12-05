@@ -354,9 +354,11 @@ export class BridgeService extends EventEmitter {
           ...this.settings.get(id),
           ...(resumed.collaborationMode ? { collaborationMode: resumed.collaborationMode } : {}),
           ...(resumed.model ? { model: resumed.model } : {}),
-          ...(resumed.reasoningEffort !== undefined ? { effort: resumed.reasoningEffort } : {})
+          ...(resumed.reasoningEffort !== undefined ? { effort: resumed.reasoningEffort } : {}),
+          ...(resumed.serviceTier !== undefined ? { serviceTier: resumed.serviceTier } : {})
         });
       this.subscribed.set(id, this.rpc.epochFor?.(id) ?? this.rpc.epoch);
+      this.emit('event', { method: 'bridge/settingsChanged', params: { threadId: id } });
     } catch (e) {
       if (/active writer|another app|writer lock/i.test(e.message))
         throw new HttpError(
@@ -822,12 +824,15 @@ export class BridgeService extends EventEmitter {
     const nativeControls =
       this.config.nativeQueueControls !== false &&
       !!scope &&
-      this.editorHosts.status(scope.file).writable &&
-      !(await this.editorQueue.failed(id)).length &&
-      !scope.ids.some((value) => this.nativeFallbackIds.has(value));
+      this.editorHosts.status(scope.file).writable;
+    const failedIds = new Set(((await this.editorQueue?.failed?.(id)) || []).map((row) => row.id));
+    const handoffPending =
+      failedIds.size > 0 || scope?.ids.some((value) => this.nativeFallbackIds.has(value));
     const nativeView =
         this.config.nativeServerQueue === true ? this.editorHosts?.serverQueueStatus?.(id) : null,
-      local = native.filter((q) => !this.nativeFallbackIds.has(q.clientUserMessageId)),
+      local = native
+        .filter((q) => !this.nativeFallbackIds.has(q.clientUserMessageId))
+        .map((q) => ({ ...q, nativeFailure: failedIds.has(q.clientUserMessageId) })),
       external = result.data || [];
     // The verified native coordinator displays server entries before its local
     // composer entries. Keep that same group order once attachment is observed.
@@ -839,7 +844,8 @@ export class BridgeService extends EventEmitter {
     const controlledRows = queueControls(rows, {
       nativeControls,
       nativeDispatch,
-      nativeRevision: scope?.revision
+      nativeRevision: scope?.revision,
+      nativeReorder: !handoffPending
     });
     return {
       data: controlledRows.map((q) => ({
@@ -849,7 +855,11 @@ export class BridgeService extends EventEmitter {
         ...(q.source ? { source: q.source } : {}),
         input: this.publicItem(id, { id: q.id, type: 'userMessage', content: q.input }).content,
         ...(q.source === 'editor'
-          ? { nativeControls, nativeDispatch, ...(scope ? { nativeRevision: scope.revision } : {}) }
+          ? {
+              nativeControls: nativeControls && !q.nativeFailure,
+              nativeDispatch: nativeDispatch && !q.nativeFailure,
+              ...(scope ? { nativeRevision: scope.revision } : {})
+            }
           : {})
       })),
       nextCursor: result.nextCursor || null,
@@ -921,6 +931,28 @@ export class BridgeService extends EventEmitter {
     }
   }
 
+  preflightNativeFallback(id, row) {
+    const options = row.submissionOptions;
+    const serverDefaults =
+      options?.permissionSelection?.kind === 'server-default' &&
+      Object.keys(options.permissionSelection).length === 1 &&
+      options.permissionProfileId == null;
+    if (
+      options?.shouldSendPermissionOverrides ||
+      options?.permissionProfileId != null ||
+      (options?.permissionSelection != null && !serverDefaults) ||
+      (options?.usePermissionSelection && !serverDefaults)
+    )
+      throw new HttpError(
+        409,
+        'Retry this message in VS Code to preserve its permission selection.'
+      );
+    return nativeFallbackInput(row, {
+      collaborationMode: this.settings.get(id)?.collaborationMode,
+      serviceTier: this.settings.get(id)?.serviceTier
+    });
+  }
+
   async fallbackNative(id, row) {
     return this.withQueue(id, () => this.fallbackNativeLocked(id, row));
   }
@@ -978,24 +1010,7 @@ export class BridgeService extends EventEmitter {
     checkId(row.id);
     if (this.disposed)
       throw new HttpError(503, 'The Bridge connection changed. Refresh before retrying.');
-    const options = row.submissionOptions;
-    const serverDefaults =
-      options?.permissionSelection?.kind === 'server-default' &&
-      Object.keys(options.permissionSelection).length === 1 &&
-      options.permissionProfileId == null;
-    if (
-      options?.shouldSendPermissionOverrides ||
-      options?.permissionProfileId != null ||
-      (options?.permissionSelection != null && !serverDefaults) ||
-      (options?.usePermissionSelection && !serverDefaults)
-    )
-      throw new HttpError(
-        409,
-        'Retry this message in VS Code to preserve its permission selection.'
-      );
-    const input = nativeFallbackInput(row, {
-      collaborationMode: this.settings.get(id)?.collaborationMode
-    });
+    const input = this.preflightNativeFallback(id, row);
     const existing = await this.rpc.request('thread/queue/list', { threadId: id, limit: 100 });
     const queued = existing.data.find((q) => q.clientUserMessageId === row.id);
     if (queued) {
@@ -1040,7 +1055,7 @@ export class BridgeService extends EventEmitter {
       if (error.code !== 'other_owner') throw error;
     }
     // Reads can race a mode change; validate again immediately before submission.
-    nativeFallbackInput(row, { collaborationMode: this.settings.get(id)?.collaborationMode });
+    this.preflightNativeFallback(id, row);
     if (
       row.submissionOptions?.collaborationMode?.mode === 'plan' &&
       this.settings.get(id)?.collaborationMode?.mode !== 'plan'
@@ -1352,9 +1367,12 @@ export class BridgeService extends EventEmitter {
           'The queue changed in VS Code. Refresh before editing.',
           'native_queue_conflict'
         );
+      const failed = await this.editorQueue.failed(id);
       if (
-        scope.ids.some((value) => this.nativeFallbackIds.has(value)) ||
-        (await this.editorQueue.failed(id)).length
+        this.nativeFallbackIds.has(rawId) ||
+        failed.some((row) => row.id === rawId) ||
+        (body.action === 'reorder' &&
+          (scope.ids.some((value) => this.nativeFallbackIds.has(value)) || failed.length))
       )
         throw new HttpError(
           409,

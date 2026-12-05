@@ -28,9 +28,9 @@ class NativeQueueHost {
       return contract.continueNativeReview(native,request);
     },{mutating:true});
   }
-  constructor({queuePath,SessionClass,timeoutMs=30000,loadImages}){
+  constructor({queuePath,SessionClass,timeoutMs=30000,loadImages,admissionReadyMs=1000}){
     if(typeof queuePath!=='string'||!path.isAbsolute(queuePath)||path.basename(queuePath)!=='queued-follow-ups.json')throw error('Invalid native queue profile.');
-    this.queuePath=path.resolve(queuePath).replaceAll('\\','/').toLowerCase();this.discovery=new NativeDiscovery({queuePath:this.queuePath,SessionClass,timeoutMs});this.timeoutMs=timeoutMs;this.loadImages=loadImages;this.admissionTail=null;
+    this.queuePath=path.resolve(queuePath).replaceAll('\\','/').toLowerCase();this.discovery=new NativeDiscovery({queuePath:this.queuePath,SessionClass,timeoutMs});this.timeoutMs=timeoutMs;this.loadImages=loadImages;this.admissionReadyMs=admissionReadyMs;this.admissionTail=null;
   }
   close(){this.detachServerQueue();this.closed=true;this.nativePromise=null;this.native=null;this.discovery.close();}
   serverInterface(native){
@@ -155,8 +155,26 @@ class NativeQueueHost {
     tail.then(()=>{if(this.admissionTail===tail)this.admissionTail=null;});
     return operation;
   }
+  async beforeNativeAdmission(promise){
+    let timer;
+    try{return await Promise.race([promise,new Promise((_resolve,reject)=>{timer=setTimeout(()=>reject(error('Native queue initialization is busy; no message was admitted.','native_queue_busy')),this.admissionReadyMs??1000);timer.unref();})]);}
+    finally{clearTimeout(timer);}
+  }
+  async requireNativeInputHistory(native,threadId){
+    this.validate(native);
+    this.inputHistoryUnsupported??=new Set();
+    if(this.inputHistoryUnsupported.has(threadId))throw error('Native queue preparation is unavailable; use the existing server queue.','native_queue_unsupported');
+    try{await this.beforeNativeAdmission(native.manager.sendRequest('thread/items/list',{threadId,limit:1,sortDirection:'desc'}));}
+    catch(failure){
+      if(failure?.code===-32601&&/thread\/items\/list.*(?:not supported|unknown method)/i.test(failure.message)){
+        this.inputHistoryUnsupported.add(threadId);
+        throw error('Native queue preparation is unavailable; use the existing server queue.','native_queue_unsupported');
+      }
+      throw error('Native queue preparation could not be verified before admission.','native_queue_unavailable',503);
+    }
+    this.validate(native);
+  }
   async admitNative(native,request,readImages){
-      await native.coordinator.executionReady;
       const methods=this.admissionInterface(native);if(!methods)throw error('Native queue admission is unavailable.');
       const {manager,coordinator,locks}=native;
       const owner=()=>{
@@ -166,7 +184,9 @@ class NativeQueueHost {
         return nativeDefaults(methods.dispatch.conversation.call(manager,request.threadId),methods.cwd.call(manager,request.threadId));
       };
       owner();
-      let rows=JSON.parse(await this.readRows(native,request.threadId));
+      await this.requireNativeInputHistory(native,request.threadId);
+      await this.beforeNativeAdmission(native.coordinator.executionReady);
+      let rows=JSON.parse(await this.beforeNativeAdmission(this.readRows(native,request.threadId)));
       const existing=rows.find(row=>row?.id===request.id);
       if(existing){
         if(existing.context?.prompt!==request.text||JSON.stringify((existing.context.imageAttachments||[]).map(image=>image.id))!==JSON.stringify(request.attachments))throw error('That message identity is already in use.','native_queue_conflict');
@@ -252,7 +272,6 @@ class NativeQueueHost {
   async mutate(request){
     validateQueueRequest(request);
     return this.withNative(async native=>{
-      await native.coordinator.executionReady;
       const json=await this.readRows(native,request.threadId);
       if(revision(json)!==request.expectedRevision)throw error('The queue changed in VS Code. Refresh it before editing.','native_queue_conflict');
       const {expectedRevision,...operation}=request;operation.expectedJson=json;

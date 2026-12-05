@@ -32,7 +32,16 @@ export class NativeQueueFallback {
         await this.accept(id,row,previous.result,service);continue;
       }
       if(service.pausedQueues?.has(id))continue;
-      if(previous)continue;
+      if(previous){
+        if(previous.state!=='rejected'){
+          if(typeof service.preflightNativeFallback!=='function'||typeof this.journal.reconcileNativeValidationRejection!=='function')continue;
+          service.preflightNativeFallback(id,row);
+          if(!await this.journal.reconcileNativeValidationRejection(requestId,'native-fallback:'+id,{signature}))continue;
+        }
+      }
+      // Local context validation cannot submit anything. Keep it outside the
+      // delivery journal so a known refusal does not become an uncertain send.
+      service.preflightNativeFallback?.(id,row);
       const result=await this.journal.run(requestId,'native-fallback:'+id,{signature},()=>service.fallbackNative(id,row),{surface:'native_queue_failure'});
       await this.accept(id,row,result,service);
     }

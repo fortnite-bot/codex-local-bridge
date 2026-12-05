@@ -43,7 +43,7 @@ const refuse = () => {
 
 // This is a preservation contract, not a blacklist of known attachment names.
 // New upstream semantic fields must be reviewed before they can be flattened.
-export function nativeFallbackInput(row, { collaborationMode } = {}) {
+export function nativeFallbackInput(row, { collaborationMode, serviceTier } = {}) {
   if (!record(row) || Object.keys(row).some((key) => !rowFields.has(key))) refuse();
   if (
     row.submissionOptions != null &&
@@ -61,7 +61,12 @@ export function nativeFallbackInput(row, { collaborationMode } = {}) {
     row.submissionOptions.executionHostId !== 'local'
   )
     refuse();
-  if (row.submissionOptions?.serviceTier != null) refuse();
+  if (
+    row.submissionOptions?.serviceTier != null &&
+    row.submissionOptions.serviceTier !== serviceTier &&
+    !(row.submissionOptions.serviceTier === 'default' && serviceTier === null)
+  )
+    refuse();
   if (
     row.submissionOptions?.collaborationMode != null &&
     !isDeepStrictEqual(row.submissionOptions.collaborationMode, collaborationMode)

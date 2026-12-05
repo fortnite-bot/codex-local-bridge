@@ -1,6 +1,6 @@
 export interface QueueReceipt {
   id?: string;
-  state: 'pending' | 'complete' | 'uncertain';
+  state: 'pending' | 'complete' | 'uncertain' | 'rejected';
   operation?: string;
   at?: string;
   requestedAt?: string;
@@ -26,6 +26,7 @@ export interface QueueControlCapabilities {
   nativeControls?: boolean;
   nativeDispatch?: boolean;
   nativeRevision?: string;
+  nativeReorder?: boolean;
 }
 export type QueueMethod =
   'thread/queue/list' | 'thread/queue/start' | 'thread/turns/list' | 'thread/loaded/list';
