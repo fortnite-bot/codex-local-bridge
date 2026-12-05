@@ -66,6 +66,8 @@ Fallback uses an explicit supported-shape contract. Unknown row, context, photo 
 
 ## Drafts, questions, and approvals
 
+Model and reasoning selectors read the selected thread owner’s current model catalogue, including supported effort levels. Changes use native `thread/settings/update` for subsequent turns and preserve collaboration mode, existing mode instructions, permissions and service tier. A revision check rejects selections opened before a newer editor setting. No running turn is interrupted, and stored queue entries are not rewritten. If an entry needs recovery under its captured mode, retain or restore those settings before retrying it.
+
 The chat list and open-chat header use **Goal running**, **Running**, **Review**, **Question**, or **Stopped**. Reviews and questions take priority over work indicators. Connection freshness is separate: a reconnect retains the last observed activity, with stale observations identified in the row tooltip, rather than inventing a stop or replacing activity with “Unavailable.” Unopened or inactive chats default to Stopped until activity is observed. Visible rows are checked in bounded background batches and updated through the existing live connection.
 
 Opening a chat imports a supported VS Code text draft once into an empty composer. Later native updates do not overwrite phone edits. An existing Bridge draft takes precedence, including an intentionally cleared draft. Unsupported native context or attachments stay in VS Code. **Use text on phone** remains available for an explicit copy into an empty composer. Background saves when hiding the tab leave typing and focus available when you return. Edits made while a save is in progress stay pending and are saved when you leave the chat.

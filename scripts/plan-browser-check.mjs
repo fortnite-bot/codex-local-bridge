@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { chromium, webkit } from 'playwright';
 import { SecureChannel } from '../public/channel-crypto.js';
 import { assets, assetContents, buildId } from '../src/assets.mjs';
+import {modelSettingsRevision} from '../src/model-settings.mjs';
 
 // Actual application assets and encrypted transport; all conversation data is synthetic.
 const browser = process.argv.includes('--webkit')
@@ -27,6 +28,9 @@ try {
     proposed = false,
     phase = 0;
   const actions = [];
+  let chosenModel='synthetic-sol',chosenEffort='high';
+  const models=[['synthetic-sol','Sol fixture',['low','high','xhigh']],['synthetic-astra','Astra fixture',['low','high','ultra']],['synthetic-luna','Luna fixture',['low','high']]].map(([model,displayName,efforts])=>({model,displayName,defaultReasoningEffort:'low',supportedReasoningEfforts:efforts.map(reasoningEffort=>({reasoningEffort,description:reasoningEffort+' description'}))}));
+  const settings=()=>({model:chosenModel,effort:chosenEffort,collaborationMode:{mode:plan?'plan':'default',settings:{model:chosenModel,reasoning_effort:chosenEffort,developer_instructions:null}}});
   page.on('pageerror', (error) => errors.push(error.message));
   const thread = { id: 'fixture', name: 'Plan mode fixture', cwd: 'fixture' },
     detail = () => ({
@@ -34,7 +38,8 @@ try {
       controlled: true,
       activeTurn,
       goal: null,
-      settings: { collaborationMode: { mode: plan ? 'plan' : 'default' } },
+      settings: settings(),
+      modelSettingsRevision:modelSettingsRevision(settings()),
       items:
         plan && proposed
           ? [
@@ -104,8 +109,18 @@ try {
       }
       if (frame.path === '/api/threads/fixture/settings') {
         actions.push(frame);
+        if(frame.body.model){
+          assert.equal(frame.body.expectedRevision,modelSettingsRevision(settings()));
+          chosenModel=frame.body.model;chosenEffort=frame.body.effort;await push();
+          return send({id:frame.id,result:{model:chosenModel,effort:chosenEffort}});
+        }
         plan = frame.body.planMode;
         return send({ id: frame.id, result: { planMode: plan } });
+      }
+      if(frame.path==='/api/models?threadId=fixture'||frame.path==='/api/models')return send({id:frame.id,result:{data:models,nextCursor:null}});
+      if(frame.path==='/api/threads'&&frame.body){
+        actions.push(frame);chosenModel=frame.body.model;chosenEffort=frame.body.effort;plan=frame.body.planMode;proposed=false;activeTurn={id:'first-new-turn',status:'inProgress'};
+        return send({id:frame.id,result:{threadId:'fixture'}});
       }
       if (frame.path === '/api/threads/fixture/implement-plan') {
         actions.push(frame);
@@ -212,6 +227,43 @@ try {
   assert.equal(await page.evaluate(() => document.activeElement?.id), 'message');
   assert.equal(await page.locator('#message').inputValue(), 'Unsent changes kept');
   assert.equal(actions.length, 2, 'Revising never sends an answer or drops a draft');
+  await page.setViewportSize({width:390,height:844});
+  await page.locator('#model-options').click();await page.locator('#model-select').waitFor({state:'visible'});
+  await page.waitForFunction(()=>!document.getElementById('model-select').disabled);
+  assert.deepEqual(await page.locator('#model-select option').allTextContents(),['Sol fixture','Astra fixture','Luna fixture']);
+  assert.equal(await page.locator('#effort-select').inputValue(),'high');
+  await page.locator('#model-select').selectOption('synthetic-astra');await page.locator('#effort-select').selectOption('ultra');
+  await page.locator('#model-select').selectOption('synthetic-luna');
+  assert.equal(await page.locator('#effort-select option[value="ultra"]').count(),0,'Effort choices follow the selected model');
+  assert.equal(await page.locator('#effort-select').inputValue(),'low');
+  await page.locator('#cancel-model').click();assert.equal(actions.length,2,'Cancel must not change native settings');
+  await page.locator('#model-options').click();await page.waitForFunction(()=>!document.getElementById('model-select').disabled);
+  await page.locator('#model-select').selectOption('synthetic-astra');await page.locator('#effort-select').selectOption('ultra');
+  await page.locator('#apply-model').click();await page.locator('#model-dialog').waitFor({state:'hidden'});
+  await page.waitForFunction(()=>document.getElementById('model-options').textContent==='Astra fixture · Ultra');
+  assert.equal(actions.at(-1).body.model,'synthetic-astra');assert.equal(actions.at(-1).body.effort,'ultra');
+  assert.equal(plan,true,'Changing model keeps Plan mode');assert.equal(await page.locator('#message').inputValue(),'Unsent changes kept');
+  chosenModel='synthetic-luna';chosenEffort='low';await push();
+  await page.waitForFunction(()=>document.getElementById('model-options').textContent==='Luna fixture · Low');
+  await page.locator('#model-options').click();await page.waitForFunction(()=>!document.getElementById('model-select').disabled);
+  chosenEffort='high';await push();await page.waitForFunction(()=>document.getElementById('model-error').textContent.includes('Settings changed in Codex'));
+  assert.equal(await page.locator('#apply-model').isDisabled(),true,'A stale open picker cannot overwrite an editor change');
+  await page.locator('#cancel-model').click();
+  await page.locator('#model-options').click();await page.waitForFunction(()=>!document.getElementById('model-select').disabled);
+  assert.equal(await page.locator('#model-select').inputValue(),'synthetic-luna');assert.equal(await page.locator('#effort-select').inputValue(),'high');
+  await page.locator('#cancel-model').click();
+  for(const size of [{width:390,height:844},{width:390,height:404},{width:844,height:390}]){
+    await page.setViewportSize(size);
+    assert.equal(await page.locator('.composer-toolbar').evaluate(node=>node.scrollWidth<=node.clientWidth),true,'Model selector fits the phone toolbar');
+  }
+  assert.equal(requests.filter(path=>path.startsWith('/api/models')).length,0,'Model controls reuse the live encrypted socket');
+  await page.locator('#back').click();await page.locator('#chat').waitFor({state:'hidden'});
+  await page.locator('#new-chat').click();await page.waitForFunction(()=>document.querySelectorAll('#new-model-select option').length===4);
+  await page.locator('#new-model-select').selectOption('synthetic-astra');await page.locator('#new-effort-select').selectOption('ultra');
+  await page.locator('#first-message').fill('Synthetic first request');await page.locator('#new-plan-mode').check();
+  await page.locator('#create').click();await page.locator('#new-dialog').waitFor({state:'hidden'});
+  assert.equal(actions.at(-1).path,'/api/threads');assert.equal(actions.at(-1).body.model,'synthetic-astra');assert.equal(actions.at(-1).body.effort,'ultra');assert.equal(actions.at(-1).body.planMode,true);
+  console.log('PASS Dynamic native model/effort options, cancel without writes, Plan and draft preservation, editor-to-phone sync and stale selection guards on iPhone-sized layouts.');
   assert.deepEqual(errors, []);
   assert.equal(sockets, 1);
   console.log(

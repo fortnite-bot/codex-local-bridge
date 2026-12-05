@@ -6,6 +6,7 @@ import {uploadImage,imageLimit,configureUploadStorage,readUploadedImage} from '.
 import { ROOT, RUNTIME, loadConfig, secrets, readCredential, delay } from './config.mjs';
 import { connectBackend } from './backend.mjs';
 import { BridgeService, checkId, limitOutput } from './service.mjs';
+import {nativeModels} from './model-settings.mjs';
 import { HttpError, Journal } from './journal.mjs';
 import { MessageScheduler, DEFAULT_TIME_ZONE } from './scheduler.mjs';
 import { ThreadStreams } from './thread-streams.mjs';
@@ -313,8 +314,7 @@ async function dispatchAction(req, method, url, getBody) {
   }
   if (url.pathname === '/api/threads' && method === 'GET') return await service.list(url.searchParams.get('cursor'), url.searchParams.get('search'));
   if (url.pathname === '/api/models' && method === 'GET') {
-    const result = await rpc.request('model/list', {});
-    return result;
+    return nativeModels(rpc,url.searchParams.get('threadId')||undefined);
   }
   const tool = /^\/api\/threads\/([a-zA-Z0-9_-]+)\/tools\/(saved-row-\d+)$/.exec(url.pathname);
   if (tool && method === 'GET') {
@@ -365,7 +365,7 @@ async function dispatchAction(req, method, url, getBody) {
     else if (match?.[2] === 'send') { operation = `send:${match[1]}`; action = () => service.send(match[1], b); }
     else if (match?.[2] === 'queue') { operation = `queue:${match[1]}`; action = () => service.changeQueued(match[1],b); }
     else if (match?.[2] === 'goal') {operation='goal:'+match[1];action=()=>service.goal(match[1],b);}
-    else if (match?.[2] === 'settings') {operation='settings:'+match[1];action=()=>service.setPlanMode(match[1],b.planMode);}
+    else if (match?.[2] === 'settings') {operation='settings:'+match[1];action=()=>('model' in b||'effort' in b)?service.setModelSettings(match[1],b):service.setPlanMode(match[1],b.planMode);}
     else if (match?.[2] === 'implement-plan') {operation='implement-plan:'+match[1];action=()=>service.implementPlan(match[1],b);}
     else if (match?.[2] === 'archive') {operation='archive:'+match[1];action=()=>service.archive(match[1]);}
     else if (match?.[2] === 'stop') { operation = `stop:${match[1]}`; action = () => service.stop(match[1], b.turnId); }

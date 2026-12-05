@@ -25,6 +25,8 @@ Already using the PowerShell/source-managed version? Keep the existing installat
 
 Open the saved private link and choose a conversation. **Send** starts a response; **Queue** adds the next instruction; **Steer** changes a running response when available; **Stop** interrupts it. Questions and approvals appear in the same view. VS Code remains your main editor.
 
+Use **Model & reasoning** beside the message box to choose a model and its supported reasoning effort. The list comes from Codex. Apply changes for new responses; current work keeps running, and existing queued messages keep their saved settings. Plan mode stays selected when you change models.
+
 Ask Codex explicitly to use `bridge-supervisor` to start real subchats. Its team and streamed subchat output appear automatically in the conversation.
 
 To attach an image, copy an image or screenshot and paste into the message box with **Ctrl+V** (**⌘V** on Mac). The preview appears beside your draft; you can remove it before sending. The photo picker remains available. Attach up to four images per message.

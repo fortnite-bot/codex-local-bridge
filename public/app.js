@@ -6,6 +6,7 @@ import {imageDrafts} from './attachments.js';
 import {RequestDismissals,HomeAttention} from './attention.js';
 import {localScheduleValue,scheduleMaximum,creditsResetTime,suggestedScheduleZone,scheduleZones} from './schedule-time.js';
 import {sessionControls} from './session-controls.js';
+import {installModelControls} from './model-controls.js';
 import {mobileLayout,fitPhoneViewport} from './viewport.js';
 import {toolCard} from './tool-card.js';
 import { LiveSocket } from './live-socket.js';
@@ -19,6 +20,7 @@ import { closeComposerOptions, renderComposer, wireComposer, wireUsage } from '.
 const $ = id => document.getElementById(id);
 let state = { threadId: null, detail: null, threads: [], nextCursor: null, status: null, historyCursor: null };
 const updateNativeReview = installNativeReview(() => state.detail,api,refreshDetail);
+const modelControls=installModelControls({api,getDetail:()=>state.detail,refresh:refreshDetail,notice,requestId:()=>id()});
 let socket, fallback, reconnectTimer, searchTimer, busy = false, noticeTimer, renderFrame;
 let viewGeneration = 0, loadingHistory = false, historyPaged = false, threadListVersion = 0;
 const dirtyItems = new Set();
@@ -278,6 +280,7 @@ function renderHeader() {
   updateNativeReview();
   $('native-review').hidden = !review;
   renderSessionControls(d);
+  modelControls.render(d);
   renderComposer(d, busy, Boolean(stopping && stopping.threadId === state.threadId && stopping.turnId === (d?.activeTurn?.id || null)));
   if (!d) { $('stop').hidden = true; $('resume-goal').hidden = true; $('native-draft').hidden = true; return; }
   $('chat-title').textContent = d.thread.name || d.thread.preview || 'Local chat';
@@ -471,12 +474,12 @@ $('use-native-draft').onclick=()=>{
   if($('message').value.trim()){notice('Your phone draft is already filled. Clear it before copying the VS Code draft.',true);return;}
   $('message').value=draft.text;$('message').dispatchEvent(new Event('input',{bubbles:true}));$('message').focus();
 };
-function newChat() { $('new-dialog').showModal(); $('first-message').focus(); }
+function newChat() { $('new-dialog').showModal(); modelControls.prepareNew(); $('first-message').focus(); }
 $('new-chat').onclick = newChat; $('empty-new').onclick = newChat; $('cancel-new').onclick = () => $('new-dialog').close();
 $('create-form').addEventListener('submit', async e => {
   e.preventDefault(); if (busy) return; busy = true; $('create').disabled = true;
   try {
-    const result = await api('/api/threads', { requestId: id(), workspace: $('workspace').value, title: $('title').value, text: $('first-message').value, planMode:$('new-plan-mode').checked });
+    const result = await api('/api/threads', { requestId: id(), workspace: $('workspace').value, title: $('title').value, text: $('first-message').value, planMode:$('new-plan-mode').checked,...modelControls.newSelection() });
     $('new-dialog').close(); $('title').value = ''; $('first-message').value = ''; $('new-plan-mode').checked=false; await openThread(result.threadId); notice('Started on your PC.');
   } catch (e) {
     if (e.threadId) { $('new-dialog').close(); await openThread(e.threadId); }

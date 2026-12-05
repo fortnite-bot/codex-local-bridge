@@ -22,6 +22,7 @@ import fs from 'node:fs/promises';
 import { nativeFallbackInput } from './native-fallback-input.mjs';
 import { queueControls, inputRevision, editableQueueText } from './queue-controls.mjs';
 import { nativeReviewOwner, validateReviewRequest } from './native-review.mjs';
+import { nativeModels, modelSettingsRevision, selectedModelSettings } from './model-settings.mjs';
 
 const textInput = (text) => [{ type: 'text', text, text_elements: [] }];
 export function limitOutput(value) {
@@ -575,6 +576,7 @@ export class BridgeService extends EventEmitter {
       nativeDraft: this.editorDrafts?.read(id) || null,
       goal: goalReply.goal || null,
       settings: this.settings.get(id) || null,
+      modelSettingsRevision: modelSettingsRevision(this.settings.get(id)),
       turns: turns.data,
       historyView: history.historyView,
       items: entries.map((entry) =>
@@ -896,7 +898,7 @@ export class BridgeService extends EventEmitter {
     };
   }
 
-  async create({ workspace, title, text, model, planMode = false }, { onCreated } = {}) {
+  async create({ workspace, title, text, model, effort, planMode = false }, { onCreated } = {}) {
     checkText(text);
     if (typeof planMode !== 'boolean') throw new HttpError(400, 'Choose a plan mode.');
     if (
@@ -909,12 +911,26 @@ export class BridgeService extends EventEmitter {
       (w) => path.resolve(w).toLowerCase() === path.resolve(String(workspace || '')).toLowerCase()
     );
     if (!cwd) throw new HttpError(400, 'Choose a configured workspace.');
+    let selection;
+    if (model || effort !== undefined) {
+      const catalogue = await nativeModels(this.rpc);
+      selection = selectedModelSettings(
+        {
+          model,
+          effort:
+            effort ?? catalogue.data.find((row) => row.model === model)?.defaultReasoningEffort,
+          expectedRevision: modelSettingsRevision(null)
+        },
+        null,
+        catalogue
+      );
+    }
     const started = await this.rpc.request('thread/start', {
       cwd,
       sandbox: 'workspace-write',
       approvalPolicy: 'on-request',
       historyMode: 'paginated',
-      ...(model ? { model: String(model).slice(0, 100) } : {})
+      ...(selection ? { model: selection.model } : {})
     });
     const id = started.thread.id;
     this.subscribed.set(id, this.rpc.epoch);
@@ -927,12 +943,19 @@ export class BridgeService extends EventEmitter {
           threadId: id,
           name: title.trim().slice(0, 160)
         });
+      this.settings.set(id, {
+        ...this.settings.get(id),
+        model: started.model || model,
+        effort: started.reasoningEffort ?? null,
+        ...(started.collaborationMode ? { collaborationMode: started.collaborationMode } : {})
+      });
+      if (selection) {
+        const saved = this.settings.get(id);
+        await this.rpc.request('thread/settings/update', { threadId: id, ...selection });
+        if (this.settings.get(id) === saved) this.settings.set(id, { ...saved, ...selection });
+      }
       let collaborationMode;
       if (planMode) {
-        this.settings.set(id, {
-          model: started.model,
-          effort: started.reasoningEffort
-        });
         collaborationMode = await this.setPlanMode(id, true, { returnMode: true });
       }
       const result = await this.rpc.request('turn/start', {
@@ -1543,6 +1566,19 @@ export class BridgeService extends EventEmitter {
     this.threadStatuses.notify({ method: 'bridge/goalChanged', params: { threadId: id } });
     this.emit('event', { method: 'bridge/goalChanged', params: { threadId: id } });
     return { threadId: id, status: body.action };
+  }
+
+  async setModelSettings(id, body) {
+    checkId(id);
+    const catalogue = await nativeModels(this.rpc, id);
+    selectedModelSettings(body, this.settings.get(id), catalogue);
+    await this.attach(id);
+    const saved = this.settings.get(id);
+    const update = selectedModelSettings(body, saved, catalogue);
+    await this.rpc.request('thread/settings/update', { threadId: id, ...update });
+    if (this.settings.get(id) === saved) this.settings.set(id, { ...saved, ...update });
+    this.emit('event', { method: 'bridge/settingsChanged', params: { threadId: id } });
+    return { model: update.model, effort: update.effort };
   }
 
   async setPlanMode(id, enabled, { returnMode = false } = {}) {
