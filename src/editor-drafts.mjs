@@ -159,8 +159,52 @@ export class EditorDrafts extends EventEmitter {
     this.files = new Map();
     this.watchers = new Map();
     this.timers = new Map();
+    this.readFailures = new Set();
+    this.watchFailures = new Set();
+    this.discoveryFailures = new Set();
+    this.reconciling = 0;
+    this.pendingChanges = new Set();
     this.closed = false;
     this.discover(files);
+  }
+  notifyChanged(id) {
+    if (this.reconciling) this.pendingChanges.add(id);
+    else this.emit('changed', id);
+  }
+  notifyDrafts() {
+    const ids = new Set();
+    for (const state of this.files.values()) for (const id of state.drafts.keys()) ids.add(id);
+    for (const id of ids) this.notifyChanged(id);
+  }
+  markStale(directory) {
+    const firstFailure = !this.watchFailures.has(directory);
+    this.watchFailures.add(directory);
+    if (firstFailure) this.notifyDrafts();
+  }
+  isStale(file) {
+    // Any unknown profile may hold this same chat with additional context.
+    // A readable selected caption cannot establish uniqueness on its own.
+    return (
+      this.closed ||
+      this.reconciling > 0 ||
+      this.readFailures.size > 0 ||
+      this.watchFailures.size > 0 ||
+      this.discoveryFailures.size > 0 ||
+      !this.watchers.has(path.dirname(file))
+    );
+  }
+  status() {
+    return {
+      state:
+        this.closed ||
+        this.reconciling > 0 ||
+        this.readFailures.size ||
+        this.watchFailures.size ||
+        this.discoveryFailures.size ||
+        [...this.files.keys()].some((file) => this.isStale(file))
+          ? 'stale'
+          : 'ready'
+    };
   }
   watchDirectory(directory, callback) {
     if (this.watchers.has(directory) || !fs.existsSync(directory)) return;
@@ -171,53 +215,85 @@ export class EditorDrafts extends EventEmitter {
       watcher.on('error', () => {
         watcher.close();
         this.watchers.delete(directory);
+        this.markStale(directory);
       });
       this.watchers.set(directory, watcher);
-    } catch {}
+      if (this.watchFailures.delete(directory)) this.notifyDrafts();
+    } catch {
+      this.markStale(directory);
+    }
   }
   discover(extra = []) {
-    const files = [...extra];
-    if (this.userRoot) {
-      files.push(path.join(this.userRoot, 'globalStorage/state.vscdb'));
-      const profiles = path.join(this.userRoot, 'profiles');
-      try {
-        for (const entry of fs.readdirSync(profiles, { withFileTypes: true }))
-          if (entry.isDirectory())
-            files.push(path.join(profiles, entry.name, 'globalStorage/state.vscdb'));
-      } catch {}
-      this.watchDirectory(profiles, () => this.discover());
-      this.watchDirectory(this.userRoot, (name) => {
-        if (name === 'profiles' || name === 'globalStorage') this.discover();
-      });
-    }
-    for (const file of files) {
-      this.watchDirectory(path.dirname(file), (name) => {
-        if (!/^state\.vscdb(?:-wal|-shm)?$/.test(name)) return;
-        clearTimeout(this.timers.get(file));
-        const timer = setTimeout(() => {
-          this.timers.delete(file);
-          this.load(file);
-        }, 40);
-        timer.unref();
-        this.timers.set(file, timer);
-      });
-      if (!this.files.has(file)) this.load(file);
+    this.reconciling++;
+    try {
+      const files = [...extra];
+      if (this.userRoot) {
+        files.push(path.join(this.userRoot, 'globalStorage/state.vscdb'));
+        const profiles = path.join(this.userRoot, 'profiles');
+        try {
+          for (const entry of fs.readdirSync(profiles, { withFileTypes: true }))
+            if (entry.isDirectory())
+              files.push(path.join(profiles, entry.name, 'globalStorage/state.vscdb'));
+          if (this.discoveryFailures.delete(profiles)) this.notifyDrafts();
+        } catch (error) {
+          // A genuinely absent optional profiles directory is an empty list;
+          // permission/IO/shape failures leave competing profiles unknown.
+          if (error.code === 'ENOENT') {
+            if (this.discoveryFailures.delete(profiles)) this.notifyDrafts();
+          } else {
+            const firstFailure = !this.discoveryFailures.has(profiles);
+            this.discoveryFailures.add(profiles);
+            if (firstFailure) this.notifyDrafts();
+          }
+        }
+        this.watchDirectory(profiles, () => this.discover());
+        this.watchDirectory(this.userRoot, (name) => {
+          if (name === 'profiles' || name === 'globalStorage') this.discover();
+        });
+      }
+      for (const file of files) {
+        this.watchDirectory(path.dirname(file), (name) => {
+          if (!/^state\.vscdb(?:-wal|-shm)?$/.test(name)) return;
+          clearTimeout(this.timers.get(file));
+          const timer = setTimeout(() => {
+            this.timers.delete(file);
+            this.load(file);
+          }, 40);
+          timer.unref();
+          this.timers.set(file, timer);
+        });
+        if (!this.files.has(file)) this.load(file);
+      }
+    } finally {
+      this.reconciling--;
+      if (!this.reconciling) {
+        const changed = [...this.pendingChanges];
+        this.pendingChanges.clear();
+        for (const id of changed) this.notifyChanged(id);
+      }
     }
   }
   load(file) {
-    if (this.closed || !fs.existsSync(file)) return;
+    if (this.closed) return;
     let db;
     try {
       db = new DatabaseSync(file, { readOnly: true });
       const row = db.prepare('SELECT value FROM ItemTable WHERE key = ?').get('openai.chatgpt');
       const next = extractDrafts(row ? JSON.parse(String(row.value)) : {}),
         previous = this.files.get(file)?.drafts || new Map();
+      const wasStale = this.isStale(file);
+      const recovered = this.readFailures.delete(file);
       this.files.set(file, { drafts: next, modified: fs.statSync(file).mtimeMs });
       for (const id of new Set([...previous.keys(), ...next.keys()]))
-        if (JSON.stringify(previous.get(id)) !== JSON.stringify(next.get(id)))
-          this.emit('changed', id);
+        if (wasStale || JSON.stringify(previous.get(id)) !== JSON.stringify(next.get(id)))
+          this.notifyChanged(id);
+      if (recovered) this.notifyDrafts();
     } catch {
-      /* Keep the last readable snapshot during an atomic native save. */
+      // Retain readable text during replacement/failure, but never present it
+      // as a current draft until a later successful native read.
+      const firstFailure = !this.readFailures.has(file);
+      this.readFailures.add(file);
+      if (firstFailure) this.notifyDrafts();
     } finally {
       db?.close();
     }
@@ -241,7 +317,10 @@ export class EditorDrafts extends EventEmitter {
           ])
         )
         .digest('hex'),
-      ...(sources.length > 1 ? { hasRichContext: true, ambiguousSource: true } : {})
+      ...(sources.length > 1 ? { hasRichContext: true, ambiguousSource: true } : {}),
+      ...(this.isStale(file)
+        ? { stale: true, contextUnknown: true, hasRichContext: true, readOnly: true }
+        : {})
     };
   }
   close() {

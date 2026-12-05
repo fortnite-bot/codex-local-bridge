@@ -24,7 +24,7 @@ export class EditorLiveDrafts {
   }
   async snapshot(id) {
     const mirrored = this.read(id);
-    const fallback = (contextUnknown = false) => ({
+    const fallback = (contextUnknown = mirrored?.stale === true) => ({
       nativeDraft:
         contextUnknown && mirrored
           ? { ...mirrored, readOnly: true, hasRichContext: true, contextUnknown: true }
@@ -32,7 +32,11 @@ export class EditorLiveDrafts {
       nativeWritable: false,
       nativeOwnerKey: null,
       nativePreservesContext: false,
-      nativeWriteReason: contextUnknown ? 'live_context_unverified' : 'live_composer_unavailable'
+      nativeWriteReason: mirrored?.stale
+        ? 'saved_draft_stale'
+        : contextUnknown
+          ? 'live_context_unverified'
+          : 'live_composer_unavailable'
     });
     try {
       const port = this.hosts?.();
@@ -58,7 +62,9 @@ export class EditorLiveDrafts {
         nativeDraft: {
           ...mirrored,
           ...draft,
-          hasRichContext: mirrored?.hasRichContext === true || draft.hasRichContext,
+          hasRichContext:
+            (mirrored?.stale !== true && mirrored?.hasRichContext === true) || draft.hasRichContext,
+          ...(mirrored?.stale ? { stale: false, contextUnknown: false } : {}),
           source: 'vscode',
           readOnly: !draft.canWriteText
         },

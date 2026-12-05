@@ -1,0 +1,4 @@
+# Historical false positive in the browser-only draft fixture: a reply-count
+# boolean comparison was detected as an API key. The variable is now renamed.
+# Ignore only this reviewed commit, file, rule and line; retain every other check.
+e8b8abf116a44a0f6b78823e28720f88de804e38:scripts/live-draft-browser-check.mjs:generic-api-key:44

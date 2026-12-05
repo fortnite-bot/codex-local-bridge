@@ -41,7 +41,7 @@ try{
     const replayKept=actor.snapshot().text;
     const replyCount=replies.length;
     window.dispatchEvent(new MessageEvent('message',{data:{...frame,token:'wrong-token',id:11}}));
-    const badTokenIgnored=replies.length===replyCount;
+    const forgedFrameIgnored=replies.length===replyCount;
     const prior=actor.snapshot();root.setAttribute('data-thread-id','bbbbbbbb-cccc-4ddd-8eee-ffffffffffff');
     const changedChat=actor.compareAndSet({threadId:thread,expectedRevision:prior.revision,text:'WRONG_CHAT'});
     root.setAttribute('data-thread-id',thread);
@@ -52,13 +52,13 @@ try{
     const other=document.createElement('div');document.body.append(other);const second=new EditorView({mount:other},{state:EditorState.create({schema})});let ambiguous;
     try{actor.snapshot();}catch(error){ambiguous=error.message;}
     second.destroy();actor.dispose();view.destroy();
-    return{written,stale,buffered,keptBuffered,ime,clean,replayKept,badTokenIgnored,acquires,changedChat,rich,richKept,ambiguous};
+    return{written,stale,buffered,keptBuffered,ime,clean,replayKept,forgedFrameIgnored,acquires,changedChat,rich,richKept,ambiguous};
   });
   assert.equal(result.written.applied,true);assert.equal(result.written.snapshot.text,'First line\n\nLast line');
   assert.equal(result.stale.conflict,true);assert.equal(result.stale.snapshot.text,'First line\n\nLast line');
   assert.equal(result.buffered.conflict,true);assert.equal(result.keptBuffered.text,'Buffered native edit\n\nLast line');
   assert.equal(result.ime,'composer_composition_active');assert.equal(result.clean.snapshot.text,'');
-  assert.equal(result.replayKept,'One acknowledged write');assert.equal(result.badTokenIgnored,true);assert.equal(result.acquires,1);
+  assert.equal(result.replayKept,'One acknowledged write');assert.equal(result.forgedFrameIgnored,true);assert.equal(result.acquires,1);
   assert.equal(result.changedChat.conflict,true);assert.equal(result.rich,'composer_context_unsupported');assert.equal(result.richKept,'strong');
   assert.equal(result.ambiguous,'composer_missing_or_ambiguous');
   console.log('PASS Real ProseMirror transactions: multiline write/clear, buffered DOM-edit conflict, IME guard, exact chat/revision, replay/token checks, rich-context retention and ambiguous-composer refusal.');

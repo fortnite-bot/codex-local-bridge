@@ -399,7 +399,7 @@ export async function doctorSnapshot(){
       installed=JSON.parse(bytes).version;installationReady=!state.transaction;
     }else{installed=JSON.parse(fs.readFileSync(path.join(ROOT,'package.json'),'utf8')).version;installationReady=true;}
   }catch{}
-  const watcher=stopSavedStateWatch.status?.();
+  const watcher=stopSavedStateWatch.status?.(), draftWatcher=editorDrafts.status();
   // Disk measurement has its own bounded endpoint. Health must not perform a
   // second traversal while the local app requests both reports concurrently.
   const components={
@@ -410,7 +410,7 @@ export async function doctorSnapshot(){
     installation:{state:installationReady?'ready':'partial',code:installationReady?'installation_ready':'installation_pending'},
     configuration:{state:configurationStale?'stale':'ready',code:configurationStale?'configuration_invalid':'configuration_ready'},
     storage:{state:restoreBlocked?'review_required':storageCipher?'ready':'failed',code:restoreBlocked?'storage_review':storageCipher?'storage_ready':'storage_failed'},
-    watchers:{state:watcher?.state==='ready'?'ready':'stale',code:watcher?.state==='ready'?'watcher_ready':'watcher_stale'},
+    watchers:{state:watcher?.state==='ready'&&draftWatcher.state==='ready'?'ready':'stale',code:watcher?.state==='ready'&&draftWatcher.state==='ready'?'watcher_ready':'watcher_stale'},
     phone:{state:phoneAccess?.available()?'pending':'disabled',code:phoneAccess?.available()?'phone_pending':'phone_disabled'}
   };
   const oneVersion=rows=>{const values=[...new Set([...rows].map(row=>row.companionVersion).filter(Boolean))];return values.length===1?values[0]:null;};

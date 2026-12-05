@@ -40,7 +40,7 @@ export class ComposerDrafts {
       if (!session.edits && !kept?.pending)
         this.restore(
           value.draft ||
-            (!value.nativeDraft?.hasRichContext
+            (!value.nativeDraft?.hasRichContext && !value.nativeDraft?.stale && !value.nativeDraft?.contextUnknown
               ? { text: value.nativeDraft?.text || '', attachments: [] }
               : { text: '', attachments: [] })
         );
