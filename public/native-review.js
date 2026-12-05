@@ -15,11 +15,11 @@ export function installNativeReview(getDetail, api, refresh) {
   const byId = id => document.getElementById(id);
   const dialog = byId('native-review-dialog'), findings = byId('native-review-findings');
   const message = byId('native-review-help'), acknowledgment = byId('native-review-ack');
-  const confirm = byId('continue-native-review'), open = byId('review-findings');
+  const confirm = byId('continue-native-review'), sendToChat = byId('send-review-to-chat'), open = byId('review-findings');
   const shown = new Set();
   let key = '', generation = 0, review = null, loading = false, sending = false;
   const currentKey = () => { const d = getDetail(); const r = nativeReview(d?.turns); return r ? d.thread.id + ':' + r.turnId : ''; };
-  function controls() { acknowledgment.disabled = loading || sending || !review?.canContinue; confirm.disabled = loading || sending || !review?.canContinue || !acknowledgment.checked || key !== currentKey(); }
+  function controls() { byId('refresh-native-review').hidden = loading || Boolean(review); acknowledgment.disabled = loading || sending || !review?.canContinue; confirm.disabled = loading || sending || !review?.canContinue || !acknowledgment.checked || key !== currentKey(); sendToChat.disabled = confirm.disabled || review?.canSendToChat !== true; }
   async function load() {
     const mine = ++generation, detail = getDetail(), expected = key;
     review = null; acknowledgment.checked = false; findings.textContent = ''; loading = true;
@@ -40,20 +40,22 @@ export function installNativeReview(getDetail, api, refresh) {
   byId('refresh-native-review').onclick = show;
   acknowledgment.onchange = controls;
   dialog.addEventListener('close', () => { generation++; loading = false; acknowledgment.checked = false; controls(); });
-  confirm.onclick = async () => {
-    if (confirm.disabled) return;
+  async function submit(action) {
+    if (confirm.disabled || action==='send-to-chat'&&sendToChat.disabled) return;
     const selected = review, threadId = getDetail().thread.id;
     sending = true; controls();
     message.textContent = 'Confirming your decision in Codex…';
     try {
-      const result = await api('/api/threads/' + threadId + '/review', {requestId:crypto.randomUUID(),turnId:selected.turnId,revision:selected.revision,acknowledged:true});
+      const result = await api('/api/threads/' + threadId + '/review', {requestId:crypto.randomUUID(),turnId:selected.turnId,revision:selected.revision,acknowledged:true,action});
       if (result.status !== 'continued') throw Error('Native continuation was not confirmed. Check the chat before retrying.');
       dialog.close(); await refresh();
     } catch (error) {
       review = null; acknowledgment.checked = false;
       message.textContent = error.message + ' The decision will not be automatically repeated. Refresh the review before taking any further action.';
     } finally { sending = false; controls(); }
-  };
+  }
+  confirm.onclick = () => submit('continue');
+  sendToChat.onclick = () => submit('send-to-chat');
   return () => {
     const next = currentKey();
     if (next === key) return;

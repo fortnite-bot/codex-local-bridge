@@ -1,7 +1,7 @@
 import {HttpError} from './journal.mjs';
 const id = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,120}$/.test(value);
 export function validateReviewRequest(value) {
-  if (!value || Object.keys(value).some(k=>!['threadId','turnId','revision','acknowledged'].includes(k)) || !id(value.threadId) || !id(value.turnId) || !/^[a-f0-9]{64}$/.test(value.revision) || value.acknowledged !== true) throw new HttpError(400,'Read and explicitly acknowledge the current findings.');
+  if (!value || Object.keys(value).some(k=>!['threadId','turnId','revision','acknowledged','action'].includes(k)) || !id(value.threadId) || !id(value.turnId) || !/^[a-f0-9]{64}$/.test(value.revision) || value.acknowledged !== true || !['continue','send-to-chat'].includes(value.action??'continue')) throw new HttpError(400,'Read and explicitly acknowledge the current findings.');
 }
 export function validReviewReply(value,method,threadId) {
   if(method==='confirmReview')return value?.status==='continued'&&value.threadId===threadId&&id(value.turnId);

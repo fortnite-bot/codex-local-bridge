@@ -30,6 +30,17 @@ test('changed findings, latest turn, target or ownership invalidate an earlier d
     await assert.rejects(review.continueNativeReview(f.native,request));assert.equal(f.calls.length,0);
   }
 });
+test('Send to Chat puts the server-owned findings in the same native continuation, with no second send',async()=>{
+  const f=fixture();
+  await review.continueNativeReview(f.native,{...f.request(),action:'send-to-chat'});
+  assert.equal(f.calls.length,1);
+  const input=f.calls[0][1].request.input;
+  assert.equal(input.length,1);assert.equal(input[0].type,'text');
+  assert.match(input[0].text,/verify these safety review findings before continuing other work/);
+  assert.ok(input[0].text.includes('<review_findings>\nFull synthetic findings\n</review_findings>'));
+  await assert.rejects(review.continueNativeReview(f.native,{...f.request(),action:'anything-else'}));
+  assert.equal(f.calls.length,1);
+});
 test('unknown capability, missing explanation, mandatory target and incomplete tail fail closed',()=>{
   let f=fixture();f.native.manager.requestClient.getAppServerVersion=()=>null;assert.equal(review.readNativeReview(f.native,'chat').canContinue,false);
   f=fixture();f.turn.error.misalignment.detailedExplanation='';assert.equal(review.readNativeReview(f.native,'chat'),null);

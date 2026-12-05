@@ -44,7 +44,8 @@ export class BridgeService extends EventEmitter {
       threadId: id,
       turnId: body.turnId,
       revision: body.revision,
-      acknowledged: body.acknowledged
+      acknowledged: body.acknowledged,
+      action: body.action ?? 'continue'
     };
     validateReviewRequest(request);
     const owner = await nativeReviewOwner(this.editorHosts, id);
@@ -55,6 +56,8 @@ export class BridgeService extends EventEmitter {
       owner.review.revision !== request.revision
     )
       throw new HttpError(409, 'The native review changed. Read the current findings again.');
+    if (request.action === 'send-to-chat' && owner.review.canSendToChat !== true)
+      throw new HttpError(409, 'This native connection cannot send the full review findings yet.');
     return this.editorHosts.request(owner.file, 'confirmReview', request);
   }
   constructor(

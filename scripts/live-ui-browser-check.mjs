@@ -420,7 +420,7 @@ try {
   await page.getByText('The native review could not be read.', {exact:false}).waitFor();
   assert.equal(await page.locator('#continue-native-review').isDisabled(), true);
   await page.locator('#close-native-review').click();
-  fixtureReview = {threadId:'a',turnId:'safety_pause',revision:'a'.repeat(64),explanation:'Synthetic findings <script>throw new Error("must stay text")</script>',canContinue:true};
+  fixtureReview = {threadId:'a',turnId:'safety_pause',revision:'a'.repeat(64),explanation:'Synthetic findings <script>throw new Error("must stay text")</script>',canContinue:true,canSendToChat:true};
   await emit('turn/completed', {threadId:'a',turn:{id:'safety_pause',status:'failed',error:{codexErrorInfo:'misalignmentPolicyViolation',misalignment:{detailedExplanation:'Synthetic findings <script>throw new Error("must stay text")</script>'}}}});
   await page.locator('#review-findings').click();
   await page.locator('#native-review-findings').getByText(fixtureReview.explanation,{exact:true}).waitFor();
@@ -447,6 +447,18 @@ try {
   assert.equal(decisions[0].body.acknowledged,true);
   assert.equal(decisions[0].body.revision,fixtureReview.revision);
   assert.equal(decisions[0].body.turnId,'safety_pause');
+  assert.equal(decisions[0].body.action,'continue');
+  fixtureReview={...fixtureReview,turnId:'second_safety_pause'};
+  await emit('turn/completed',{threadId:'a',turn:{id:'second_safety_pause',status:'failed',error:{codexErrorInfo:'misalignmentPolicyViolation'}}});
+  await page.locator('#native-review-findings').getByText(fixtureReview.explanation,{exact:true}).waitFor();
+  assert.equal(await page.locator('#send-review-to-chat').isDisabled(),true);
+  await page.locator('#native-review-ack').check();
+  await page.locator('#send-review-to-chat').click();
+  await page.locator('#native-review-dialog').waitFor({state:'hidden'});
+  const verification=writes.filter(row=>row.path.endsWith('/review'));
+  assert.equal(verification.length,2);
+  assert.equal(verification[1].body.action,'send-to-chat');
+  assert.equal(verification[1].body.turnId,'second_safety_pause');
   assert.equal(sockets, 1);
   assert.equal(
     writes.some((row) => /send|turn|resume/.test(row.path)),

@@ -329,7 +329,7 @@ async function dispatchAction(req, method, url, getBody) {
   if(reviewRoute&&method==='GET')return service.readReview(reviewRoute[1]);
   if(reviewRoute&&method==='POST'){
     const b=await getBody();
-    if(Object.keys(b).some(k=>!['requestId','turnId','revision','acknowledged'].includes(k)))throw new HttpError(400,'Unexpected native review input.');
+    if(Object.keys(b).some(k=>!['requestId','turnId','revision','acknowledged','action'].includes(k)))throw new HttpError(400,'Unexpected native review input.');
     return journal.run(b.requestId,'native-review:'+reviewRoute[1],b,()=>service.confirmReview(reviewRoute[1],b),clientSurface(req));
   }
   if(transcriptRoute&&method==='GET'){const revision=nextRevision();return {...await service.transcript(transcriptRoute[1],url.searchParams.get('cursor')),revision,streamId};}

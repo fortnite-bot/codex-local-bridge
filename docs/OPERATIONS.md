@@ -8,7 +8,7 @@ Choose **Plan mode** from the composer's **+** menu to research and prepare befo
 
 A native **Chat paused as a precaution** notice requires reviewing the flagged findings. It is a safety review, not Plan mode or an ordinary queue pause.
 
-Open the affected chat in Bridge. Its **Review findings** dialog opens once for the current review and reads the actual explanation from the connected native editor. Read the findings, then either choose **Keep paused**, or check the acknowledgment and choose **Continue chat**. Nothing is acknowledged automatically. Your draft is retained.
+Open the affected chat in Bridge. Its **Review findings** dialog opens once for the current review and reads the actual explanation from the connected native editor. Read the findings and check the acknowledgment. **Continue** confirms the review without adding a message. **Send to Chat** confirms it and includes the full findings as a user message in that same native continuation turn, asking Codex to verify them before other work. The findings come from the editor, never from browser text. Both actions close the dialog only after native confirmation. Use **×** or Escape to close it while keeping the chat paused. Nothing is acknowledged automatically. Your draft is retained.
 
 Continuation uses the original editor's native turn entry point and server-issued review context. Bridge checks the chat, failed turn and findings revision again before submitting your explicit decision. Changed findings require a fresh review. The signed decision uses the existing encrypted connection and durable receipt journal; an uncertain result is not automatically repeated. No permissions are changed and the writer remains in VS Code.
 
