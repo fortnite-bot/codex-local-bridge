@@ -438,7 +438,28 @@ test('typing during a background save stays pending and departure saves the newe
   assert.equal(value.text,'Before and after');
   assert.equal(drafts.kept.get('thread').text,'Before and after');
   assert.equal(drafts.kept.get('thread').pending,false);
-  assert.equal(notices.length,1,'An outdated background save does not announce over newer typing');
+  assert.equal(notices.length,0,'Successful Bridge saves do not interrupt typing with adapter warnings');
+});
+
+test('ordinary Bridge draft saves are silent while conflicts, uncertain writes and save failures remain visible',async()=>{
+  let sync='unavailable',fail=false,value={text:'Synthetic draft',attachments:[]};
+  const notices=[],writes=[];
+  const drafts=new ComposerDrafts({
+    api:async(_url,body)=>{
+      if(!body)return {draft:null,nativeWritable:false};
+      writes.push(body);
+      if(fail)throw Error('Synthetic draft storage failure');
+      return {draft:{...body,revision:'revision_'+writes.length,nativeSync:sync}};
+    },capture:()=>value,restore:()=>{},notice:(...args)=>notices.push(args)
+  });
+  drafts.prepare('thread');await drafts.open('thread');
+  for(sync of ['unavailable','unavailable','unsupported_context','synced']){drafts.touch();await drafts.leave('save_'+writes.length);}
+  assert.equal(writes.length,4);assert.equal(notices.length,0);
+  assert.equal(drafts.kept.get('thread').text,'Synthetic draft');assert.equal(drafts.kept.get('thread').pending,false);
+  sync='conflict';drafts.touch();await drafts.leave('conflict');assert.match(notices.at(-1)[0],/newer edit/);
+  sync='uncertain';drafts.touch();await drafts.leave('uncertain');assert.match(notices.at(-1)[0],/could not be confirmed/);assert.equal(notices.at(-1)[1],true);
+  fail=true;value={text:'Keep this newer draft',attachments:[]};drafts.touch();await drafts.leave('failure');
+  assert.deepEqual(notices.at(-1),['Synthetic draft storage failure',true]);assert.equal(drafts.kept.get('thread').text,value.text);assert.equal(drafts.kept.get('thread').pending,true);
 });
 
 test('safe child image projection retains the original media only on the server', (t) => {

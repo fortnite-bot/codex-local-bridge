@@ -76,12 +76,13 @@ export class ComposerDrafts {
         // newer edit pending; never restore the older saved snapshot over it.
         const newer = this.current === session && session.edits > 0;
         this.kept.set(session.threadId, { ...(newer ? this.capture() : content), pending: newer });
-        if (this.current === session && !newer && value.draft?.nativeSync !== 'synced')
-          this.notice(
-            value.draft?.nativeSync === 'conflict'
-              ? 'Draft saved in Bridge. VS Code has a newer edit; it was kept.'
-              : 'Draft saved in Bridge. VS Code write-back is unavailable; its draft was kept.'
-          );
+        // Successful Bridge saves are routine. Adapter limitations belong in
+        // the draft help, not a notification every time the tab is hidden.
+        const sync=value.draft?.nativeSync;
+        if (this.current === session && !newer && sync === 'conflict')
+          this.notice('Draft saved in Bridge. VS Code has a newer edit; it was kept.');
+        if (this.current === session && !newer && sync === 'uncertain')
+          this.notice('Draft saved in Bridge. VS Code sync could not be confirmed; check its draft before retrying.',true);
       } catch (error) {
         session.edits++;
         this.notice(error.message, true);

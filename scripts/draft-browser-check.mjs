@@ -96,6 +96,7 @@ try{
   await page.locator('#back').click();
   await page.locator('#chat').waitFor({state:'hidden'});
   assert.equal(draftWrites.at(-1).text,'Keep my phone edit while saving still typing','Departure saves the newer text, not the earlier background snapshot');
+  assert.equal(await page.getByText('Draft saved in Bridge. VS Code write-back is unavailable; its draft was kept.',{exact:true}).count(),0,'Routine draft saves are silent');
   await page.locator('#threads button').first().click();
   await page.waitForFunction(()=>document.getElementById('message').value==='Keep my phone edit while saving still typing');
   console.log('PASS Slow background draft saves and live snapshots preserve focus, selection and subsequent typing; navigation persists the latest edit.');
