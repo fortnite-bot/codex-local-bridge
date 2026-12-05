@@ -72,9 +72,20 @@ class BridgeSetup : Form {
   return Process.Start(info);
  }
  BridgeSetup(string root,string payload,string sha,string fixture,string temporary){this.root=root;this.payload=payload;this.sha=sha;this.fixture=fixture;this.temporary=temporary;Text=fixture==null?"Codex Phone Control setup":"Codex Phone Control — synthetic GUI fixture";Width=960;Height=740;MinimumSize=new Size(880,700);StartPosition=FormStartPosition.CenterScreen;Font=new Font("Segoe UI",10);BackColor=Color.White;AutoScaleMode=AutoScaleMode.Dpi;
-  var side=new Panel(){Dock=DockStyle.Left,Width=210,BackColor=Color.FromArgb(22,35,53)};Controls.Add(side);var brand=new Label(){Text="Codex\nPhone Control",ForeColor=Color.White,Font=new Font("Segoe UI Semibold",19),AutoSize=false,Bounds=new Rectangle(24,28,180,105)};side.Controls.Add(brand);
+  var side=new Panel(){Dock=DockStyle.Left,Width=210,BackColor=Color.FromArgb(22,35,53)};Controls.Add(side);var brand=new Label(){Name="product-brand",Text="Codex\nPhone\nControl",ForeColor=Color.White,Font=new Font("Segoe UI Semibold",19),AutoSize=false,UseCompatibleTextRendering=false};side.Controls.Add(brand);
   string[] names={"Welcome","Prepare","Editor","Workspace","Private connection","Pair browser","Ready"};for(int i=0;i<names.Length;i++){var label=new Label(){Text=(i+1)+"   "+names[i],ForeColor=Color.FromArgb(173,190,211),AutoSize=false,Bounds=new Rectangle(24,160+i*47,180,35)};side.Controls.Add(label);stepLabels.Add(label);}
   side.Controls.Add(new Label(){Text="Private access\nYour PC keeps ownership.",ForeColor=Color.FromArgb(173,190,211),Bounds=new Rectangle(24,570,180,70)});
+  bool layingOutSidebar=false;
+  Action layoutSidebar=()=>{
+   if(layingOutSidebar)return;layingOutSidebar=true;
+   try{float scale=side.DeviceDpi/96f;int padding=(int)Math.Ceiling(24*scale),width=Math.Max(100,side.ClientSize.Width-padding*2);
+    brand.Location=new Point(padding,(int)Math.Ceiling(28*scale));
+    Size preferred=brand.GetPreferredSize(new Size(width,0));brand.Size=new Size(width,preferred.Height);
+    int first=brand.Bottom+(int)Math.Ceiling(24*scale),gap=(int)Math.Ceiling(47*scale);
+    for(int i=0;i<stepLabels.Count;i++)stepLabels[i].SetBounds(padding,first+i*gap,Math.Max(100,side.ClientSize.Width-padding-(int)Math.Ceiling(6*scale)),Math.Max(stepLabels[i].PreferredHeight,(int)Math.Ceiling(35*scale)));
+   }finally{layingOutSidebar=false;}
+  };
+  side.SizeChanged+=delegate{layoutSidebar();};brand.FontChanged+=delegate{layoutSidebar();};side.HandleCreated+=delegate{layoutSidebar();};Shown+=delegate{layoutSidebar();};layoutSidebar();
   body=new Panel(){Dock=DockStyle.Fill,Padding=new Padding(30)};Controls.Add(body);body.BringToFront();heading=new Label(){Dock=DockStyle.Top,Height=48,Font=new Font("Segoe UI Semibold",23),Text="Getting ready"};subheading=new Label(){Dock=DockStyle.Top,Height=58,ForeColor=Color.FromArgb(73,88,108)};
   var footer=new Panel(){Dock=DockStyle.Bottom,Height=65};body.Controls.Add(footer);back=new Button(){Text="Back",Width=86,Height=36,Left=0,Top=15};cancel=new Button(){Text="Cancel",Width=86,Height=36,Top=15,Anchor=AnchorStyles.Top|AnchorStyles.Right};next=new Button(){Text="Continue",Width=145,Height=36,Top=15,Anchor=AnchorStyles.Top|AnchorStyles.Right,BackColor=Color.FromArgb(30,99,159),ForeColor=Color.White,FlatStyle=FlatStyle.Flat};footer.Controls.AddRange(new Control[]{back,cancel,next});footer.Resize+=delegate{next.Left=footer.ClientSize.Width-next.Width;cancel.Left=next.Left-cancel.Width-12;};back.Click+=async delegate{await Call("back");};next.Click+=async delegate{if(model!=null&&Convert.ToInt32(Get(model,"step"))==6){Close();return;}if(await SelectValues())await Call("next");};cancel.Click+=delegate{Close();};
   status=new Label(){Dock=DockStyle.Bottom,Height=52,ForeColor=Color.FromArgb(155,57,38)};body.Controls.Add(status);content=new FlowLayoutPanel(){Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true,Padding=new Padding(0,8,0,8)};body.Controls.Add(content);body.Controls.Add(subheading);body.Controls.Add(heading);heading.Dock=subheading.Dock=content.Dock=status.Dock=footer.Dock=DockStyle.None;
@@ -139,7 +150,11 @@ class BridgeSetup : Form {
     form.PerformLayout();form.content.PerformLayout();if(form.heading.Bounds.Width<300||form.next.Right>form.next.Parent.ClientSize.Width||form.next.Left<form.next.Parent.ClientSize.Width-form.next.Width-2||form.content.Top<form.subheading.Bottom||form.content.Bottom>form.status.Top||form.content.ClientSize.Width<450)throw new InvalidOperationException("fixture_layout_invalid");
     using(var bitmap=new Bitmap(form.Width,form.Height)){form.DrawToBitmap(bitmap,new Rectangle(0,0,bitmap.Width,bitmap.Height));var pixel=bitmap.GetPixel(15,200);if(pixel.B>90||pixel.R>60)throw new InvalidOperationException("fixture_child_controls_not_rendered");bitmap.Save(Path.Combine(output,name+".png"),System.Drawing.Imaging.ImageFormat.Png);}results.Add("render_"+name);
    };
-   call("initialize",null);render("01-welcome");call("next",null);render("02-prepare");call("next",null);render("03-editor");
+   call("initialize",null);render("01-welcome");
+   var productBrand=(Label)form.Controls.Find("product-brand",true).Single();Size requiredBrand=productBrand.GetPreferredSize(new Size(productBrand.Width,0));
+   if(productBrand.Text.Replace("\n"," ")!="Codex Phone Control"||productBrand.Height<requiredBrand.Height||productBrand.Width<requiredBrand.Width||form.stepLabels[0].Top<=productBrand.Bottom)throw new InvalidOperationException("fixture_product_brand_clipped_or_overlapping");
+   results.Add("product_brand_measured_layout");
+   call("next",null);render("02-prepare");call("next",null);render("03-editor");
    if(form.editors.Items.Count!=1||form.extensions.Items.Count!=1)throw new InvalidOperationException("fixture_discovery_not_rendered");
    call("next",null);render("04-workspace");if(form.workspace==null||!form.workspace.ReadOnly||form.zones.Items.Count<100)throw new InvalidOperationException("fixture_workspace_controls_missing");
    string workspace=TextOf(Get(Obj(Get(form.model,"values")),"workspace"));call("choose-workspace",new{workspace=workspace});if(!String.Equals(TextOf(Get(Obj(Get(form.model,"values")),"workspace")),Path.GetFullPath(workspace),StringComparison.OrdinalIgnoreCase))throw new InvalidOperationException("fixture_unicode_workspace_changed");workspace=TextOf(Get(Obj(Get(form.model,"values")),"workspace"));using(var picker=new FolderBrowserDialog(){SelectedPath=workspace,ShowNewFolderButton=true})if(picker.SelectedPath!=workspace)throw new InvalidOperationException("fixture_folder_picker_state");
