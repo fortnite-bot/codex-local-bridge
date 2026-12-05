@@ -15,6 +15,18 @@ function client(t,url,nativeHost,extra={}){
  const instance=new EditorHostClient({getConnection:async()=>({url,token,queuePath,version:'fixture'}),getNativeHost:async()=>nativeHost,loadChannel,retryMs:100000,...extra});t.after(()=>instance.stop());return instance;
 }
 
+test('a queue capability failure keeps the independently validated review channel available',async t=>{
+ const {hub,url}=await fixture(t);let closed=0,confirmed=0;
+ const review={threadId:'owned',turnId:'paused',revision,explanation:'Synthetic full findings',canContinue:true,canSendToChat:true};
+ const native={snapshot:async()=>{throw Error('Queue is initializing');},reviewSnapshot:async()=>({review}),confirmReview:async()=>{confirmed++;return {status:'continued',threadId:'owned',turnId:'paused'};},close(){closed++;}};
+ const c=client(t,url,native),ready=once(c,'online');c.start();await ready;
+ assert.equal(hub.status(queuePath).writable,false);assert.equal(closed,0);
+ assert.deepEqual(await hub.request(queuePath,'reviewSnapshot',{threadId:'owned'}),{review});
+ await assert.rejects(hub.request(queuePath,'mutate',{threadId:'owned',expectedRevision:revision,kind:'remove',id:'one'}));
+ await hub.request(queuePath,'confirmReview',{threadId:'owned',turnId:'paused',revision,acknowledged:true,action:'send-to-chat'});
+ assert.equal(confirmed,1);
+});
+
 test('new phone input reaches only its native owner through encrypted capability-gated admission',async t=>{
  const {hub,url}=await fixture(t),calls=[],wire=[],imageId='11111111-2222-4333-8444-555555555555';hub.wss.on('connection',ws=>ws.on('message',bytes=>wire.push(Buffer.from(bytes))));
  const native={snapshot:async()=>({queueEditingVersion:2,serverQueueVersion:1,nativeAdmissionVersion:2,revision,ids:[],count:0}),serverQueueInfo:async id=>({serverQueueVersion:1,ownsThread:id==='owned',observed:false}),observeServerQueue:async()=>{throw Error('Admission must not install a server adapter');},admit:async request=>{calls.push(request);return {status:'queued',messageId:request.id,revision};}};

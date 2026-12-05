@@ -25,13 +25,13 @@ class EditorHostClient extends EventEmitter {
       if(this.nativeHost&&this.nativeKey!==nativeKey)this.releaseHost();
       nativeHost=this.nativeHost||await this.getNativeHost();
       if(!this.started||generation!==this.generation){this.releaseHost(nativeHost);return;}
-      this.nativeHost=nativeHost;this.nativeKey=nativeKey;const capabilities=await nativeHost.snapshot('bridge_queue_capabilities');
+      this.nativeHost=nativeHost;this.nativeKey=nativeKey;nativeReviewVersion=typeof nativeHost.reviewSnapshot==='function'&&typeof nativeHost.confirmReview==='function'?1:0;const capabilities=await nativeHost.snapshot('bridge_queue_capabilities');
       queueEditingVersion=capabilities.queueEditingVersion===2?2:0;writable=queueEditingVersion===2;
       serverQueueVersion=writable&&capabilities.serverQueueVersion===1&&typeof nativeHost.serverQueueInfo==='function'&&typeof nativeHost.observeServerQueue==='function'?1:0;
       nativeDispatchVersion=writable&&capabilities.nativeDispatchVersion===1&&typeof nativeHost.dispatch==='function'?1:0;
       nativeAdmissionVersion=writable&&capabilities.nativeAdmissionVersion===2&&typeof nativeHost.admit==='function'?2:0;
-      protectedUploadsVersion=writable&&capabilities.protectedUploadsVersion===1?1:0;nativeReviewVersion=writable&&typeof nativeHost.reviewSnapshot==='function'&&typeof nativeHost.confirmReview==='function'?1:0;
-    }catch{this.releaseHost(nativeHost);}
+      protectedUploadsVersion=writable&&capabilities.protectedUploadsVersion===1?1:0;
+    }catch{writable=false;queueEditingVersion=0;if(nativeReviewVersion!==1)this.releaseHost(nativeHost);}
     if(!this.started||generation!==this.generation){this.releaseHost(nativeHost);return;}
     const channel=new SecureChannel('client'),offer=Buffer.from(await channel.offer()),headers=auth.upgradeHeaders(config.token),nonce=headers['x-bridge-editor-nonce'];
     if(!this.started||generation!==this.generation){this.releaseHost(nativeHost);return;}
@@ -55,7 +55,7 @@ class EditorHostClient extends EventEmitter {
     };
     const handleRequest=async frame=>{
       try{
-        if(!writable)throw Object.assign(Error('Native queue controls are unavailable.'),{code:'native_queue_unsupported',status:409});
+        if(!writable&&!(nativeReviewVersion===1&&['reviewSnapshot','confirmReview'].includes(frame.method)))throw Object.assign(Error('Native queue controls are unavailable.'),{code:'native_queue_unsupported',status:409});
         if(['reviewSnapshot','confirmReview'].includes(frame.method)&&nativeReviewVersion!==1)throw Object.assign(Error('Native review is unavailable.'),{code:'native_queue_unsupported'});
         const serverMethod=['serverQueueInfo','observeServerQueue'].includes(frame.method);
         if(serverMethod&&serverQueueVersion!==1)throw Object.assign(Error('Native server queue observation is unavailable.'),{code:'native_queue_unavailable'});

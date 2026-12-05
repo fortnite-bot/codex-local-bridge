@@ -60,10 +60,10 @@ test('capability discovery does not wait for queue initialization, while real qu
   let release;
   const ready=new Promise(resolve=>{release=resolve;});
   host.withNative=callback=>callback({coordinator:{executionReady:ready}});
-  host.readRows=async()=> '[]';host.serverInterface=()=>null;host.dispatchInterface=()=>null;host.admissionInterface=()=>null;
+  let reads=0;host.readRows=async()=> {reads++;return '[]';};host.serverInterface=()=>null;host.dispatchInterface=()=>null;host.admissionInterface=()=>null;
   const capabilities=await host.snapshot('bridge_queue_capabilities');
-  assert.equal(capabilities.queueEditingVersion,2);
+  assert.equal(capabilities.queueEditingVersion,2);assert.equal(reads,0);
   let read=false;const actual=host.snapshot('actual_chat').then(()=>{read=true;});
   await new Promise(resolve=>setImmediate(resolve));assert.equal(read,false);
-  release();await actual;assert.equal(read,true);host.close();
+  release();await actual;assert.equal(read,true);assert.equal(reads,1);host.close();
 });

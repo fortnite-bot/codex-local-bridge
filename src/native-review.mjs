@@ -9,7 +9,7 @@ export function validReviewReply(value,method,threadId) {
   return value&&Object.hasOwn(value,'review')&&(r===null||r?.threadId===threadId&&id(r.turnId)&&/^[a-f0-9]{64}$/.test(r.revision)&&typeof r.explanation==='string'&&r.explanation.trim().length>0&&r.explanation.length<=200000&&typeof r.canContinue==='boolean');
 }
 export async function nativeReviewOwner(hub,threadId) {
-  const files=[...new Set([...hub.hosts.values()].filter(h=>h.nativeReviewVersion===1&&h.writable).map(h=>h.file))];
+  const files=[...new Set([...hub.hosts.values()].filter(h=>h.nativeReviewVersion===1).map(h=>h.file))];
   const replies=await Promise.allSettled(files.map(async file=>({file,...await hub.request(file,'reviewSnapshot',{threadId})})));
   // An unreadable owner cannot safely be discarded as an alternate writer.
   if(replies.some(r=>r.status==='rejected'))throw new HttpError(503,'Native review could not be verified. Keep this chat open in its original editor.');
