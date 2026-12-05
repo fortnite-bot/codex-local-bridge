@@ -113,7 +113,7 @@ Managed upgrade reads configuration and isolated-editor settings from the active
 3. Finish or safely pause work and reconcile uncertain deliveries. Disable automatic startup/recovery while performing intentional maintenance so it does not race a stopped web service.
 4. Protect a private backup of the relevant configuration and durable state if needed. Understand the [restoration limits](#local-data-and-retention) before relying on it.
 5. Run the existing managed installer from the prepared source only after reviewing its effects. It can stop the identified Bridge web process, copy durable state, update local source/configuration, and register startup recovery. It does not intentionally terminate the detached Codex engine or reload active editors.
-6. Update the local companions through `scripts/Install-Editor-Connection.ps1` when their code changed. Already-running native relays retain their loaded code until the next native connection; do not assume installed files immediately change active sessions.
+6. Update the local companions through `scripts/Install-Editor-Connection.ps1` when their code changed. Active editors retain their loaded companion version until VS Code next loads the updated extension. Keep ongoing work running; reconnecting the website alone does not activate the new files.
 7. Check local health, the private route, and the intended browser/native workflow. Confirm scheduled work and queues before re-enabling or resuming automatic activity.
 
 There is no automated whole-installation rollback command or validated universal downgrade path. Keep a known source revision, but do not assume old code can safely consume newer runtime/native storage. Replacing source alone is not equivalent to restoring consistent operation.

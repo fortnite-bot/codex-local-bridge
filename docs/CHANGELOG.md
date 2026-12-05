@@ -88,7 +88,7 @@ Experimental source prerelease. This is not a one-click Windows installer. Follo
 
 - Receipt compaction retains every latest delivery identity and outcome. Signed, verified backups restore only to a new guarded destination and require delivery reconciliation before activation.
 - Backups contain credentials and signing keys and are not encrypted at rest. Keep the runtime and backups private; see [Operations](OPERATIONS.md#supported-state-maintenance).
-- Codex private native interfaces can still change. Source companion versions are independently packaged; active editors retain their loaded code until normal reconnection. Read [Compatibility](COMPATIBILITY.md) before upgrading.
+- Codex private native interfaces can still change. Source companion versions are independently packaged; active editors retain their loaded companion version. Read [Compatibility](COMPATIBILITY.md) before upgrading.
 - There is no clean-machine installer acceptance, exhaustive upstream matrix, long-duration guarantee or Windows code-signing claim for this prerelease.
 
 See [Releases](RELEASE.md) for versioning and verification, and [Operations](OPERATIONS.md#upgrading-an-installation) for upgrade precautions.

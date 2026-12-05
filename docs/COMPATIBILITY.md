@@ -38,7 +38,7 @@ VS Code remains the primary editor. Opening a conversation on the phone reads it
 
 When the native connection is available, the phone receives live events and can use the controls supported by that owner. When it is unavailable, saved progress can still be readable, but live controls may be disabled. Explicit phone input can use the separate fallback backend; viewing alone does not start it.
 
-A running native relay keeps its loaded code until its next normal connection. Installing an update does not reload your active editor sessions.
+Active editor sessions keep their loaded companion version. Updated controls become available when VS Code next loads the updated extension, usually at a normal editor restart; reconnecting the website does not activate them.
 
 ## Messages and queues
 

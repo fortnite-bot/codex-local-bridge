@@ -8,7 +8,7 @@ Application tags match `package.json` and `package-lock.json`: `v<version>`. A p
 
 The [1.0 compatibility contract](COMPATIBILITY.md#10-compatibility-contract) defines supported public behavior and configuration/storage upgrade contracts: compatible fixes use patch versions, compatible additions use minor versions, and incompatible contract changes use major versions. See [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The latest published release and current default branch receive fixes without an older-version backport or response-time promise.
 
-The two companions have separate package versions because they load inside VS Code independently. Every release manifest identifies their source versions. A running editor retains its loaded companion until normal reconnection; publishing a release does not reload it. Browser build IDs identify static content, not a separate product version.
+The two companions have separate package versions because they load inside VS Code independently. Every release manifest identifies their source versions. Active editor sessions keep their loaded companion version. Updated controls become available when VS Code next loads the updated extension; installing files or reconnecting the website does not activate them. Browser build IDs identify static content, not a separate product version.
 
 ## What the download proves
 
@@ -16,6 +16,7 @@ The two companions have separate package versions because they load inside VS Co
 - `release-manifest.json` records the source commit/date, application and companion versions, declared compatibility scope, archive size and digest.
 - `SHA256SUMS` covers the source ZIP and manifest. On Windows, compare `Get-FileHash -Algorithm SHA256 <download>` with its entry. Checksums detect changed bytes; they do not establish trust in an unrelated download site.
 - The [release workflow](../.github/workflows/release.yml) reruns the [CI workflow](../.github/workflows/ci.yml), including Windows/Linux Node 22/24, extracted-archive checks, WebKit fixtures, package checks, secret/history scanning and exact upstream protocol checks. Reports belong to that tag/commit, not an earlier green branch.
+- Before building publication assets, a separate gate requires the latest successful `CodeQL` aggregate from GitHub Advanced Security for the exact source commit. Successful analysis jobs alone do not satisfy it. If GitHub analyzed only a merged PR head, the gate requires a unique associated PR merged into the repository's verified default branch and identical head/release Git trees. Missing, pending, failed, ambiguous or different-tree evidence blocks publication.
 
 An upstream protocol report is not certification of native inspector compatibility, a physical phone, fresh Windows installation, rollback, security audit or months of uptime. See the [versioned compatibility evidence](COMPATIBILITY.md#versioned-evidence).
 
