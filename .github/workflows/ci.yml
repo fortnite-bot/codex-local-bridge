@@ -50,6 +50,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx playwright install --with-deps webkit
+      - run: node scripts/live-draft-browser-check.mjs --webkit
       - run: node scripts/draft-browser-check.mjs --webkit
       - run: node scripts/approval-browser-check.mjs --webkit
       - run: node scripts/history-browser-check.mjs --webkit
@@ -74,8 +75,19 @@ jobs:
           curl --fail --silent --show-error --location --output gitleaks.tar.gz https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
           echo '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks.tar.gz' | sha256sum --check
           tar -xzf gitleaks.tar.gz gitleaks
-          ./gitleaks dir "$GITHUB_WORKSPACE" --redact --no-banner
-          ./gitleaks git "$GITHUB_WORKSPACE" --redact --no-banner
+          source_status=0
+          ./gitleaks dir "$GITHUB_WORKSPACE" --redact=100 --no-banner --gitleaks-ignore-path "$GITHUB_WORKSPACE/.github/gitleaksignore" --report-format json --report-path "$RUNNER_TEMP/gitleaks-source.json" || source_status=$?
+          history_status=0
+          ./gitleaks git "$GITHUB_WORKSPACE" --redact=100 --no-banner --gitleaks-ignore-path "$GITHUB_WORKSPACE/.github/gitleaksignore" --report-format json --report-path "$RUNNER_TEMP/gitleaks-history.json" || history_status=$?
+          exit $((source_status | history_status))
+      - name: Retain redacted scanner diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gitleaks-redacted-findings
+          path: ${{ runner.temp }}/gitleaks-*.json
+          if-no-files-found: warn
+          retention-days: 7
 
   upstream:
     runs-on: ${{ matrix.os }}
@@ -93,14 +105,22 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - name: Install exact declared upstream without lifecycle scripts
+      - name: Install exact declared upstreams without lifecycle scripts
         shell: bash
-        run: npm install --prefix "$RUNNER_TEMP/codex-probe" --ignore-scripts --no-audit --no-fund @openai/codex@0.173.0-alpha.4.1
-      - name: Check protocol contracts and isolated read-only transport
+        run: |
+          set -euo pipefail
+          for version in 0.173.0-alpha.4.1 0.174.0-alpha.17; do
+            npm install --prefix "$RUNNER_TEMP/codex-probe-$version" --ignore-scripts --no-audit --no-fund "@openai/codex@$version"
+          done
+      - name: Check both protocol targets and isolated read-only transports
         shell: bash
-        run: node scripts/check-upstream.mjs --codex "$RUNNER_TEMP/codex-probe/node_modules/@openai/codex/bin/codex.js" --lock "$RUNNER_TEMP/codex-probe/package-lock.json" --output "$RUNNER_TEMP/upstream.json"
+        run: |
+          set -euo pipefail
+          for version in 0.173.0-alpha.4.1 0.174.0-alpha.17; do
+            node scripts/check-upstream.mjs --codex "$RUNNER_TEMP/codex-probe-$version/node_modules/@openai/codex/bin/codex.js" --lock "$RUNNER_TEMP/codex-probe-$version/package-lock.json" --output "$RUNNER_TEMP/upstream-$version.json"
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: upstream-${{ matrix.os }}
-          path: ${{ runner.temp }}/upstream.json
+          path: ${{ runner.temp }}/upstream-*.json
           if-no-files-found: error

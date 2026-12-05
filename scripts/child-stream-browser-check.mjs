@@ -147,6 +147,9 @@ try {
   });
   await page.goto(origin + '/');
   await page.locator('#threads button').first().click();
+  await page.locator('.child-chat summary').first().waitFor();
+  assert.equal(await page.locator('.child-chat details').first().evaluate(node=>node.open),false);
+  await page.locator('.child-chat summary').first().click();
   await page.getByText('Initial synthetic child output', { exact: true }).waitFor();
   await page.getByText('Watching saved output', { exact: true }).waitFor();
   await page.waitForTimeout(70);
@@ -182,6 +185,9 @@ try {
   fs.appendFileSync(file, record('Missed during reconnect'));
   await page.goto(origin + '/');
   await page.locator('#threads button').first().click();
+  await page.locator('.child-chat summary').first().waitFor();
+  assert.equal(await page.locator('.child-chat details').first().evaluate(node=>node.open),false);
+  await page.locator('.child-chat summary').first().click();
   await page.getByText('Missed during reconnect', { exact: true }).waitFor();
   assert.ok(sockets >= 2);
   assert.deepEqual(errors, []);

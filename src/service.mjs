@@ -21,6 +21,8 @@ import { ThreadStatus } from './thread-status.mjs';
 import fs from 'node:fs/promises';
 import { nativeFallbackInput } from './native-fallback-input.mjs';
 import { queueControls, inputRevision, editableQueueText } from './queue-controls.mjs';
+import { nativeReviewOwner, validateReviewRequest } from './native-review.mjs';
+import { nativeModels, modelSettingsRevision, selectedModelSettings } from './model-settings.mjs';
 
 const textInput = (text) => [{ type: 'text', text, text_elements: [] }];
 export function limitOutput(value) {
@@ -33,6 +35,32 @@ export function limitOutput(value) {
 }
 
 export class BridgeService extends EventEmitter {
+  async readReview(id) {
+    checkId(id);
+    const owner = await nativeReviewOwner(this.editorHosts, id);
+    return { review: owner?.review || null };
+  }
+  async confirmReview(id, body) {
+    const request = {
+      threadId: id,
+      turnId: body.turnId,
+      revision: body.revision,
+      acknowledged: body.acknowledged,
+      action: body.action ?? 'continue'
+    };
+    validateReviewRequest(request);
+    const owner = await nativeReviewOwner(this.editorHosts, id);
+    if (
+      !owner ||
+      !owner.review.canContinue ||
+      owner.review.turnId !== request.turnId ||
+      owner.review.revision !== request.revision
+    )
+      throw new HttpError(409, 'The native review changed. Read the current findings again.');
+    if (request.action === 'send-to-chat' && owner.review.canSendToChat !== true)
+      throw new HttpError(409, 'This native connection cannot send the full review findings yet.');
+    return this.editorHosts.request(owner.file, 'confirmReview', request);
+  }
   constructor(
     rpc,
     config,
@@ -42,6 +70,7 @@ export class BridgeService extends EventEmitter {
       queueIdleMs = 60000,
       editorQueue,
       editorDrafts,
+      bridgeDrafts,
       editorHosts,
       journal,
       statusOptions
@@ -65,6 +94,7 @@ export class BridgeService extends EventEmitter {
     this.editorHosts = editorHosts;
     this.journal = journal;
     this.editorDrafts = editorDrafts;
+    this.bridgeDrafts = bridgeDrafts;
     this.legacyHistory = new Set();
     this.historyThreads = new Map();
     this.itemHistory = new ItemHistory(rpc, {
@@ -97,6 +127,26 @@ export class BridgeService extends EventEmitter {
     this.agentLinks = new Map();
     this.childVisibility = new ChildOutputVisibility();
     this.threadStatuses = new ThreadStatus(rpc, {
+      describe: async (id) => {
+        const [goal, turns] = await Promise.allSettled([
+          rpc.request('thread/goal/get', { threadId: id }, 2000),
+          rpc.request(
+            'thread/turns/list',
+            { threadId: id, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' },
+            2000
+          )
+        ]);
+        const summary = {};
+        if (goal.status === 'fulfilled') summary.goalStatus = goal.value?.goal?.status || null;
+        if (turns.status === 'fulfilled') {
+          const latest = turns.value?.data?.[0];
+          summary.reviewRequired =
+            latest?.status === 'failed' &&
+            latest.error?.codexErrorInfo === 'misalignmentPolicyViolation';
+        }
+        return summary;
+      },
+      changed: () => this.emit('event', { method: 'bridge/statusesChanged', params: {} }),
       ...statusOptions,
       evidence: (id) => ({
         active: this.active.get(id),
@@ -311,6 +361,12 @@ export class BridgeService extends EventEmitter {
         statusFileUnavailable: t.statusFileUnavailable,
         statusObserved: t.statusObserved,
         statusSource: t.statusSource,
+        goalStatus: t.goalStatus,
+        reviewRequired: t.reviewRequired,
+        approvals: this.approvalViews(t.id).map((request) => ({
+          method: request.method,
+          status: request.status
+        })),
         updatedAt: t.updatedAt,
         source: t.source
       }))
@@ -327,9 +383,11 @@ export class BridgeService extends EventEmitter {
           ...this.settings.get(id),
           ...(resumed.collaborationMode ? { collaborationMode: resumed.collaborationMode } : {}),
           ...(resumed.model ? { model: resumed.model } : {}),
-          ...(resumed.reasoningEffort !== undefined ? { effort: resumed.reasoningEffort } : {})
+          ...(resumed.reasoningEffort !== undefined ? { effort: resumed.reasoningEffort } : {}),
+          ...(resumed.serviceTier !== undefined ? { serviceTier: resumed.serviceTier } : {})
         });
       this.subscribed.set(id, this.rpc.epochFor?.(id) ?? this.rpc.epoch);
+      this.emit('event', { method: 'bridge/settingsChanged', params: { threadId: id } });
     } catch (e) {
       if (/active writer|another app|writer lock/i.test(e.message))
         throw new HttpError(
@@ -520,6 +578,7 @@ export class BridgeService extends EventEmitter {
       nativeDraft: this.editorDrafts?.read(id) || null,
       goal: goalReply.goal || null,
       settings: this.settings.get(id) || null,
+      modelSettingsRevision: modelSettingsRevision(this.settings.get(id)),
       turns: turns.data,
       historyView: history.historyView,
       items: entries.map((entry) =>
@@ -795,12 +854,15 @@ export class BridgeService extends EventEmitter {
     const nativeControls =
       this.config.nativeQueueControls !== false &&
       !!scope &&
-      this.editorHosts.status(scope.file).writable &&
-      !(await this.editorQueue.failed(id)).length &&
-      !scope.ids.some((value) => this.nativeFallbackIds.has(value));
+      this.editorHosts.status(scope.file).writable;
+    const failedIds = new Set(((await this.editorQueue?.failed?.(id)) || []).map((row) => row.id));
+    const handoffPending =
+      failedIds.size > 0 || scope?.ids.some((value) => this.nativeFallbackIds.has(value));
     const nativeView =
         this.config.nativeServerQueue === true ? this.editorHosts?.serverQueueStatus?.(id) : null,
-      local = native.filter((q) => !this.nativeFallbackIds.has(q.clientUserMessageId)),
+      local = native
+        .filter((q) => !this.nativeFallbackIds.has(q.clientUserMessageId))
+        .map((q) => ({ ...q, nativeFailure: failedIds.has(q.clientUserMessageId) })),
       external = result.data || [];
     // The verified native coordinator displays server entries before its local
     // composer entries. Keep that same group order once attachment is observed.
@@ -812,7 +874,8 @@ export class BridgeService extends EventEmitter {
     const controlledRows = queueControls(rows, {
       nativeControls,
       nativeDispatch,
-      nativeRevision: scope?.revision
+      nativeRevision: scope?.revision,
+      nativeReorder: !handoffPending
     });
     return {
       data: controlledRows.map((q) => ({
@@ -822,7 +885,11 @@ export class BridgeService extends EventEmitter {
         ...(q.source ? { source: q.source } : {}),
         input: this.publicItem(id, { id: q.id, type: 'userMessage', content: q.input }).content,
         ...(q.source === 'editor'
-          ? { nativeControls, nativeDispatch, ...(scope ? { nativeRevision: scope.revision } : {}) }
+          ? {
+              nativeControls: nativeControls && !q.nativeFailure,
+              nativeDispatch: nativeDispatch && !q.nativeFailure,
+              ...(scope ? { nativeRevision: scope.revision } : {})
+            }
           : {})
       })),
       nextCursor: result.nextCursor || null,
@@ -833,7 +900,7 @@ export class BridgeService extends EventEmitter {
     };
   }
 
-  async create({ workspace, title, text, model, planMode = false }, { onCreated } = {}) {
+  async create({ workspace, title, text, model, effort, planMode = false }, { onCreated } = {}) {
     checkText(text);
     if (typeof planMode !== 'boolean') throw new HttpError(400, 'Choose a plan mode.');
     if (
@@ -846,12 +913,26 @@ export class BridgeService extends EventEmitter {
       (w) => path.resolve(w).toLowerCase() === path.resolve(String(workspace || '')).toLowerCase()
     );
     if (!cwd) throw new HttpError(400, 'Choose a configured workspace.');
+    let selection;
+    if (model || effort !== undefined) {
+      const catalogue = await nativeModels(this.rpc);
+      selection = selectedModelSettings(
+        {
+          model,
+          effort:
+            effort ?? catalogue.data.find((row) => row.model === model)?.defaultReasoningEffort,
+          expectedRevision: modelSettingsRevision(null)
+        },
+        null,
+        catalogue
+      );
+    }
     const started = await this.rpc.request('thread/start', {
       cwd,
       sandbox: 'workspace-write',
       approvalPolicy: 'on-request',
       historyMode: 'paginated',
-      ...(model ? { model: String(model).slice(0, 100) } : {})
+      ...(selection ? { model: selection.model } : {})
     });
     const id = started.thread.id;
     this.subscribed.set(id, this.rpc.epoch);
@@ -864,12 +945,19 @@ export class BridgeService extends EventEmitter {
           threadId: id,
           name: title.trim().slice(0, 160)
         });
+      this.settings.set(id, {
+        ...this.settings.get(id),
+        model: started.model || model,
+        effort: started.reasoningEffort ?? null,
+        ...(started.collaborationMode ? { collaborationMode: started.collaborationMode } : {})
+      });
+      if (selection) {
+        const saved = this.settings.get(id);
+        await this.rpc.request('thread/settings/update', { threadId: id, ...selection });
+        if (this.settings.get(id) === saved) this.settings.set(id, { ...saved, ...selection });
+      }
       let collaborationMode;
       if (planMode) {
-        this.settings.set(id, {
-          model: started.model,
-          effort: started.reasoningEffort
-        });
         collaborationMode = await this.setPlanMode(id, true, { returnMode: true });
       }
       const result = await this.rpc.request('turn/start', {
@@ -892,6 +980,28 @@ export class BridgeService extends EventEmitter {
       e.threadId = id;
       throw e;
     }
+  }
+
+  preflightNativeFallback(id, row) {
+    const options = row.submissionOptions;
+    const serverDefaults =
+      options?.permissionSelection?.kind === 'server-default' &&
+      Object.keys(options.permissionSelection).length === 1 &&
+      options.permissionProfileId == null;
+    if (
+      options?.shouldSendPermissionOverrides ||
+      options?.permissionProfileId != null ||
+      (options?.permissionSelection != null && !serverDefaults) ||
+      (options?.usePermissionSelection && !serverDefaults)
+    )
+      throw new HttpError(
+        409,
+        'Retry this message in VS Code to preserve its permission selection.'
+      );
+    return nativeFallbackInput(row, {
+      collaborationMode: this.settings.get(id)?.collaborationMode,
+      serviceTier: this.settings.get(id)?.serviceTier
+    });
   }
 
   async fallbackNative(id, row) {
@@ -951,24 +1061,7 @@ export class BridgeService extends EventEmitter {
     checkId(row.id);
     if (this.disposed)
       throw new HttpError(503, 'The Bridge connection changed. Refresh before retrying.');
-    const options = row.submissionOptions;
-    const serverDefaults =
-      options?.permissionSelection?.kind === 'server-default' &&
-      Object.keys(options.permissionSelection).length === 1 &&
-      options.permissionProfileId == null;
-    if (
-      options?.shouldSendPermissionOverrides ||
-      options?.permissionProfileId != null ||
-      (options?.permissionSelection != null && !serverDefaults) ||
-      (options?.usePermissionSelection && !serverDefaults)
-    )
-      throw new HttpError(
-        409,
-        'Retry this message in VS Code to preserve its permission selection.'
-      );
-    const input = nativeFallbackInput(row, {
-      collaborationMode: this.settings.get(id)?.collaborationMode
-    });
+    const input = this.preflightNativeFallback(id, row);
     const existing = await this.rpc.request('thread/queue/list', { threadId: id, limit: 100 });
     const queued = existing.data.find((q) => q.clientUserMessageId === row.id);
     if (queued) {
@@ -1013,7 +1106,7 @@ export class BridgeService extends EventEmitter {
       if (error.code !== 'other_owner') throw error;
     }
     // Reads can race a mode change; validate again immediately before submission.
-    nativeFallbackInput(row, { collaborationMode: this.settings.get(id)?.collaborationMode });
+    this.preflightNativeFallback(id, row);
     if (
       row.submissionOptions?.collaborationMode?.mode === 'plan' &&
       this.settings.get(id)?.collaborationMode?.mode !== 'plan'
@@ -1149,6 +1242,7 @@ export class BridgeService extends EventEmitter {
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
+    this.threadStatuses.close();
     for (const [event, listener] of this.rpcListeners) this.rpc.off(event, listener);
     this.rpcListeners = [];
     this.recentCreations.clear();
@@ -1325,9 +1419,12 @@ export class BridgeService extends EventEmitter {
           'The queue changed in VS Code. Refresh before editing.',
           'native_queue_conflict'
         );
+      const failed = await this.editorQueue.failed(id);
       if (
-        scope.ids.some((value) => this.nativeFallbackIds.has(value)) ||
-        (await this.editorQueue.failed(id)).length
+        this.nativeFallbackIds.has(rawId) ||
+        failed.some((row) => row.id === rawId) ||
+        (body.action === 'reorder' &&
+          (scope.ids.some((value) => this.nativeFallbackIds.has(value)) || failed.length))
       )
         throw new HttpError(
           409,
@@ -1468,8 +1565,22 @@ export class BridgeService extends EventEmitter {
         ...(body.tokenBudget != null ? { tokenBudget: body.tokenBudget } : {})
       });
     } else throw new HttpError(400, 'Unknown goal action.');
+    this.threadStatuses.notify({ method: 'bridge/goalChanged', params: { threadId: id } });
     this.emit('event', { method: 'bridge/goalChanged', params: { threadId: id } });
     return { threadId: id, status: body.action };
+  }
+
+  async setModelSettings(id, body) {
+    checkId(id);
+    const catalogue = await nativeModels(this.rpc, id);
+    selectedModelSettings(body, this.settings.get(id), catalogue);
+    await this.attach(id);
+    const saved = this.settings.get(id);
+    const update = selectedModelSettings(body, saved, catalogue);
+    await this.rpc.request('thread/settings/update', { threadId: id, ...update });
+    if (this.settings.get(id) === saved) this.settings.set(id, { ...saved, ...update });
+    this.emit('event', { method: 'bridge/settingsChanged', params: { threadId: id } });
+    return { model: update.model, effort: update.effort };
   }
 
   async setPlanMode(id, enabled, { returnMode = false } = {}) {

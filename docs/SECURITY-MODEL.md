@@ -43,7 +43,7 @@ Selected requirements from the **5.0.0** release are mapped below. These are rev
 
 The editor-host channel is loopback-only and rejects browser Origins. It authenticates a fresh upgrade nonce with an HMAC, then uses role-bound proof of the backend token and directional AES-GCM keys. Phone access still requires private HTTPS/WSS; this internal channel does not provide TLS.
 
-Only named operations are exposed: snapshots, queue mutations, ownership/view attachment, stored-message dispatch, and bounded admission. There is no arbitrary native-method proxy or public inspector endpoint. Editing, observation, dispatch and admission have separate capability checks; incompatible helpers cannot claim write support.
+Only named operations are exposed: snapshots, queue mutations, ownership/view attachment, stored-message dispatch, bounded admission, and capability-negotiated live draft snapshot/compare-and-set. There is no arbitrary native-method proxy or public inspector endpoint. Editing, observation, dispatch and admission have separate capability checks; incompatible helpers cannot claim write support.
 
 The companion binds to one matching native owner and profile. Ambiguous hosts, retired bindings, changed official extension identities and unsupported formats disable affected operations. Reconnects revalidate the existing binding without replaying mutations.
 
@@ -52,6 +52,8 @@ Queue edits check the revision inside the native manager's serialized operation.
 Stored-message dispatch uses the original native preparation path. Its request identifies the message, queue revision and, for Steer, exact active turn. It cannot supply replacement permissions or executable source.
 
 New-input admission accepts a thread ID, original request ID, bounded text and up to four upload UUIDs. The server resolves and decrypts images, validates their actual type/size, and grants a compatible companion one read per attachment under that pending admission. Bytes cross the existing authenticated encrypted channel. The companion checks native execution readiness before persistence and captures current native Plan choice and thread permission defaults. Older companions refuse protected image admission before mutation so the server can use its existing safe backend fallback. Unknown acknowledgements cannot authorize another send.
+
+Candidate native draft writes require a matching live chat, webview epoch and document revision on the authenticated companion channel. The renderer uses a native editor transaction and returns an acknowledgment; uncertain results are not retried automatically. Persisted SQLite observations remain read-only and cannot authorize a native replacement. This does not isolate native content from the trusted Windows user or prove preservation of context outside the supported live document; see [draft limits](COMPATIBILITY.md#draft-synchronization).
 
 ## Recovery and upstream dependencies
 

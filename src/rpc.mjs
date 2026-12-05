@@ -51,7 +51,7 @@ export class RpcClient extends EventEmitter {
       ws.once('open', resolve); ws.once('error', reject);
     });
     const initialized = await this.request('initialize', this.initializeParams || {
-      clientInfo: { name: this.name, title: 'Local Codex Bridge', version },
+      clientInfo: { name: this.name, title: 'Codex Phone Control', version },
       capabilities: { experimentalApi: true }
     }, timeout);
     this.notify('initialized', {});

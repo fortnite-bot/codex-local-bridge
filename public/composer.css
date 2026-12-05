@@ -4,6 +4,10 @@
   border-radius: 22px;
 }
 .composer:focus-within { border-color: #819179; }
+.model-options { min-width:0; max-width:220px; min-height:44px; padding:6px 8px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; background:transparent; color:var(--muted); font-size:12px; font-weight:400; }
+#model-dialog select, #new-model-select, #new-effort-select { font-size:16px; }
+#model-error { color:#e5a292; }
+@media(max-width:700px){.model-options{max-width:calc(100vw - 200px);flex-shrink:1;}}
 .queued-actions,.queued-more[open] { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
 .queued-actions button,.queued-more summary { min-height:40px; }
 .queued-more summary { display:inline-grid; place-items:center; min-width:44px; list-style:none; cursor:pointer; }

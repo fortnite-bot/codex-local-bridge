@@ -1,6 +1,6 @@
 {
   "name":"codex-bridge-owner",
-  "displayName":"Codex Bridge connection",
+  "displayName":"Codex Phone Control connection",
   "publisher":"local",
   "version":"1.1.0",
   "engines":{"vscode":"^1.96.2"},

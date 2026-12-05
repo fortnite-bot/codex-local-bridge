@@ -26,10 +26,13 @@ export function editableQueueText(input = []) {
  * @param {import('./lifecycle-contracts.js').QueuedMessage[]} rows
  * @param {import('./lifecycle-contracts.js').QueueControlCapabilities} capabilities
  */
-export function queueControls(rows, { nativeControls, nativeDispatch, nativeRevision }) {
+export function queueControls(
+  rows,
+  { nativeControls, nativeDispatch, nativeRevision, nativeReorder }
+) {
   return rows.map((row) => {
     const native = row.source === 'editor',
-      writable = !native || Boolean(nativeControls);
+      writable = !native || Boolean(nativeControls && !row.nativeFailure);
     const text = editableQueueText(row.input);
     return {
       ...row,
@@ -41,9 +44,11 @@ export function queueControls(rows, { nativeControls, nativeDispatch, nativeRevi
         dispatch: native ? Boolean(nativeDispatch) : true,
         requiresConnection: !native,
         orderKey: native ? 'composer' : 'submissions',
-        reorder: writable,
+        reorder: writable && (!native || nativeReorder !== false),
         unavailable: !writable
-          ? 'Queue controls are reconnecting. Your message is kept.'
+          ? row.nativeFailure
+            ? 'This message needs delivery recovery. Your message is kept.'
+            : 'The editor connection is unavailable. Your message is kept.'
           : native && !nativeDispatch
             ? 'Send controls are reconnecting. You can still edit this message.'
             : null

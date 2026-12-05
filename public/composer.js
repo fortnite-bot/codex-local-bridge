@@ -1,3 +1,4 @@
+import {nativeReview} from './native-review.js';
 const byId = id => document.getElementById(id);
 const field = byId('message');
 const form = byId('composer');
@@ -14,6 +15,7 @@ export function closeComposerOptions() {
 
 export function renderComposer(detail, busy, stopping) {
   const draft = Boolean(field.value.trim() || Number(form.dataset.imageCount));
+  const review = Boolean(nativeReview(detail?.turns));
   busy ||= form.dataset.uploading==='true';
   const active = Boolean(detail?.activeTurn);
   const canSteer = Boolean(detail?.controlled && active);
@@ -25,7 +27,7 @@ export function renderComposer(detail, busy, stopping) {
   const label = {resume:'Resume',queue:'Queue message',steer:'Steer',start:'Send message'}[primary];
   const touch=matchMedia('(pointer:coarse)').matches;
   send.hidden = canStop && (!draft || busy);
-  send.disabled = !detail || busy || (!draft && !resume);
+  send.disabled = review || !detail || busy || (!draft && !resume);
   send.dataset.action = primary;
   send.value = primary;
   send.setAttribute('aria-label', label);
@@ -33,7 +35,7 @@ export function renderComposer(detail, busy, stopping) {
   steer.value = steerFirst ? 'queue' : 'steer';
   byId('alternate-label').textContent = steerFirst ? 'Queue instead' : 'Steer now';
   steer.hidden = !canSteer || !draft;
-  steer.disabled = !canSteer || !draft || busy;
+  steer.disabled = review || !canSteer || !draft || busy;
   const preference = byId('followup-preference');
   preference.hidden = !canSteer;
   preference.textContent = steerFirst ? 'Use Queue by default' : 'Use Steer by default';
@@ -49,6 +51,7 @@ export function renderComposer(detail, busy, stopping) {
     : canSteer
     ? label+' with Enter. More actions offers the other delivery mode.'
     : queue ? 'Enter queues a follow-up for this chat.' : 'Enter sends. Shift+Enter adds a new line.';
+  if (review) byId('delivery-note').textContent = 'Review the flagged findings in the native app before continuing. Your draft is kept here.';
 }
 
 export function wireComposer(render) {

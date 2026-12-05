@@ -6,7 +6,13 @@ Use this guide to diagnose a local installation, update it safely, manage its da
 
 Choose **Plan mode** from the composer's **+** menu to research and prepare before implementation. The Plan chip turns the mode off. A completed current plan offers **Yes, implement this plan**; this starts a normal turn with “Please implement the plan.” You can instead describe changes in the composer. New-chat setup also offers Plan mode.
 
-A native **Chat paused as a precaution** notice requires reviewing the flagged findings in Codex. It is a safety review, not Plan mode or an ordinary queue pause. Bridge does not disable that review or acknowledge it on your behalf. Review its findings in the native app before explicitly continuing; other chats can keep working.
+A native **Chat paused as a precaution** notice requires reviewing the flagged findings. It is a safety review, not Plan mode or an ordinary queue pause.
+
+Open the affected chat in Bridge. Its **Review findings** dialog opens once for the current review and reads the actual explanation from the connected native editor. Read the findings and check the acknowledgment. **Continue** confirms the review without adding a message. **Send to Chat** confirms it and includes the full findings as a user message in that same native continuation turn, asking Codex to verify them before other work. The findings come from the editor, never from browser text. Both actions close the dialog only after native confirmation. Use **×** or Escape to close it while keeping the chat paused. Nothing is acknowledged automatically. Your draft is retained.
+
+Continuation uses the original editor's native turn entry point and server-issued review context. Bridge checks the chat, failed turn and findings revision again before submitting your explicit decision. Changed findings require a fresh review. The signed decision uses the existing encrypted connection and durable receipt journal; an uncertain result is not automatically repeated. No permissions are changed and the writer remains in VS Code.
+
+A supported, unambiguous companion connection and complete native findings are required. If the editor does not expose a current review or continuation capability, Bridge keeps the chat paused and explains the unavailable connection. Refreshing the review only reads state; it does not continue work.
 
 ## Identify the running installation
 
@@ -45,7 +51,9 @@ The background supervisor maintains a local health stream, attempts web recovery
 | Native chat is visible but controls are unavailable | Check that the matching companions connected and the required capability is present. Older/incompatible or ambiguous hosts are deliberately read-only. See [Compatibility](COMPATIBILITY.md). |
 | A send has an unknown outcome | Review the native conversation and delivery history before sending a new request. An automatic retry could duplicate work; a disconnected reply is not proof of failure. |
 | Queue remains paused after Stop | This is deliberate. Reconcile native state and explicitly resume the intended work; unreadable state is kept paused. |
-| Draft differs from the current editor text | Draft mirroring follows native storage commits. It is not a keystroke stream and never overwrites a phone draft. |
+| Draft differs from the current editor text | Import happens once when opening a chat. Later native typing does not overwrite phone edits. Without an acknowledged live adapter, the native mirror follows saved storage commits. See [draft sync](#draft-sync-and-recovery). |
+| Draft saved in Bridge but not in VS Code | Check the live draft capability and whether the draft contains phone photos or unsupported native context. Existing native views may lack the candidate adapter. Keep the saved copy and follow [draft sync](#draft-sync-and-recovery). |
+| Draft sync reports a conflict or unknown outcome | Preserve both drafts and compare the actual VS Code text. A stale revision must not replace a newer native edit; an uncertain write must not be repeated automatically. |
 | Browser reports an unavailable app build | Refresh to load the currently available static assets. Capture the old/new build identifiers only if needed for a sanitized report. |
 | A schedule time is rejected | Check the schedule's displayed time zone. Invalid or ambiguous local times at clock changes are rejected. The default zone is Europe/Amsterdam. |
 
@@ -75,6 +83,27 @@ Repair follows `runtime/installed-location.json`, validates the replacement as a
 
 Startup validates both credentials before storage mutation, listening or backend startup. Setup and managed upgrade refuse an established installation with a missing or damaged token instead of silently generating a replacement. Restore the original matching pair from protected backup; do not rotate a backend credential while native connections depend on it. Error output names the credential/action without displaying its contents. Current 32-byte base64url and legacy hexadecimal or padded standard-base64 encodings are preserved without re-encoding. Follow [Security](../SECURITY.md) for deliberate access revocation or rotation.
 
+## Draft sync and recovery
+
+Opening a chat can copy supported native text once into an empty phone composer. Bridge's saved draft takes precedence, including an intentional clear. Native typing after that import does not continuously replace your phone text. Leaving the chat saves intentional changes in encrypted Bridge storage; an empty field that is still loading does not clear VS Code.
+
+The controls 1.6.0 candidate can replace or intentionally clear a supported native text composer when its live chat, document and context revision still matches. Draft discovery and its authenticated connection are independent of queue-coordinator readiness. A queue capability failure is therefore different from an unavailable or ambiguous composer. Native SQLite data is never written by Bridge.
+
+Text replacement requires a plain document with verified empty native context and no pending operation, upload, paste or capture. A settled native attachment also blocks this text-only path. Phone photos stay in the encrypted Bridge draft, reopen there, and block text-only native replacement; removing a photo updates the Bridge draft without flattening native attachments. When live context cannot be verified, a saved caption must not be imported as if it represented the complete native input.
+
+Startup capture covers future views and participates in native sidebar/custom-editor restoration. An isolated warm reload has exercised it, but activation order between extensions is not guaranteed. The separate zero-reload bootstrap for existing views remains fixture-tested only. Do not reload an active editor to obtain this capability or assume installing files updates its loaded code. Keep the saved Bridge draft and check the [candidate limits](COMPATIBILITY.md#draft-synchronization); an unsupported existing view remains read-only.
+
+Source contributors can repeat the account-free boundaries with:
+
+```powershell
+node --test test/native-composer-context.test.mjs test/native-view-discovery.test.mjs test/native-draft-independent.test.mjs test/native-draft-contract-review.test.mjs
+node scripts/live-draft-browser-check.mjs --webkit
+```
+
+These commands use synthetic fixtures. They do not operate an installed editor or prove physical-phone, clean-machine or production deployment acceptance.
+
+For a conflict, keep the newer native edit and the saved Bridge copy, then choose the intended text deliberately. For an unknown outcome, inspect VS Code before retrying: loss of an acknowledgment does not show whether replacement occurred. Draft help explains unavailable capabilities; save failures, conflicts and uncertain writes are reported separately.
+
 ## Upgrading an installation
 
 Managed upgrade reads configuration and isolated-editor settings from the active managed target, even when the new source checkout has different defaults. Migration from an unversioned configuration to `configVersion: 1` only adds the version and preserves unknown settings. A custom supervisor port is retained. Missing/damaged active settings or unsupported versions are not replaced with source defaults. The legacy script still copies code in place; see the [versioned lifecycle boundary](INSTALLATION-LIFECYCLE.md) for the separate graphical versioned installation. Existing legacy installations are not adopted by that setup.
@@ -84,7 +113,7 @@ Managed upgrade reads configuration and isolated-editor settings from the active
 3. Finish or safely pause work and reconcile uncertain deliveries. Disable automatic startup/recovery while performing intentional maintenance so it does not race a stopped web service.
 4. Protect a private backup of the relevant configuration and durable state if needed. Understand the [restoration limits](#local-data-and-retention) before relying on it.
 5. Run the existing managed installer from the prepared source only after reviewing its effects. It can stop the identified Bridge web process, copy durable state, update local source/configuration, and register startup recovery. It does not intentionally terminate the detached Codex engine or reload active editors.
-6. Update the local companions through `scripts/Install-Editor-Connection.ps1` when their code changed. Already-running native relays retain their loaded code until the next native connection; do not assume installed files immediately change active sessions.
+6. Update the local companions through `scripts/Install-Editor-Connection.ps1` when their code changed. Active editors retain their loaded companion version until VS Code next loads the updated extension. Keep ongoing work running; reconnecting the website alone does not activate the new files.
 7. Check local health, the private route, and the intended browser/native workflow. Confirm scheduled work and queues before re-enabling or resuming automatic activity.
 
 There is no automated whole-installation rollback command or validated universal downgrade path. Keep a known source revision, but do not assume old code can safely consume newer runtime/native storage. Replacing source alone is not equivalent to restoring consistent operation.
@@ -107,7 +136,7 @@ Include `runtime/schedule-signing-key.pem`, signed schedules and delivery receip
 
 Disposable encrypted server diagnostics are limited to 8 MiB; phone-read diagnostics to 2 MiB. Appending a record triggers retention of the newest whole authenticated records, with no idle polling. This rule never applies to receipts or signed audit history. Damaged logs are left intact for investigation. The authenticated `/api/storage` read reports category sizes, warning budgets and whether its bounded metadata scan was incomplete; it never includes private paths or message contents. Budgets for durable state and media are warnings, not permission to delete work.
 
-Static browser build caches are checked on application startup. The current build, two newest generations and builds requested in the last 30 days are retained. Only recognized generated files are removed; unknown entries, links and incomplete scans are preserved. Browser requests renew old-build leases without an interval timer. Uploaded images remain separate durable data: the Bridge cannot prove that a native draft or historical conversation no longer references them, so age alone never authorizes image deletion.
+Static browser build caches are checked on application startup. The current build, two newest generations and builds requested in the last 30 days are retained. Only recognized generated files are removed; unknown entries, links and incomplete scans are preserved. Browser requests renew old-build leases without an interval timer. Images are retained unless they qualify for the narrow cancelled-upload cleanup below; age alone never authorizes image deletion.
 
 | Location | Contents and implications |
 | --- | --- |
@@ -124,9 +153,18 @@ Static browser build caches are checked on application startup. The current buil
 | `runtime/native-adapters/`, engine/editor copies, process records | Installation-specific integration and recovery state; not portable source artifacts. |
 | Codex/VS Code's own storage | Native conversations, drafts, and queues outside Bridge's runtime; a Bridge backup is not a complete native-account backup. |
 
-Receipt logs compact automatically after 4 MiB when enough superseded records exist. Compaction retains the latest record for every request identity, including uncertainty and Stop/resume outcomes. It does not expire unique identities or trim signed schedule history. If compaction fails, the original history remains available and `/api/status` reports the maintenance error. Uploads are not automatically deleted: native queues or external state may still reference them. Automatic backup retention is described below.
+Receipt logs compact automatically after 4 MiB when enough superseded records exist. Compaction retains the latest record for every request identity, including uncertainty and Stop/resume outcomes. It does not expire unique identities or trim signed schedule history. If compaction fails, the original history remains available and `/api/status` reports the maintenance error. Historical uploads and images exposed to native work remain protected. Cancelled-upload cleanup follows the separate rules below. Automatic backup retention is described below.
 
 Use the supported backup route below for a consistent snapshot of Bridge-owned state, rather than copying files while its writers are active. Protect snapshots as sensitive data and test restoration in isolation before trusting them. Reconcile schedules and receipts together against actual native history; stale snapshots can omit knowledge of completed work. Do not start automatic delivery from an old backup without that review.
+
+### Cancelled image uploads
+
+Removing a newly uploaded attachment schedules cleanup after a 24-hour grace period. Only its original authenticated device can request cancellation. The server verifies ownership, elapsed time, protected image bytes and stored references; browser claims that an image is unused are insufficient. Leaving a chat waits for in-flight uploads before saving its draft.
+
+Drafts, queues, schedules, prepared worker requests and image reads protect referenced images permanently from this cleanup. Historical uploads with unknown ownership are retained. Cleanup uses an expiry timer rather than interval scans and works independently of automatic backups. Damaged or uncertain state retains the files and backs off before retrying. It never removes delivery receipts or native conversation storage.
+
+The encrypted `upload-lifecycle.cbe` ledger and `upload-guard-*.cbe` reference markers are durable state included in backups and updates. Restoring state or passing through an untracked older server version conservatively protects prior candidates. Do not remove these files to force cleanup. This policy deliberately favors keeping images over reclaiming space.
+
 
 ## Supported state maintenance
 
@@ -156,7 +194,7 @@ Also reconcile restored browser approvals and revocations against the latest ret
 
 ## Removing phone access or uninstalling
 
-For the packaged application, open **Codex Bridge** on the PC. **Disable phone access** revokes browser access while native work continues. **Pair again with new access** replaces the old browser link. **Stop Bridge and recovery** preserves Stop until a deliberate Start. Use the **Remove** screen to uninstall, retaining private data by default. See [the versioned lifecycle](INSTALLATION-LIFECYCLE.md) for update and removal limits.
+For the packaged application, open **Codex Phone Control** on the PC. **Disable phone access** revokes browser access while native work continues. **Pair again with new access** replaces the old browser link. **Stop Bridge and recovery** preserves Stop until a deliberate Start. Use the **Remove** screen to uninstall, retaining private data by default. See [the versioned lifecycle](INSTALLATION-LIFECYCLE.md) for update and removal limits.
 
 The commands and process records below apply to legacy/source-managed installations. Do not apply their old process layout to a versioned installation.
 

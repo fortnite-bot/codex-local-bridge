@@ -4,9 +4,9 @@ $bridgeRoot = $PSScriptRoot
 $bridgeDesktop = [Environment]::GetFolderPath('Desktop')
 $bridgeShell = New-Object -ComObject WScript.Shell
 $bridgeLinks = @(
-    @{ Name = 'Codex Bridge'; Script = 'Start-Bridge.ps1'; Extra = ' -OpenBrowser'; Icon = (Join-Path $env:SystemRoot 'System32\shell32.dll') },
-    @{ Name = 'VS Code - Codex Bridge'; Script = 'Open-Bridge-VSCode.ps1'; Extra = ''; Icon = (Join-Path $bridgeRoot 'runtime\editor\Code.exe') },
-    @{ Name = 'Codex Bridge - Connect Phone'; Script = 'Connect-Phone.ps1'; Extra = ''; Icon = (Join-Path $env:SystemRoot 'System32\shell32.dll') }
+    @{ Name = 'Codex Phone Control'; LegacyName = 'Codex Bridge'; Script = 'Start-Bridge.ps1'; Extra = ' -OpenBrowser'; Icon = (Join-Path $env:SystemRoot 'System32\shell32.dll') },
+    @{ Name = 'VS Code - Codex Phone Control'; LegacyName = 'VS Code - Codex Bridge'; Script = 'Open-Bridge-VSCode.ps1'; Extra = ''; Icon = (Join-Path $bridgeRoot 'runtime\editor\Code.exe') },
+    @{ Name = 'Codex Phone Control - Connect Phone'; LegacyName = 'Codex Bridge - Connect Phone'; Script = 'Connect-Phone.ps1'; Extra = ''; Icon = (Join-Path $env:SystemRoot 'System32\shell32.dll') }
 )
 foreach ($bridgeLink in $bridgeLinks) {
     $bridgeLinkPath = Join-Path $bridgeDesktop ($bridgeLink.Name + '.lnk')
@@ -15,8 +15,15 @@ foreach ($bridgeLink in $bridgeLinks) {
     $bridgeShortcut.TargetPath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $bridgeShortcut.Arguments = '-NoProfile ' + $(if ($bridgeLink.Script -eq 'Connect-Phone.ps1') { '-NoExit ' } else { '' }) + '-ExecutionPolicy Bypass -File "' + (Join-Path $bridgeRoot $bridgeLink.Script) + '"' + $bridgeLink.Extra
     $bridgeShortcut.WorkingDirectory = $bridgeRoot
-    $bridgeShortcut.Description = 'Use the shared local Codex backend.'
+    $bridgeShortcut.Description = 'Control Codex on your computer from your phone.'
     $bridgeShortcut.IconLocation = $bridgeLink.Icon + ',0'
     $bridgeShortcut.Save()
+    $bridgeLegacyPath = Join-Path $bridgeDesktop ($bridgeLink.LegacyName + '.lnk')
+    if (Test-Path -LiteralPath $bridgeLegacyPath) {
+        $bridgeLegacy = $bridgeShell.CreateShortcut($bridgeLegacyPath)
+        if ($bridgeLegacy.TargetPath -eq $bridgeShortcut.TargetPath -and $bridgeLegacy.Arguments -eq $bridgeShortcut.Arguments) {
+            Remove-Item -LiteralPath $bridgeLegacyPath
+        }
+    }
 }
-Write-Output 'Created Codex Bridge, VS Code - Codex Bridge, and Connect Phone desktop shortcuts.'
+Write-Output 'Created Codex Phone Control desktop shortcuts.'

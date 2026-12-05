@@ -12,26 +12,44 @@ export class LiveSocket {
     const ws = this.ws = new WebSocket(url,encryptedProtocol);
     const channel=this.channel=new SecureChannel('client');
     ws.binaryType = 'arraybuffer';
+    let receiving=Promise.resolve(),queuedFrames=0,queuedBytes=0,opened=false;
+    const active=()=>!this.closed&&!this.ended&&ws.readyState===WebSocket.OPEN;
     const opening = setTimeout(() => ws.close(),8000);
     ws.onopen = async () => {
-      try {ws.send(await channel.offer());}catch{ws.close();}
+      try {const offer=await channel.offer();if(active())ws.send(offer);}catch{ws.close();}
     };
-    ws.onmessage = async ({data}) => {
-      let m;
-      try {
+    ws.onmessage = ({data}) => {
+      if(!active())return receiving;
+      const bytes=data?.byteLength;
+      // WebCrypto yields while deriving keys. Queue the whole hello/event
+      // handler, not just decryptions, so a first event cannot enter a second
+      // handshake. Bounds also cover slow key derivation and bursty peers.
+      if(!Number.isSafeInteger(bytes)||bytes<1||queuedFrames>=256||queuedBytes+bytes>32*1024*1024){ws.close();return receiving;}
+      queuedFrames++;queuedBytes+=bytes;
+      receiving=receiving.then(async()=>{
+        if(!active())return;
         if(ws.protocol!==encryptedProtocol)throw Error('Encrypted channel required');
-        if(!channel.ready){await channel.handshake(data);clearTimeout(opening);onOpen();return;}
-        m=await channel.open(data);
-      } catch { ws.close(); return; }
-      this.lastMessageAt=Date.now();
-      if (m.event) { onEvent(m.event); return; }
-      const p = this.pending.get(m.id);
-      if (!p) return;
-      clearTimeout(p.timer); this.pending.delete(m.id);
-      if (m.error) p.reject(Object.assign(new Error(m.error),{status:m.status,code:m.code,threadId:m.threadId}));
-      else p.resolve(m.result);
+        if(!opened){
+          await channel.handshake(data);
+          if(!active())return;
+          if(!channel.ready)throw Error('Encrypted channel unavailable');
+          opened=true;clearTimeout(opening);onOpen();return;
+        }
+        const m=await channel.open(data);
+        if(!active())return;
+        this.lastMessageAt=Date.now();
+        if (m.event) { onEvent(m.event); return; }
+        const p = this.pending.get(m.id);
+        if (!p) return;
+        clearTimeout(p.timer); this.pending.delete(m.id);
+        if (m.error) p.reject(Object.assign(new Error(m.error),{status:m.status,code:m.code,threadId:m.threadId}));
+        else p.resolve(m.result);
+      }).catch(()=>{ws.close();}).finally(()=>{queuedFrames--;queuedBytes-=bytes;});
+      return receiving;
     };
     ws.onclose = () => {
+      if(this.ended)return;
+      this.ended=true;
       clearTimeout(opening);
       for (const p of this.pending.values()) { clearTimeout(p.timer); p.reject(this.lost(p.action)); }
       this.pending.clear();
@@ -41,7 +59,7 @@ export class LiveSocket {
   lost(action) {
     return Object.assign(new Error(action ? 'Connection lost. Check the chat before retrying. Your input is kept.' : 'Reconnecting to your PC…'),{network:true});
   }
-  get ready() { return this.ws.readyState === WebSocket.OPEN && this.channel.ready; }
+  get ready() { return !this.closed&&!this.ended&&this.ws.readyState === WebSocket.OPEN && this.channel.ready; }
   // A phone can keep a half-open socket across a Wi-Fi or lid transition.
   // Only an explicitly submitted Queue uses this one-shot alternate path.
   // The identical durable request ID lets either path return the same receipt.
@@ -77,7 +95,10 @@ export class LiveSocket {
       const timer = setTimeout(() => { this.pending.delete(id); reject(this.lost(action)); this.ws.close(); },action ? 45000 : 25000);
       this.pending.set(id,{resolve,reject,timer,action});
       this.channel.seal({...frame,id}).then(data=>{
-        if(this.pending.has(id))this.ws.send(data);
+        if(this.pending.has(id)){
+          if(this.ready)this.ws.send(data);
+          else{clearTimeout(timer);this.pending.delete(id);reject(this.lost(action));}
+        }
       }).catch(()=>{clearTimeout(timer);this.pending.delete(id);reject(this.lost(action));this.ws.close();});
     });
   }

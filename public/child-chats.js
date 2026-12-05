@@ -15,7 +15,7 @@ export class ChildChats {
     this.generation = (this.generation || 0) + 1;
     this.entries = new Map();
   }
-  mount(container, { kind, itemId = '', threadId, title }) {
+  mount(container, { kind, itemId = '', threadId, title, readOnly = false }) {
     const key = kind + '/' + (kind === 'native' ? '' : itemId + '/') + threadId;
     let entry = this.entries.get(key);
     if (entry && kind === 'native' && entry.itemId !== itemId) {
@@ -40,7 +40,8 @@ export class ChildChats {
         body = node('div', 'child-output', 'Loading visible output…'),
         more = node('button', 'subtle', 'Load earlier messages');
       more.type = 'button';
-      details.open = true;
+      more.hidden = readOnly;
+      details.open = false;
       details.append(summary, body, more);
       card.append(heading, details);
       const status = node('p', 'muted child-stream-state', 'Loading visible output…');
@@ -56,6 +57,7 @@ export class ChildChats {
         more,
         status,
         live: new LiveState(),
+        readOnly,
         loading: false
       };
       this.entries.set(key, entry);
@@ -164,7 +166,7 @@ export class ChildChats {
     }
     for (const row of [...entry.body.childNodes]) if (!kept.has(row)) row.remove();
     if (!kept.size) entry.body.textContent = 'Waiting for visible output…';
-    entry.more.hidden = !entry.cursor && !entry.backlog?.length;
+    entry.more.hidden = entry.readOnly || (!entry.cursor && !entry.backlog?.length);
   }
   event(message) {
     const p = message.params || {};

@@ -25,4 +25,4 @@ if ($OpenBrowser) {
     $bridgeBrowserUrl=if($bridgeConfig.publicOrigin){$bridgeConfig.publicOrigin}else{$bridgeUrl}
     Start-Process ($bridgeBrowserUrl + '/#token=' + $bridgeToken)
 }
-Write-Output "Codex Bridge is available at $bridgeUrl"
+Write-Output "Codex Phone Control is available at $bridgeUrl"

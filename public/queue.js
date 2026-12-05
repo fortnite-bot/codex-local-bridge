@@ -19,8 +19,8 @@ export class QueuedMessagesView {
     this.accepted=new Map();this.extra=new Map();this.visibleIds=new Set();this.signature='';this.headSignature='';this.cursor=null;this.loading=false;this.generation=0;
     more.onclick=()=>this.next();
   }
-  clear(){this.accepted.clear();this.extra.clear();this.visibleIds.clear();this.signature='';this.headSignature='';this.detail=null;this.cursor=null;this.loading=false;this.generation++;this.list.replaceChildren();this.panel.hidden=true;this.more.disabled=false;this.more.hidden=true;}
-  accept(item){this.accepted.set(item.id,{...item,awaitingSnapshot:true});this.panel.open=true;if(this.detail)this.render(this.detail,false,true);}
+  clear(){this.accepted.clear();this.extra.clear();this.visibleIds.clear();this.signature='';this.headSignature='';this.detail=null;this.cursor=null;this.loading=false;this.generation++;this.list.replaceChildren();this.panel.hidden=true;this.panel.open=false;this.more.disabled=false;this.more.hidden=true;}
+  accept(item){this.accepted.set(item.id,{...item,awaitingSnapshot:true});if(this.detail)this.render(this.detail,false,true);}
   async next(){
     if(this.loading||!this.cursor)return;
     const generation=this.generation;this.loading=true;this.more.disabled=true;
@@ -50,7 +50,6 @@ export class QueuedMessagesView {
       if(!saved.has(id))saved.set(id,{...q,starting:!q.awaitingSnapshot});
     }
     const rows=[...saved.values()].filter(q=>!delivered.has(q.clientUserMessageId));
-    if(rows.some(q=>!this.visibleIds.has(q.id)))this.panel.open=true;
     this.visibleIds=new Set(rows.map(q=>q.id));
     this.panel.hidden=!rows.length&&!queue.error;
     this.count.textContent=queue.error?'(unavailable)':`(${rows.length}${this.cursor?'+' : ''})`;

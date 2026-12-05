@@ -31,13 +31,16 @@ const stateFiles = new Set([
   'local-action-key.pem',
   'local-action-device.json',
   'supervisors.json',
-  'phone-access.cbe'
+  'phone-access.cbe',
+  'upload-lifecycle.cbe'
 ]);
-const preparedRequest = (name) =>
-  /^supervisor-request-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.cbe$/.test(name);
+const protectedWorkRecord = (name) =>
+  /^(?:supervisor-request|upload-guard)-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.cbe$/.test(
+    name
+  );
 const allowed = (name) =>
   stateFiles.has(name) ||
-  preparedRequest(name) ||
+  protectedWorkRecord(name) ||
   /^uploads\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(name) ||
   /^drafts\/[a-f0-9]{64}\.cbe$/.test(name);
 async function digest(file) {
@@ -54,7 +57,7 @@ async function regular(file) {
 async function inventory(root) {
   const files = [];
   for (const name of await fs.readdir(root))
-    if (preparedRequest(name)) {
+    if (protectedWorkRecord(name)) {
       await regular(path.join(root, name));
       files.push(name);
     }
@@ -123,9 +126,9 @@ export async function createStateBackup(
     if (error.code !== 'ENOENT') throw error;
   }
   const files = await inventory(runtime);
-  if (files.some((name) => name.startsWith('drafts/') || preparedRequest(name)) && !cipher)
+  if (files.some((name) => name.startsWith('drafts/') || protectedWorkRecord(name)) && !cipher)
     throw Error('Prompt backups require protected storage access.');
-  for (const name of files.filter(preparedRequest))
+  for (const name of files.filter(protectedWorkRecord))
     readProtectedFile(path.join(runtime, name), cipher);
   for (const required of [
     'config.json',
@@ -344,7 +347,7 @@ export async function verifyStateBackup(backup, trustedPublicKey, { cipher } = {
     throw Error('Backup inventory does not match its signed manifest.');
   if (
     manifest.files.some(
-      (entry) => entry.name.startsWith('drafts/') || preparedRequest(entry.name)
+      (entry) => entry.name.startsWith('drafts/') || protectedWorkRecord(entry.name)
     ) &&
     !manifest.protection
   )

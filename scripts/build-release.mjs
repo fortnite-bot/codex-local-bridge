@@ -16,12 +16,17 @@ export async function buildRelease({ root = ROOT, out = path.join(ROOT, 'dist'),
     throw Error('Release tag must match the package version.');
   const commit = git('rev-parse', 'HEAD');
   if (!/^[a-f0-9]{40,64}$/.test(commit)) throw Error('Invalid source revision.');
-  const changes = await fs.readFile(path.join(root, 'docs/CHANGELOG.md'), 'utf8'),
-    heading = '## ' + pkg.version;
-  const start = changes.indexOf(heading + '\n');
+  const changes = (await fs.readFile(path.join(root, 'docs/CHANGELOG.md'), 'utf8'))
+      .replace(/\r\n?/g, '\n')
+      .split('\n'),
+    heading = '## ' + pkg.version,
+    start = changes.indexOf(heading);
   if (start < 0) throw Error('Versioned release notes are missing.');
-  const end = changes.indexOf('\n## ', start + heading.length),
-    notes = changes.slice(start + heading.length, end < 0 ? undefined : end).trim();
+  const end = changes.findIndex((line, index) => index > start && line.startsWith('## ')),
+    notes = changes
+      .slice(start + 1, end < 0 ? undefined : end)
+      .join('\n')
+      .trim();
   if (!notes) throw Error('Release notes are empty.');
   const owner = JSON.parse(await fs.readFile(path.join(root, 'editor-owner/package.json'), 'utf8')),
     controls = JSON.parse(

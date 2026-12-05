@@ -39,6 +39,8 @@ test('four independently owned chats report running through passive owner reads;
     calls.push({ method, params });
     if (method === 'thread/list')
       return { data: ['a', 'b', 'c', 'd'].map((id) => ({ id, status: { type: 'notLoaded' } })) };
+    if(method==='thread/goal/get')return {goal:null};
+    if(method==='thread/turns/list')return {data:[]};
     assert.equal(method, 'thread/read');
     return {
       thread: {
@@ -69,7 +71,7 @@ test('four independently owned chats report running through passive owner reads;
     (await service.list()).data.map((row) => row.status.type),
     ['active', 'idle', 'active', 'active']
   );
-  assert.ok(calls.every((call) => ['thread/list', 'thread/read'].includes(call.method)));
+  assert.ok(calls.every((call) => ['thread/list', 'thread/read', 'thread/goal/get', 'thread/turns/list'].includes(call.method)));
   assert.ok(
     calls
       .filter((call) => call.method === 'thread/read')
@@ -221,7 +223,7 @@ test('synthetic native draft port receives revision-checked intentional clear; n
       read: () => ({ text: 'Native', revision: 'newer' }),
       compareAndSet: async (id, body) => {
         calls.push({ id, body });
-        return { applied: true };
+        return { applied: true, revision: 'acknowledged_clear' };
       }
     },
     store = new BridgeDrafts({
@@ -409,6 +411,55 @@ test('overlapping departures serialize one draft save, and a newer server draft 
   drafts.prepare('thread');
   await drafts.open('thread');
   assert.equal(value.text, 'New remote edit');
+});
+
+test('typing during a background save stays pending and departure saves the newer edit', async () => {
+  let value = {text:'',attachments:[]}, release;
+  const writes=[], notices=[];
+  const drafts=new ComposerDrafts({
+    api:async (_url,body)=>{
+      if(!body)return {draft:null};
+      writes.push(body);
+      if(writes.length===1)return new Promise(resolve=>{release=resolve;});
+      return {draft:{revision:'two',nativeSync:'unavailable'}};
+    },
+    capture:()=>({...value}),restore:next=>{value=next;},notice:message=>notices.push(message)
+  });
+  drafts.prepare('thread');await drafts.open('thread');
+  value={text:'Before',attachments:[]};drafts.touch();
+  const background=drafts.leave('background');
+  value={text:'Before and after',attachments:[]};drafts.touch();
+  const departure=drafts.leave('departure');
+  release({draft:{revision:'one',nativeSync:'unavailable'}});
+  await Promise.all([background,departure]);
+  assert.deepEqual(writes.map(row=>[row.requestId,row.text,row.expectedRevision]),[
+    ['background','Before',null],['departure','Before and after','one']
+  ]);
+  assert.equal(value.text,'Before and after');
+  assert.equal(drafts.kept.get('thread').text,'Before and after');
+  assert.equal(drafts.kept.get('thread').pending,false);
+  assert.equal(notices.length,0,'Successful Bridge saves do not interrupt typing with adapter warnings');
+});
+
+test('ordinary Bridge draft saves are silent while conflicts, uncertain writes and save failures remain visible',async()=>{
+  let sync='unavailable',fail=false,value={text:'Synthetic draft',attachments:[]};
+  const notices=[],writes=[];
+  const drafts=new ComposerDrafts({
+    api:async(_url,body)=>{
+      if(!body)return {draft:null,nativeWritable:false};
+      writes.push(body);
+      if(fail)throw Error('Synthetic draft storage failure');
+      return {draft:{...body,revision:'revision_'+writes.length,nativeSync:sync}};
+    },capture:()=>value,restore:()=>{},notice:(...args)=>notices.push(args)
+  });
+  drafts.prepare('thread');await drafts.open('thread');
+  for(sync of ['unavailable','unavailable','unsupported_context','synced']){drafts.touch();await drafts.leave('save_'+writes.length);}
+  assert.equal(writes.length,4);assert.equal(notices.length,0);
+  assert.equal(drafts.kept.get('thread').text,'Synthetic draft');assert.equal(drafts.kept.get('thread').pending,false);
+  sync='conflict';drafts.touch();await drafts.leave('conflict');assert.match(notices.at(-1)[0],/newer edit/);
+  sync='uncertain';drafts.touch();await drafts.leave('uncertain');assert.match(notices.at(-1)[0],/could not be confirmed/);assert.equal(notices.at(-1)[1],true);
+  fail=true;value={text:'Keep this newer draft',attachments:[]};drafts.touch();await drafts.leave('failure');
+  assert.deepEqual(notices.at(-1),['Synthetic draft storage failure',true]);assert.equal(drafts.kept.get('thread').text,value.text);assert.equal(drafts.kept.get('thread').pending,true);
 });
 
 test('safe child image projection retains the original media only on the server', (t) => {
@@ -612,4 +663,48 @@ test('repeated native tools referencing one child project each child event once 
   assert.equal(output.length, 1);
   assert.equal(output[0].params.threadId, 'parent');
   assert.equal(output[0].params.childThreadId, 'child');
+});
+
+test('reopening a chat waits for its older save and preserves typing and attachments under the new revision',async()=>{
+  let value={text:'',attachments:[]},release,server={draft:null},reads=0;const writes=[],notices=[];
+  const drafts=new ComposerDrafts({api:async(_url,body)=>{
+    if(!body){reads++;return structuredClone(server);}
+    writes.push(body);
+    if(writes.length===1)return new Promise(resolve=>{release=()=>{server={draft:{text:body.text,attachments:body.attachments,revision:'saved_one'}};resolve(server);};});
+    assert.equal(body.expectedRevision,server.draft.revision);
+    server={draft:{...body,revision:'saved_two'}};return server;
+  },capture:()=>structuredClone(value),restore:next=>{value=structuredClone(next);},notice:message=>notices.push(message)});
+  drafts.prepare('thread');await drafts.open('thread');
+  value={text:'First',attachments:['photo_one']};drafts.touch();const saving=drafts.leave('first');
+  drafts.prepare('other');drafts.prepare('thread');const reopening=drafts.open('thread');
+  value={text:'New typing after reopen',attachments:['photo_one','photo_two']};drafts.touch();
+  assert.equal(reads,1,'A reopened draft must not fetch a stale revision ahead of its own save');
+  release();await Promise.all([saving,reopening]);
+  assert.equal(value.text,'New typing after reopen');assert.deepEqual(value.attachments,['photo_one','photo_two']);
+  assert.equal(drafts.kept.get('thread').text,value.text);assert.equal(drafts.kept.get('thread').pending,true);
+  await drafts.leave('second');assert.equal(writes[1].expectedRevision,'saved_one');assert.deepEqual(writes[1].attachments,value.attachments);assert.equal(notices.length,0);
+});
+
+test('a delayed save from an old visit cannot replace the later visit cached on another chat',async()=>{
+  let value={text:'',attachments:[]},release;const drafts=new ComposerDrafts({
+    api:async(_url,body)=>body?new Promise(resolve=>{release=resolve;}):{draft:null},
+    capture:()=>structuredClone(value),restore:next=>{value=structuredClone(next);},notice:()=>{}
+  });
+  drafts.prepare('thread');await drafts.open('thread');value={text:'Old visit',attachments:['old_photo']};drafts.touch();const saving=drafts.leave('old');
+  drafts.prepare('other');drafts.prepare('thread');value={text:'Latest unsaved visit',attachments:['latest_photo']};drafts.touch();
+  await drafts.leave('new_not_loaded');drafts.prepare('other');
+  release({draft:{revision:'one'}});await saving;
+  assert.deepEqual(drafts.kept.get('thread'),{text:'Latest unsaved visit',attachments:['latest_photo'],pending:true});
+  assert.equal(drafts.saves.size,0);
+});
+
+test('a successful native write retains its own acknowledgement instead of adopting a later native edit',async t=>{
+ const root=fixture(t),ack='epoch:2';let native={text:'Before',revision:'epoch:1'};
+ const store=new BridgeDrafts({runtime:root,cipher:new StorageCipher(Buffer.alloc(32,9)),native:{read:()=>native,compareAndSet:async()=>{native={text:'New native edit after the write',revision:'epoch:3'};return{applied:true,revision:ack};}}});
+ const saved=await store.save('thread',{text:'Phone edit',attachments:[],expectedRevision:null,nativeRevision:'epoch:1'});
+ assert.equal(saved.draft.nativeSync,'synced');assert.equal(saved.draft.nativeRevision,ack);assert.equal(saved.nativeDraft.revision,'epoch:3');
+ let content={text:'',attachments:[]};const bodies=[];
+ const drafts=new ComposerDrafts({api:async(_url,body)=>{if(!body)return saved;bodies.push(body);return{...saved,draft:{...saved.draft,nativeSync:'conflict'}};},capture:()=>content,restore:value=>{content=value;},notice:()=>{}});
+ drafts.prepare('thread');await drafts.open('thread');content={text:'Next phone edit',attachments:[]};drafts.touch();await drafts.leave('next');
+ assert.equal(bodies[0].nativeRevision,ack);assert.equal(drafts.current.nativeRevision,ack,'A conflict must not silently authorize overwriting the newer native edit');
 });

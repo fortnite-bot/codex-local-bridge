@@ -4,7 +4,7 @@ Queue lifecycle/recovery and request/approval lifecycle live in `src/queue-lifec
 
 Use the repository's `.editorconfig` for new edits and preserve existing local style. It matches Git's LF defaults and CRLF Windows scripts; this is not a request to reformat unrelated files. Review shared validation/queue rules before adding a second implementation.
 
-The repository owner maintains the current default branch. Use issues for reproducible bugs and focused proposals, and pull requests for reviewable changes. The latest experimental prerelease and current default branch are maintained without a guaranteed response time or older-release backport commitment. Report security issues through [SECURITY.md](SECURITY.md).
+The repository owner maintains the current default branch. Use issues for reproducible bugs and focused proposals, and pull requests for reviewable changes. The latest published release and current default branch are maintained without a guaranteed response time or older-release backport commitment. Report security issues through [SECURITY.md](SECURITY.md).
 
 Start with the [architecture map](docs/ARCHITECTURE.md), [configuration reference](docs/CONFIGURATION.md), and [compatibility boundaries](docs/COMPATIBILITY.md).
 
@@ -43,6 +43,7 @@ Install Playwright WebKit, then run all six maintained checks:
 ```sh
 npx playwright install webkit
 node scripts/draft-browser-check.mjs --webkit
+node scripts/live-draft-browser-check.mjs --webkit
 node scripts/approval-browser-check.mjs --webkit
 node scripts/history-browser-check.mjs --webkit
 node scripts/plan-browser-check.mjs --webkit

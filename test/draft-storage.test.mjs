@@ -182,7 +182,7 @@ test('backup drains source native compare-and-set and the enclosing browser audi
       enteredNative();
       await new Promise((resolve) => (releaseNative = resolve));
       nativeRevision = 'synthetic-native-next';
-      return { applied: true };
+      return { applied: true, revision: nativeRevision };
     }
   };
   let service = {

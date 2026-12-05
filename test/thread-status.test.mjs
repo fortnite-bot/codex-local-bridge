@@ -13,6 +13,64 @@ const rows = (n) =>
   Array.from({ length: n }, (_, i) => ({ id: 'synthetic_' + i, status: { type: 'notLoaded' } }));
 const line = (type, turn = 'synthetic_turn') =>
   JSON.stringify({ type: 'event_msg', payload: { type, turn_id: turn } }) + '\n';
+
+test('activity uses exactly five labels, with reviews and questions taking priority over work',()=>{
+  const active={status:{type:'active'}};
+  assert.equal(threadStatusLabel({...active,goalStatus:'active'}),'Goal running');
+  assert.equal(threadStatusLabel({...active,goalStatus:'active',questionPending:true}),'Question');
+  assert.equal(threadStatusLabel({...active,questionPending:true,reviewRequired:true}),'Review');
+  assert.equal(threadStatusLabel({status:{type:'active',activeFlags:['waitingOnApproval']}}),'Review');
+  assert.equal(threadStatusLabel({...active,approvals:[{method:'item/tool/requestUserInput'}]}),'Question');
+  assert.equal(threadStatusLabel({...active,approvals:[{method:'item/tool/requestUserInput',status:'queued'}]}),'Running');
+  assert.equal(threadStatusLabel({turns:[{status:'failed',error:{codexErrorInfo:'misalignmentPolicyViolation'}}]}),'Review');
+  assert.equal(threadStatusLabel({status:{type:'notLoaded'},statusKnown:false}),'Stopped');
+  assert.equal(threadStatusLabel({...active,statusKnown:false,statusStale:true}),'Running');
+  assert.equal(threadStatusLabel({goal:{status:'paused'},status:{type:'idle'}}),'Stopped');
+});
+
+test('one list request warms all remaining summaries with bounded concurrency and one pushed refresh',async()=>{
+  let running=0,peak=0,calls=0,changed=0;
+  const cache=new ThreadStatus({request:async(_method,body)=>{
+    running++;peak=Math.max(peak,running);calls++;
+    await new Promise(resolve=>setTimeout(resolve,2));running--;
+    return {thread:{id:body.threadId,status:{type:body.threadId==='synthetic_49'?'active':'idle'}}};
+  }},{describe:async id=>({goalStatus:id==='synthetic_48'?'active':null,reviewRequired:id==='synthetic_47'}),changed:()=>changed++});
+  const page=rows(50);await cache.rows(page);await cache.warming;
+  assert.equal(calls,50);assert.ok(peak<=6);assert.equal(changed,1);
+  const result=await cache.rows(page);
+  assert.equal(calls,50,'A pushed refresh reuses the warmed cache');
+  assert.equal(threadStatusLabel(result[47]),'Review');
+  assert.equal(threadStatusLabel(result[48]),'Goal running');
+  assert.equal(threadStatusLabel(result[49]),'Running');
+  cache.unavailable();
+  assert.equal(threadStatusLabel(cache.project(page[49],cache.entries.get(page[49].id))),'Running');
+  assert.equal(cache.project(page[49],cache.entries.get(page[49].id)).statusKnown,false);
+  cache.close();
+});
+
+test('slow page warming does not turn its own pushed refresh into a polling sweep',async()=>{
+  let now=0,calls=0,changed=0;
+  const cache=new ThreadStatus({request:async(_method,body)=>{calls++;now+=20000;return {thread:{id:body.threadId,status:{type:'idle'}}};}},{now:()=>now,changed:()=>changed++});
+  await cache.rows(rows(20));await cache.warming;
+  assert.equal(calls,20);assert.equal(changed,1);
+  await cache.rows(rows(20));
+  assert.equal(calls,26,'Only the normal six foreground probes run on refresh');
+  assert.equal(cache.warming,null);assert.equal(cache.warmQueue.size,0);assert.equal(changed,1);
+  cache.close();
+});
+
+test('notLoaded is a connection observation and does not erase the last running activity',async()=>{
+  let status='active';
+  const cache=new ThreadStatus({request:async(_method,body)=>({thread:{id:body.threadId,status:{type:status}}})});
+  await cache.rows(rows(1));cache.unavailable();status='notLoaded';
+  let row=(await cache.rows(rows(1)))[0];
+  assert.equal(threadStatusLabel(row),'Running');assert.equal(row.statusKnown,false);
+  cache.notify({method:'thread/status/changed',params:{threadId:'synthetic_0',status:{type:'notLoaded'}}});
+  row=cache.project(rows(1)[0],cache.entries.get('synthetic_0'));
+  assert.equal(threadStatusLabel(row),'Running');assert.equal(row.statusKnown,false);
+  cache.notify({method:'thread/status/changed',params:{threadId:'synthetic_0',status:{type:'idle'}}});
+  assert.equal(threadStatusLabel(cache.project(rows(1)[0],cache.entries.get('synthetic_0'))),'Stopped');
+});
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-thread-status-'));
   t.after(() => {
@@ -55,7 +113,7 @@ test('large list refreshes cap owner probes, warm caches avoid RPCs, and expired
   result = await cache.rows(page);
   assert.equal(calls - before, 6);
   assert.equal(result.filter((row) => row.statusStale).length, 44);
-  assert.equal(threadStatusLabel(result.find((row) => row.statusStale)), 'Last seen running');
+  assert.equal(threadStatusLabel(result.find((row) => row.statusStale)), 'Running');
 });
 
 test('concurrent list calls share bounded probes and delayed pre-disconnect results cannot restore confirmed running', async () => {
@@ -127,7 +185,7 @@ test('saved activity reuses one bounded reader and checks mtime without repeated
     }
   );
   let result = (await cache.rows(rows(1)))[0];
-  assert.equal(threadStatusLabel(result), 'Observed working');
+  assert.equal(threadStatusLabel(result), 'Running');
   assert.equal(result.statusKnown, false);
   assert.equal(result.statusStale, true);
   await cache.rows(rows(1));
@@ -158,6 +216,8 @@ test('owner crash and backend disconnect retain unmatched saved starts solely as
     calls.push(method);
     if (method === 'thread/list')
       return { data: [{ id: 'synthetic_chat', status: { type: 'notLoaded' } }] };
+    if(method==='thread/goal/get')return {goal:null};
+    if(method==='thread/turns/list')return {data:[]};
     assert.equal(method, 'thread/read');
     if (!available) throw Error('Synthetic owner crashed');
     return { thread: { id: body.threadId, status: { type: 'active' }, path: file } };
@@ -173,14 +233,15 @@ test('owner crash and backend disconnect retain unmatched saved starts solely as
   assert.equal(row.statusKnown, false);
   assert.equal(row.statusStale, true);
   assert.equal(row.statusObserved, true);
-  assert.equal(threadStatusLabel(row), 'Observed working');
+  assert.equal(threadStatusLabel(row), 'Running');
   rpc.emit('disconnected');
   row = (await service.list()).data[0];
   assert.equal(row.statusKnown, false);
-  assert.equal(threadStatusLabel(row), 'Observed working');
-  assert.ok(calls.every((method) => ['thread/list', 'thread/read'].includes(method)));
+  assert.equal(threadStatusLabel(row), 'Running');
+  assert.ok(calls.every((method) => ['thread/list', 'thread/read', 'thread/goal/get', 'thread/turns/list'].includes(method)));
   // No saved evidence is allowed to silently replace the observation flags.
-  assert.notEqual(threadStatusLabel({ ...row, statusObserved: false }), 'Running');
+  assert.equal(row.statusKnown, false);
+  assert.equal(row.statusSource, 'saved');
 });
 
 test('public status events update warm rows without owner probes and reconnect invalidates them', async (t) => {
@@ -189,7 +250,7 @@ test('public status events update warm rows without owner probes and reconnect i
   rpc.request = async (method, body) =>
     method === 'thread/list'
       ? { data: [{ id: 'synthetic_chat', status: { type: 'notLoaded' } }] }
-      : (reads++, { thread: { id: body.threadId, status: { type: 'active' } } });
+      : method==='thread/read' ? (reads++, { thread: { id: body.threadId, status: { type: 'active' } } }) : method==='thread/goal/get' ? {goal:null} : {data:[]};
   const service = new BridgeService(rpc, { workspaces: [] });
   t.after(() => service.dispose());
   assert.equal((await service.list()).data[0].statusKnown, true);

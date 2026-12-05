@@ -9,7 +9,11 @@ if((Test-Path -LiteralPath $bridgeTarget) -and -not (Test-Path -LiteralPath (Joi
 $bridgeRuntime=Join-Path $bridgeTarget 'runtime'
 $bridgeStateRoot=if($bridgeHadInstallation){$bridgeTarget}else{$bridgeSource}
 $bridgeDurableFiles=@('access-token','backend-token','backend.json','receipts.jsonl','schedules.json','storage-key.dpapi','storage-policy.json','schedule-signing-key.pem','schedules.json.unsigned-backup','restore-review.json','restored-manifest.json','phone-read-events.jsonl','native-owners.json','scheduled-editor-starts.json','server-private.cblog','devices.json','device-audit.jsonl','local-action-key.pem','local-action-device.json','supervisors.json')
-$bridgeDurableFiles+=@('phone-access.cbe')
+$bridgeDurableFiles+=@('phone-access.cbe','upload-lifecycle.cbe')
+$bridgeDurableFiles+=@(Get-ChildItem -LiteralPath (Join-Path $bridgeStateRoot 'runtime') -Filter 'upload-guard-*.cbe' -File | ForEach-Object {
+  if($_.Name -notmatch '^upload-guard-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.cbe$'){throw 'Unrecognized upload retention guard. Preserve it for recovery before installing.'}
+  $_.Name
+})
 $bridgeDurableFiles+=@(Get-ChildItem -LiteralPath (Join-Path $bridgeStateRoot 'runtime') -Filter 'supervisor-request-*.cbe' -File | ForEach-Object {
   if($_.Name -notmatch '^supervisor-request-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.cbe$'){throw 'Unrecognized prepared supervisor request. Preserve it for recovery before installing.'}
   $_.Name

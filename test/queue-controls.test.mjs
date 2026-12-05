@@ -17,6 +17,16 @@ test('both queue origins expose the same actions and caption editing for photos'
   assert.equal(disconnected[0].controls.delete,false);
   assert.equal(disconnected[0].controls.dispatch,false);
 });
+test('one failed native delivery does not disable healthy controls for the whole queue',async t=>{
+ const rpc=new EventEmitter();rpc.request=async()=>({data:[],nextCursor:null});
+ const rows=[{id:'editor-failed',clientUserMessageId:'failed',source:'editor',input:[{type:'text',text:'Failed'}]},{id:'editor-next',clientUserMessageId:'next',source:'editor',input:[{type:'text',text:'Next'}]}];
+ const editorQueue={read:async()=>rows,failed:async()=>[{id:'failed'}],scope:async()=>({file:'fixture',revision:'a'.repeat(64),ids:['failed','next']}),errors:new Map()};
+ const service=new BridgeService(rpc,{nativeQueuedDispatch:true},{editorQueue,editorHosts:{status:()=>({writable:true,nativeDispatchVersion:1})}});t.after(()=>service.dispose());
+ const queue=await service.queue('thread');
+ assert.equal(queue.data.length,2);
+ assert.equal(queue.data[0].controls.edit,false);assert.match(queue.data[0].controls.unavailable,/delivery recovery/);
+ const next=queue.data[1];assert.equal(next.controls.edit,true);assert.equal(next.controls.delete,true);assert.equal(next.controls.reorder,false);assert.equal(next.controls.unavailable,null);
+});
 
 test('caption edits retain exact images, metadata and identity, and reject concurrent attachment changes',async t=>{
   const rpc=new EventEmitter(),calls=[];

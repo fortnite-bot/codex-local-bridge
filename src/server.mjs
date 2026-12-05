@@ -3,9 +3,11 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import {uploadImage,imageLimit,configureUploadStorage,readUploadedImage} from './uploads.mjs';
+import {UploadLifecycle} from './upload-lifecycle.mjs';
 import { ROOT, RUNTIME, loadConfig, secrets, readCredential, delay } from './config.mjs';
 import { connectBackend } from './backend.mjs';
 import { BridgeService, checkId, limitOutput } from './service.mjs';
+import {nativeModels} from './model-settings.mjs';
 import { HttpError, Journal } from './journal.mjs';
 import { MessageScheduler, DEFAULT_TIME_ZONE } from './scheduler.mjs';
 import { ThreadStreams } from './thread-streams.mjs';
@@ -20,6 +22,7 @@ import { buildId } from './assets.mjs';
 import { usageWindows } from './usage.mjs';
 import {NativeQueueFallback} from './native-queue-fallback.mjs';
 import {EditorDrafts,BridgeDrafts} from './editor-drafts.mjs';
+import {EditorLiveDrafts} from './editor-live-drafts.mjs';
 import {ScheduledEditor} from './scheduled-editor.mjs';
 import {ScheduleStore} from './schedule-integrity.mjs';
 import {AttentionIndex} from './attention.mjs';
@@ -54,7 +57,9 @@ const restoreBlocked=config.restoreReviewRequired===true||fs.existsSync(path.joi
 const storageStartup=await acquireStorageStartup(RUNTIME,config);
 process.once('exit',()=>storageStartup.release());
 const storageCipher=restoreBlocked?undefined:loadStorageCipher(RUNTIME,{create:true});
-if(storageCipher){installProtectedLogging(RUNTIME,storageCipher);await openPromptStorage(RUNTIME,{cipher:storageCipher});configureUploadStorage(storageCipher);}
+if(storageCipher){installProtectedLogging(RUNTIME,storageCipher);await openPromptStorage(RUNTIME,{cipher:storageCipher});}
+const uploadLifecycle=storageCipher?new UploadLifecycle({runtime:RUNTIME,cipher:storageCipher}):null;
+if(storageCipher)configureUploadStorage(storageCipher,{lifecycle:uploadLifecycle});
 const { version } = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 const journal = new Journal(path.join(RUNTIME,restoreBlocked?'guarded-receipts-unused':'receipts.jsonl'),{autoCompact:!restoreBlocked,cipher:storageCipher});
 const clients = new Set();
@@ -133,14 +138,15 @@ if(!restoreBlocked)try {
   scheduler.on('changed', params => publish({ method: 'bridge/schedulesChanged', params }));
   scheduler.on('fault', error => { schedulerError = error.message; scheduler.stop(); console.error('Schedule storage error: ' + error.message); });
 } catch (e) { schedulerError = e.message; console.error('Schedule delivery disabled: ' + e.message); }
-const maintenance=new StateMaintenance({runtime:RUNTIME,cipher:storageCipher,journal,scheduler,service:()=>service,version,restoreBlocked,pendingPromptWrites:()=>[...pendingPromptWrites],pendingBackground:()=>[...nativeFallback.pending.values(),...[...browserMutations].filter(operation=>operation!==activeMaintenanceMutation)],onIdle:()=>supervisor?.flush()});
+const maintenance=new StateMaintenance({runtime:RUNTIME,cipher:storageCipher,journal,scheduler,service:()=>service,version,restoreBlocked,uploadLifecycle,pendingPromptWrites:()=>[...pendingPromptWrites],pendingBackground:()=>[...nativeFallback.pending.values(),...[...browserMutations].filter(operation=>operation!==activeMaintenanceMutation)],onIdle:()=>supervisor?.flush()});
 // Keep per-chat draft serialization across backend service replacement.
-const bridgeDrafts=new BridgeDrafts({runtime:RUNTIME,cipher:storageCipher,native:editorDrafts,pendingWrites:pendingPromptWrites,isMaintenance:()=>maintenance.busy||lifecycleMaintenance});
+const bridgeDrafts=new BridgeDrafts({runtime:RUNTIME,cipher:storageCipher,native:new EditorLiveDrafts({mirror:editorDrafts,hosts:()=>editorHosts}),pendingWrites:pendingPromptWrites,isMaintenance:()=>maintenance.busy||lifecycleMaintenance});
 let deviceAttribution;
 if(!restoreBlocked&&scheduler){
   scheduler.storage.export();
   deviceAttribution=new DeviceAttribution({runtime:RUNTIME,cipher:storageCipher,signingKey:readProtectedFile(path.join(RUNTIME,'schedule-signing-key.pem'),storageCipher),origin:[...(config.publicOrigin?[config.publicOrigin]:[]),`http://127.0.0.1:${config.webPort}`,`http://localhost:${config.webPort}`,...(config.webHost==='::1'?[`http://[::1]:${config.webPort}`]:[])]});
 }
+process.once('exit',()=>uploadLifecycle?.stop());
 const automaticMaintenance=new AutomaticMaintenance(maintenance,{enabled:config.automaticBackups!==false});
 if(!restoreBlocked)supervisor=new BridgeSupervisor({runtime:RUNTIME,cipher:storageCipher,service:()=>service,emit:event=>publish(event),isMaintenance:()=>maintenance.busy||lifecycleMaintenance});
 const phoneAccess=storageCipher?new PhoneAccessPolicy({runtime:RUNTIME,token:accessToken,cipher:storageCipher}):null;
@@ -168,7 +174,7 @@ function publish(event) {
     return;
   }
   if (threadId && /^(?:turn\/(started|completed)|thread\/(queue|goal|status|name)\/|bridge\/(approval|queueChanged|requestResolved|goalChanged|settingsChanged)|serverRequest\/resolved)/.test(event.method)) threadStreams.invalidate(threadId);
-  if (event.method==='bridge/ownerChanged' || /^(?:turn\/(started|completed)|thread\/(started|archived|unarchived|name\/updated|status\/changed))$/.test(event.method)) {
+  if (/^bridge\/(?:ownerChanged|statusesChanged|goalChanged|approval|requestResolved)$/.test(event.method) || /^(?:turn\/(started|completed)|thread\/(started|archived|unarchived|name\/updated|status\/changed|goal\/.*))$/.test(event.method)) {
     for (const client of clients) client.send({method:'bridge/threadsChanged',streamId,revision:stamped.revision,params:event.method==='bridge/ownerChanged'?{statusUnavailableFor:threadId}:{}});
   }
   const visibleItems = ['userMessage','agentMessage','plan','commandExecution','mcpToolCall','fileChange','dynamicToolCall','imageView','collabAgentToolCall'];
@@ -242,6 +248,7 @@ async function dispatchVerified(req,method,url,getBody,transport={}){
   const priorReceipt=value.requestId?journal.entries.get(value.requestId):null;
   let result;
   try{
+    if(url.pathname!=='/api/uploads'&&!/^\/api\/uploads\/[a-f0-9-]{36}\/release$/.test(url.pathname))uploadLifecycle?.pinReferences(value);
     const match=/^\/api\/devices\/([a-f0-9-]{36})\/(approve|revoke)$/.exec(url.pathname);
     if(method==='POST'&&match){result=match[2]==='approve'?deviceAttribution.approve(actor,match[1],value.label):deviceAttribution.revoke(actor,match[1]);publish({method:'bridge/devicesChanged',params:{deviceId:result.id,status:result.status}});if(match[2]==='revoke')revokeConnections(match[1]);}
     else result=await dispatchAction(scoped,method,url,()=>url.pathname==='/api/uploads'?{...value,binary:transport.binary}:value);
@@ -257,8 +264,10 @@ async function dispatchAction(req, method, url, getBody) {
     throw new HttpError(503,'Restored state requires delivery reconciliation. Data and agent controls are disabled.');
   }
   if(method!=='GET'&&(maintenance.busy||lifecycleMaintenance))throw new HttpError(503,'Bridge state maintenance is running. Try again after it completes.');
-  if(method==='POST'&&url.pathname==='/api/uploads'){const value=await getBody();return uploadImage(value.binary);}
-  if(method==='POST'&&/^\/api\/maintenance\/(backup|compact)$/.test(url.pathname)){
+  if(method==='POST'&&url.pathname==='/api/uploads'){const value=await getBody();return uploadImage(value.binary,{owner:req.deviceActor?.deviceId});}
+  const releaseUpload=/^\/api\/uploads\/([a-f0-9-]{36})\/release$/.exec(url.pathname);
+  if(method==='POST'&&releaseUpload)return uploadLifecycle.release(releaseUpload[1],req.deviceActor?.deviceId);
+  if(method==='POST'&&/^\/api\/maintenance\/(backup|compact|cleanup-uploads)$/.test(url.pathname)){
     const body=await getBody();
     if(maintenance.busy)throw new HttpError(503,'Bridge state maintenance is running. Try again after it completes.');
     activeMaintenanceMutation=req[browserMutationContext];
@@ -306,15 +315,14 @@ async function dispatchAction(req, method, url, getBody) {
   }
   if(url.pathname==='/api/attention'&&method==='GET')return attention.snapshot();
   if(url.pathname==='/api/uploads' && method==='POST') {
-    const value=await getBody();return uploadImage(value.binary);
+    const value=await getBody();return uploadImage(value.binary,{owner:req.deviceActor?.deviceId});
   }
   if (url.pathname === '/api/usage' && method === 'GET') {
     return usageWindows(await rpc.request('account/rateLimits/read', {}));
   }
   if (url.pathname === '/api/threads' && method === 'GET') return await service.list(url.searchParams.get('cursor'), url.searchParams.get('search'));
   if (url.pathname === '/api/models' && method === 'GET') {
-    const result = await rpc.request('model/list', {});
-    return result;
+    return nativeModels(rpc,url.searchParams.get('threadId')||undefined);
   }
   const tool = /^\/api\/threads\/([a-zA-Z0-9_-]+)\/tools\/(saved-row-\d+)$/.exec(url.pathname);
   if (tool && method === 'GET') {
@@ -325,6 +333,13 @@ async function dispatchAction(req, method, url, getBody) {
     return details;
   }
   const transcriptRoute=/^\/api\/threads\/([a-zA-Z0-9_-]+)\/transcript$/.exec(url.pathname);
+  const reviewRoute=/^\/api\/threads\/([a-zA-Z0-9_-]+)\/review$/.exec(url.pathname);
+  if(reviewRoute&&method==='GET')return service.readReview(reviewRoute[1]);
+  if(reviewRoute&&method==='POST'){
+    const b=await getBody();
+    if(Object.keys(b).some(k=>!['requestId','turnId','revision','acknowledged','action'].includes(k)))throw new HttpError(400,'Unexpected native review input.');
+    return journal.run(b.requestId,'native-review:'+reviewRoute[1],b,()=>service.confirmReview(reviewRoute[1],b),clientSurface(req));
+  }
   if(transcriptRoute&&method==='GET'){const revision=nextRevision();return {...await service.transcript(transcriptRoute[1],url.searchParams.get('cursor')),revision,streamId};}
   const draftRoute=/^\/api\/threads\/([a-zA-Z0-9_-]+)\/draft$/.exec(url.pathname);
   if(draftRoute && ['GET','POST'].includes(method)){
@@ -332,7 +347,7 @@ async function dispatchAction(req, method, url, getBody) {
     const {thread}=await service.rpc.request('thread/read',{threadId:id,includeTurns:false});
     if(thread?.id!==id)throw new HttpError(404,'Chat not found.');
     const store=bridgeDrafts;
-    if(method==='GET')return store.read(id);
+    if(method==='GET')return store.snapshot(id);
     const b=await getBody();return journal.run(b.requestId,'draft:'+id,b,()=>store.save(id,b),clientSurface(req));
   }
   const match = /^\/api\/threads\/([a-zA-Z0-9_-]+)(?:\/(send|stop|attach|resume-goal|queue|history|goal|settings|implement-plan|archive))?$/.exec(url.pathname);
@@ -358,7 +373,7 @@ async function dispatchAction(req, method, url, getBody) {
     else if (match?.[2] === 'send') { operation = `send:${match[1]}`; action = () => service.send(match[1], b); }
     else if (match?.[2] === 'queue') { operation = `queue:${match[1]}`; action = () => service.changeQueued(match[1],b); }
     else if (match?.[2] === 'goal') {operation='goal:'+match[1];action=()=>service.goal(match[1],b);}
-    else if (match?.[2] === 'settings') {operation='settings:'+match[1];action=()=>service.setPlanMode(match[1],b.planMode);}
+    else if (match?.[2] === 'settings') {operation='settings:'+match[1];action=()=>('model' in b||'effort' in b)?service.setModelSettings(match[1],b):service.setPlanMode(match[1],b.planMode);}
     else if (match?.[2] === 'implement-plan') {operation='implement-plan:'+match[1];action=()=>service.implementPlan(match[1],b);}
     else if (match?.[2] === 'archive') {operation='archive:'+match[1];action=()=>service.archive(match[1]);}
     else if (match?.[2] === 'stop') { operation = `stop:${match[1]}`; action = () => service.stop(match[1], b.turnId); }
@@ -384,7 +399,7 @@ export async function doctorSnapshot(){
       installed=JSON.parse(bytes).version;installationReady=!state.transaction;
     }else{installed=JSON.parse(fs.readFileSync(path.join(ROOT,'package.json'),'utf8')).version;installationReady=true;}
   }catch{}
-  const watcher=stopSavedStateWatch.status?.();
+  const watcher=stopSavedStateWatch.status?.(), draftWatcher=editorDrafts.status();
   // Disk measurement has its own bounded endpoint. Health must not perform a
   // second traversal while the local app requests both reports concurrently.
   const components={
@@ -395,7 +410,7 @@ export async function doctorSnapshot(){
     installation:{state:installationReady?'ready':'partial',code:installationReady?'installation_ready':'installation_pending'},
     configuration:{state:configurationStale?'stale':'ready',code:configurationStale?'configuration_invalid':'configuration_ready'},
     storage:{state:restoreBlocked?'review_required':storageCipher?'ready':'failed',code:restoreBlocked?'storage_review':storageCipher?'storage_ready':'storage_failed'},
-    watchers:{state:watcher?.state==='ready'?'ready':'stale',code:watcher?.state==='ready'?'watcher_ready':'watcher_stale'},
+    watchers:{state:watcher?.state==='ready'&&draftWatcher.state==='ready'?'ready':'stale',code:watcher?.state==='ready'&&draftWatcher.state==='ready'?'watcher_ready':'watcher_stale'},
     phone:{state:phoneAccess?.available()?'pending':'disabled',code:phoneAccess?.available()?'phone_pending':'phone_disabled'}
   };
   const oneVersion=rows=>{const values=[...new Set([...rows].map(row=>row.companionVersion).filter(Boolean))];return values.length===1?values[0]:null;};
@@ -438,18 +453,22 @@ server.on('error', e => {
 });
 server.listen(config.webPort, config.webHost, async () => {
   storageStartup.release();
-  fs.writeFileSync(path.join(RUNTIME, 'bridge.json'), JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }), { mode: 0o600 });
-  console.log(`Codex Bridge listening on ${config.webHost}:${config.webPort}.`);
+  const processFile=path.join(RUNTIME,'bridge.json'),processRecord={pid:process.pid,startedAt:new Date().toISOString()};
+  let previousProcess=null;try{previousProcess=JSON.parse(fs.readFileSync(processFile,'utf8'));}catch{}
+  uploadLifecycle?.beginWriter(previousProcess,processRecord);
+  fs.writeFileSync(processFile,JSON.stringify(processRecord),{mode:0o600});
+  console.log(`Codex Phone Control listening on ${config.webHost}:${config.webPort}.`);
   if(restoreBlocked){backendError='Restored state requires delivery reconciliation. Automatic recovery is disabled.';console.error(backendError);return;}
+  uploadLifecycle?.start(()=>maintenance.run(crypto.randomUUID(),'cleanup-uploads',{automatic:true}));
   scheduler?.start();
   automaticMaintenance.start();
   recovery=recoverBackend({
     connect:()=>connectBackend(loadConfig(),backendToken),
     connected:state=>{
       service?.dispose();rpc?.dispose();
-      backendState=state;rpc=new RoutedRpc(state.rpc,ownerHub);service=new BridgeService(rpc,config,{editorQueue,editorDrafts,editorHosts,journal,savedQuestions:new SavedQuestions({receipts:journal,redact:text=>text.replaceAll(accessToken,'[access code]').replaceAll(backendToken,'[access code]')}),requestScope:state.pid&&state.startedAt?JSON.stringify([state.pid,state.startedAt]):crypto.randomUUID()});
+      backendState=state;rpc=new RoutedRpc(state.rpc,ownerHub);service=new BridgeService(rpc,config,{editorQueue,editorDrafts,bridgeDrafts,editorHosts,journal,savedQuestions:new SavedQuestions({receipts:journal,redact:text=>text.replaceAll(accessToken,'[access code]').replaceAll(backendToken,'[access code]')}),requestScope:state.pid&&state.startedAt?JSON.stringify([state.pid,state.startedAt]):crypto.randomUUID()});
       service.maintenance=maintenance.busy||lifecycleMaintenance;service.queues.suspended=maintenance.busy||lifecycleMaintenance;
-      service.on('event',event=>{publish(event);if(event.method==='bridge/queueResumed')nativeFallback.changed(event.params.threadId).catch(()=>{});});backendError=null;threadStreams.reset();scheduler?.arm();
+      service.on('event',event=>{publish(event);if(['bridge/queueResumed','bridge/settingsChanged'].includes(event.method))nativeFallback.changed(event.params.threadId).catch(()=>{});});backendError=null;threadStreams.reset();scheduler?.arm();
       attention.invalidate();
       service.recoverQueues(journal.entries.values()).then(()=>nativeFallback.recover()).catch(e=>console.error('Could not restore a queue observer: '+e.message));
       console.log('Connected to the shared local Codex backend.');publish({method:'bridge/connected',params:{}});

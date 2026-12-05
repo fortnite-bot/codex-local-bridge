@@ -4,6 +4,9 @@ import crypto from 'node:crypto';
 import {ROOT,RUNTIME} from './config.mjs';
 import {pruneWebBuilds,createBuildLease} from './web-build-retention.mjs';
 export const assets={
+  '/startup.js':['startup.js','text/javascript'],
+  '/model-controls.js':['model-controls.js','text/javascript'],
+  '/native-review.js':['native-review.js','text/javascript'],
   '/device-identity.js':['device-identity.js','text/javascript'],
   '/device-fingerprint.js':['device-fingerprint.js','text/javascript'],
   '/devices.js':['devices.js','text/javascript'],

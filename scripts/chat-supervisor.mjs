@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { UploadLifecycle } from '../src/upload-lifecycle.mjs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -107,82 +108,163 @@ export async function supervisorMain(args = process.argv.slice(2)) {
     const origin = `http://${config.webHost === '::1' ? '[::1]' : '127.0.0.1'}:${config.webPort}`;
     const ws = new WebSocket(origin.replace(/^http/, 'ws') + '/api/live', encryptedProtocol, {
         origin,
-        headers: { Authorization: 'Bearer ' + token }
+        headers: { Authorization: 'Bearer ' + token },
+        maxPayload: 4 * 1024 * 1024 + 65536
       }),
       channel = new SecureChannel('client');
     await new Promise((resolve, reject) => {
+      let receiving = Promise.resolve(),
+        queued = 0,
+        queuedBytes = 0,
+        closed = false,
+        receivedFrames = 0,
+        lastFrameBytes = 0,
+        peakQueued = 0,
+        phase = 'opening';
+      const invalid = (reason = 'receive_failed') => {
+        if (closed) return;
+        closed = true;
+        ws.close();
+        console.error(
+          JSON.stringify({
+            stream: 'failed',
+            reason,
+            phase,
+            receivedFrames,
+            lastFrameBytes,
+            peakQueued,
+            queued,
+            queuedBytes
+          })
+        );
+        reject(Error('Invalid supervisor stream (' + reason + ').'));
+      };
+      const send = async (frame) => {
+        const bytes = await channel.seal(frame);
+        if (!closed) ws.send(bytes);
+      };
       const deadline = setTimeout(() => {
+        closed = true;
         ws.close();
         reject(Error('Supervisor event stream did not open.'));
       }, 10000);
-      ws.once('error', () => {
+      ws.once('error', (error) => {
+        closed = true;
         clearTimeout(deadline);
-        reject(Error('Supervisor event stream unavailable.'));
+        const reason =
+          error?.code === 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH'
+            ? 'frame_too_large'
+            : 'transport_error';
+        console.error(
+          JSON.stringify({
+            stream: 'failed',
+            reason,
+            phase,
+            receivedFrames,
+            lastFrameBytes,
+            peakQueued,
+            queued,
+            queuedBytes
+          })
+        );
+        reject(Error('Supervisor event stream unavailable (' + reason + ').'));
       });
       ws.on('open', async () => {
         try {
-          ws.send(await channel.offer());
+          const bytes = await channel.offer();
+          if (!closed) ws.send(bytes);
         } catch {
           ws.close();
         }
       });
-      ws.on('message', async (bytes) => {
-        try {
-          if (!channel.ready) {
-            await channel.handshake(bytes);
-            clearTimeout(deadline);
-            ws.send(await channel.seal({ id: 1, subscribe: parent }));
-            ws.send(
-              await channel.seal({
-                id: 2,
-                path: '/api/supervisors?parentThreadId=' + encodeURIComponent(parent)
-              })
-            );
-            ws.send(await channel.seal({ id: 3, path: '/api/attention' }));
-            console.log(JSON.stringify({ stream: 'connected', parentThreadId: parent }));
-            return;
-          }
-          const frame = await channel.open(bytes),
-            e = frame.event;
-          if (frame.id === 2 && frame.result) team(frame.result);
-          if (frame.id === 3 && frame.result) attention(frame.result);
-          if (e?.method === 'bridge/attention') attention(e.params);
-          if (
-            e?.params?.threadId === parent &&
-            [
-              'bridge/supervisorActivity',
-              'bridge/childTranscript',
-              'bridge/childStreamLimit'
-            ].includes(e.method)
-          )
-            console.log(
-              JSON.stringify({
-                method: e.method,
-                params: {
-                  threadId: parent,
-                  childThreadId: e.params.childThreadId,
-                  state: e.params.state,
-                  records: Array.isArray(e.params.items) ? e.params.items.length : undefined,
-                  activity: e.params.output?.method
-                }
-              })
-            );
-          if (['bridge/supervisorChanged', 'bridge/supervisorFault'].includes(e?.method)) {
-            const value = structuredClone(e);
-            if (value.params.group) team(value.params.group);
-            if (value.params.group)
-              for (const w of value.params.group.workers) {
-                delete w.taskText;
-                delete w.pendingTask;
+      ws.on('message', (bytes) => {
+        if (closed) return;
+        receivedFrames++;
+        const size = bytes?.byteLength;
+        lastFrameBytes = Number.isSafeInteger(size) ? size : 0;
+        if (!Number.isSafeInteger(size) || size < 1) return invalid('invalid_frame_size');
+        if (queued >= 256) return invalid('pending_frame_limit');
+        if (queuedBytes + size > 32 * 1024 * 1024) return invalid('pending_byte_limit');
+        queued++;
+        queuedBytes += size;
+        peakQueued = Math.max(peakQueued, queued);
+        // The entire hello/decrypt/dispatch sequence must share one order.
+        // Crypto.open() alone cannot protect the still-pending hello phase.
+        receiving = receiving
+          .then(async () => {
+            if (closed) return;
+            try {
+              if (!channel.ready) {
+                phase = 'handshake';
+                await channel.handshake(bytes);
+                if (closed) return;
+                clearTimeout(deadline);
+                await send({ id: 1, subscribe: parent });
+                await send({
+                  id: 2,
+                  path: '/api/supervisors?parentThreadId=' + encodeURIComponent(parent)
+                });
+                await send({ id: 3, path: '/api/attention' });
+                if (closed) return;
+                console.log(JSON.stringify({ stream: 'connected', parentThreadId: parent }));
+                return;
               }
-            console.log(JSON.stringify(value));
-          }
-        } catch {
-          ws.close();
-          reject(Error('Invalid supervisor stream.'));
-        }
+              phase = 'decrypt';
+              const frame = await channel.open(bytes),
+                e = frame.event;
+              if (closed) return;
+              phase = 'projection';
+              if (frame.id === 2 && frame.result) team(frame.result);
+              if (frame.id === 3 && frame.result) attention(frame.result);
+              if (e?.method === 'bridge/attention') attention(e.params);
+              if (
+                e?.params?.threadId === parent &&
+                [
+                  'bridge/supervisorActivity',
+                  'bridge/childTranscript',
+                  'bridge/childStreamLimit'
+                ].includes(e.method)
+              )
+                console.log(
+                  JSON.stringify({
+                    method: e.method,
+                    params: {
+                      threadId: parent,
+                      childThreadId: e.params.childThreadId,
+                      state: e.params.state,
+                      records: Array.isArray(e.params.items) ? e.params.items.length : undefined,
+                      activity: e.params.output?.method
+                    }
+                  })
+                );
+              if (['bridge/supervisorChanged', 'bridge/supervisorFault'].includes(e?.method)) {
+                const value = structuredClone(e);
+                if (value.params.group) team(value.params.group);
+                if (value.params.group)
+                  for (const w of value.params.group.workers) {
+                    delete w.taskText;
+                    delete w.pendingTask;
+                  }
+                console.log(JSON.stringify(value));
+              }
+            } catch {
+              invalid(
+                phase === 'projection'
+                  ? 'projection_failed'
+                  : phase === 'handshake'
+                    ? 'handshake_failed'
+                    : 'channel_open_failed'
+              );
+            }
+          })
+          .finally(() => {
+            queued--;
+            queuedBytes -= size;
+          })
+          .catch(() => invalid('receive_failed'));
       });
       ws.once('close', () => {
+        closed = true;
         clearTimeout(deadline);
         resolve();
       });
@@ -235,12 +317,12 @@ export function prepareSupervisorRequest(
     fs.realpathSync(runtime),
     'supervisor-request-' + crypto.randomUUID() + '.cbe'
   );
-  writeProtectedFile(
-    file,
-    Buffer.from(JSON.stringify(value)),
-    cipher || loadStorageCipher(runtime),
-    { exclusive: true }
-  );
+  const preparedCipher = cipher || loadStorageCipher(runtime);
+  new UploadLifecycle({
+    runtime: fs.realpathSync(runtime),
+    cipher: preparedCipher
+  }).pinReferences(value);
+  writeProtectedFile(file, Buffer.from(JSON.stringify(value)), preparedCipher, { exclusive: true });
   return { requestId: value.requestId, input: file };
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url))

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#101611">
   <meta name="bridge-build" content="__BRIDGE_BUILD__">
-  <title>Codex Bridge</title>
+  <title>Codex Phone Control</title>
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/scheduling.css">
   <link rel="stylesheet" href="/questions.css">
@@ -13,20 +13,22 @@
   <link rel="stylesheet" href="/tool-card.css">
   <link rel="stylesheet" href="/mobile.css">
   <link rel="stylesheet" href="/session-controls.css">
-  <script type="module" src="/app.js"></script>
+  <script src="/startup.js"></script>
+  <script id="app-module" type="module" src="/app.js"></script>
 </head>
 <body>
   <section id="reconnecting" class="login"><div class="login-card"><span class="eyebrow">YOUR PC, FROM HERE</span><h1>Connecting to your PC…</h1><p>Keep Tailscale connected on your phone, and keep the PC powered on and signed in.</p><p role="status">This page reconnects automatically.</p></div></section>
+  <section id="startup-recovery" class="login" hidden><div class="login-card"><h1>Reconnect to your PC</h1><p id="startup-status" role="status"></p><button id="startup-reload" type="button">Reload</button></div></section>
   <section id="login" class="login" hidden>
-    <div class="login-card"><span class="eyebrow">YOUR PC, FROM HERE</span><h1>Codex Bridge</h1>
-      <p>Connect to the Codex sessions running on your computer.</p>
-      <form id="login-form"><label for="access-code">Bridge access code</label><input id="access-code" type="password" autocomplete="current-password" required><button>Connect</button></form>
+    <div class="login-card"><span class="eyebrow">YOUR PC, FROM HERE</span><h1>Codex Phone Control</h1>
+      <p>Control Codex on your computer from your phone.</p>
+      <form id="login-form"><label for="access-code">Access code</label><input id="access-code" type="password" autocomplete="current-password" required><button>Connect</button></form>
       <p id="login-error" role="alert"></p>
     </div>
   </section>
   <div id="app" class="app" hidden>
     <aside id="sidebar">
-      <header class="brand"><div><span class="eyebrow">LOCAL WORK, WITH YOU</span><h1>Codex Bridge</h1></div><button id="new-chat" class="icon" aria-label="Start new chat">＋</button></header>
+      <header class="brand"><div><span class="eyebrow">YOUR COMPUTER. YOUR PHONE.</span><h1>Codex Phone Control</h1></div><button id="new-chat" class="icon" aria-label="Start new chat">＋</button></header>
       <div class="connection"><span id="connection-dot" class="dot"></span><span id="host-label">Connecting…</span></div>
       <section id="home-attention" class="home-attention" aria-label="Chats waiting for your answer" aria-live="polite" hidden></section><p id="attention-unavailable" class="muted" hidden>Questions could not be checked. Reconnecting…</p><input id="search" type="search" placeholder="Find a chat" aria-label="Find a chat">
       <nav id="threads" aria-label="Codex chats"></nav>
@@ -39,10 +41,11 @@
         <header class="chat-header"><button id="back" class="icon" aria-label="Back to chats">‹</button><div class="chat-heading"><h2 id="chat-title"></h2><p id="workspace-label"></p><span id="stream-state" class="stream-state">Connecting…</span></div><span id="run-state" class="pill"></span><button id="resume-goal" class="subtle" hidden>Resume goal</button><div class="chat-actions"><button id="chat-actions" type="button" class="icon" aria-label="Chat actions" aria-expanded="false" aria-controls="chat-options">⋯</button><div id="chat-options" class="composer-options" hidden><button id="archive-chat" type="button" disabled>Archive chat</button></div></div></header>
         <div id="messages" class="messages" role="log" aria-label="Chat messages"><button id="older" class="subtle" hidden>Load earlier messages</button><div id="message-items"></div></div>
         <div class="chat-panels">
+        <section id="native-review" class="scheduled-panel" role="status" hidden><strong>Chat paused as a precaution</strong><p>Review what was flagged before continuing.</p><button id="review-findings" type="button" class="subtle">Review findings</button></section>
         <details id="native-draft" class="scheduled-panel" hidden><summary>Draft in VS Code</summary><p id="native-draft-text" class="native-draft-text"></p><button id="use-native-draft" type="button" class="subtle">Use text on phone</button><p id="native-draft-help" class="muted"></p></details>
         <details id="goal-panel" class="goal-panel" hidden><summary><span id="goal-state"></span><span id="goal-summary"></span></summary><p id="goal-objective"></p><p id="goal-usage" class="muted"></p><div class="goal-actions"><button id="pause-goal" class="subtle" type="button">Pause</button><button id="edit-goal" class="subtle" type="button">Edit</button><button id="delete-goal" class="subtle" type="button">Delete goal</button></div></details>
         <section id="approvals" class="approvals" aria-label="Questions and approvals" aria-live="polite"></section>
-        <details id="queued-panel" class="queued-panel" aria-label="Queued messages" open hidden><summary>Queued messages <span id="queued-count"></span></summary><p id="queued-help"></p><div id="queued-messages" class="queued-messages" aria-live="polite"></div><button id="more-queued" class="subtle" type="button" hidden>Load more queued messages</button></details>
+        <details id="queued-panel" class="queued-panel" aria-label="Queued messages" hidden><summary>Queued messages <span id="queued-count"></span></summary><p id="queued-help"></p><div id="queued-messages" class="queued-messages" aria-live="polite"></div><button id="more-queued" class="subtle" type="button" hidden>Load more queued messages</button></details>
         <details id="scheduled-panel" class="scheduled-panel"><summary>Scheduled messages <span id="schedule-count"></span></summary><div id="scheduled-messages" class="schedule-list"></div></details>
         </div>
         <form id="composer" class="composer">
@@ -65,6 +68,7 @@
               </div>
             </div>
             <button id="plan-mode" type="button" class="subtle plan-mode" aria-pressed="false" title="Turn Plan mode off" hidden>Plan ×</button>
+            <button id="model-options" type="button" class="model-options" aria-label="Model and reasoning effort" aria-haspopup="dialog" disabled>Model &amp; reasoning</button>
             <button id="stop" type="button" class="round-action" aria-label="Stop response" title="Stop response" hidden>
               <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/></svg>
             </button>
@@ -77,7 +81,9 @@
       <p id="notice" class="notice" role="status" hidden></p>
     </main>
   </div>
+  <dialog id="model-dialog" aria-labelledby="model-title"><form id="model-form"><h2 id="model-title">Model &amp; reasoning</h2><p>Changes apply to new responses. Current work keeps running; queued messages retain their saved settings.</p><label for="model-select">Model</label><select id="model-select" required disabled></select><label for="effort-select">Reasoning effort</label><select id="effort-select" required disabled></select><p id="effort-description" class="muted"></p><p id="model-error" role="alert"></p><div class="dialog-actions"><button id="cancel-model" type="button" class="subtle">Cancel</button><button id="apply-model" type="submit" disabled>Apply</button></div></form></dialog>
   <dialog id="goal-dialog" aria-labelledby="goal-title"><form id="goal-form"><h2 id="goal-title">Edit goal</h2><label for="goal-text">Objective</label><textarea id="goal-text" rows="5" required maxlength="50000"></textarea><label for="goal-budget">Token budget</label><input id="goal-budget" type="number" min="1" step="1"><p id="goal-error" role="alert"></p><div class="dialog-actions"><button type="button" id="cancel-goal" class="subtle">Cancel</button><button>Save</button></div></form></dialog>
+  <dialog id="native-review-dialog" aria-labelledby="native-review-title"><button id="close-native-review" type="button" class="tool-button" aria-label="Close review without continuing">×</button><h2 id="native-review-title">What Codex detected</h2><div id="native-review-findings" tabindex="0" role="region" aria-label="Safety findings"></div><p id="native-review-help" role="status"></p><button id="refresh-native-review" type="button" class="subtle" hidden>Refresh review</button><label><input id="native-review-ack" type="checkbox" disabled> I confirm I have carefully reviewed these findings and believe it is safe to continue.</label><div class="dialog-actions"><button id="continue-native-review" type="button" disabled>Continue</button><button id="send-review-to-chat" type="button" disabled>Send to Chat</button></div></dialog>
   <dialog id="history-dialog" aria-labelledby="history-title"><h2 id="history-title">History</h2><div id="delivery-history-items" class="schedule-list"></div><div class="dialog-actions"><button id="close-history" class="subtle" type="button">Close</button></div></dialog>
   <dialog id="queue-edit" aria-labelledby="queue-edit-title"><form id="queue-edit-form">
     <h2 id="queue-edit-title">Edit queued message</h2>
@@ -90,8 +96,8 @@
     <div id="usage-content" role="status"></div>
     <button id="refresh-usage" class="subtle" type="button">Refresh</button>
   </dialog>
-  <dialog id="new-dialog"><form id="create-form"><span class="eyebrow">ON YOUR COMPUTER</span><h2>Start a local chat</h2><label for="workspace">Workspace</label><select id="workspace" required></select><label for="title">Chat name <span class="muted">(optional)</span></label><input id="title" maxlength="160" placeholder="What are you working on?"><label for="first-message">Instruction</label><textarea id="first-message" rows="5" required placeholder="Tell Codex what to do…"></textarea><label><input id="new-plan-mode" type="checkbox"> Plan mode — research and prepare before implementation</label><div class="dialog-actions"><button type="button" id="cancel-new" class="subtle">Cancel</button><button id="create">Start chat</button></div></form></dialog>
-  <dialog id="phone-dialog"><span class="eyebrow">TAKE YOUR WORK WITH YOU</span><h2>Connect your phone</h2><p id="phone-help"></p><img id="phone-qr" alt="Scan to open your private Codex Bridge" width="280" height="280" hidden><p><a id="phone-link" hidden>Open the private bridge</a></p><p id="phone-private" class="muted" hidden>This code grants control of your local Codex sessions. Keep it private.</p><div class="dialog-actions"><button id="close-phone" class="subtle">Close</button></div></dialog>
+  <dialog id="new-dialog"><form id="create-form"><span class="eyebrow">ON YOUR COMPUTER</span><h2>Start a local chat</h2><label for="workspace">Workspace</label><select id="workspace" required></select><label for="title">Chat name <span class="muted">(optional)</span></label><input id="title" maxlength="160" placeholder="What are you working on?"><label for="new-model-select">Model</label><select id="new-model-select"><option value="">Use Codex default</option></select><label for="new-effort-select">Reasoning effort</label><select id="new-effort-select" disabled><option value="">Use Codex default</option></select><p id="new-model-error" class="muted"></p><label for="first-message">Instruction</label><textarea id="first-message" rows="5" required placeholder="Tell Codex what to do…"></textarea><label><input id="new-plan-mode" type="checkbox"> Plan mode — research and prepare before implementation</label><div class="dialog-actions"><button type="button" id="cancel-new" class="subtle">Cancel</button><button id="create">Start chat</button></div></form></dialog>
+  <dialog id="phone-dialog"><span class="eyebrow">TAKE YOUR WORK WITH YOU</span><h2>Connect your phone</h2><p id="phone-help"></p><img id="phone-qr" alt="Scan to open your private Codex Phone Control" width="280" height="280" hidden><p><a id="phone-link" hidden>Open phone control</a></p><p id="phone-private" class="muted" hidden>This code grants control of your local Codex sessions. Keep it private.</p><div class="dialog-actions"><button id="close-phone" class="subtle">Close</button></div></dialog>
   <dialog id="schedule-dialog"><form id="schedule-form"><span class="eyebrow">DELIVER LATER</span><h2 id="schedule-heading">Schedule a message</h2><p id="schedule-chat" class="muted"></p><label for="schedule-message">Message</label><textarea id="schedule-message" rows="4" required maxlength="50000"></textarea><label for="schedule-when">When</label><select id="schedule-when"><option value="custom">Custom date and time</option><option value="now">Now</option><option value="reset">Usage Reset</option></select><p id="schedule-shortcut-note" class="muted"></p><div class="schedule-fields"><div><label for="schedule-time">Date and time</label><input id="schedule-time" type="datetime-local" step="1" required></div><div><label for="schedule-mode">Delivery</label><select id="schedule-mode"><option value="queue">Queue</option><option value="steer">Steer</option></select></div></div><label for="schedule-time-zone">Time zone</label><select id="schedule-time-zone"></select><p id="schedule-zone" class="muted"></p><p id="schedule-explanation"></p><p id="schedule-error" role="alert" hidden></p><div class="dialog-actions"><button id="cancel-schedule-dialog" class="subtle" type="button">Cancel</button><button id="save-schedule">Schedule</button></div></form></dialog>
   <dialog id="schedules-dialog"><span class="eyebrow">YOUR LOCAL CHATS</span><h2>Scheduled messages</h2><div id="all-scheduled-messages" class="schedule-list"></div><div class="dialog-actions"><button id="export-schedule-audit" class="subtle" type="button">Export audit</button><button id="close-schedules" class="subtle">Close</button></div></dialog>
   <dialog id="devices-dialog" aria-labelledby="devices-title"><h2 id="devices-title">Paired browsers</h2><p id="device-summary"></p><p class="muted">A paired browser signs its actions. Approve a new browser only when you recognize its key. Shared-account access still permits reading; revoking a browser removes its controls. The first approval is made locally on the PC.</p><div id="device-list" class="schedule-list"></div><p id="device-fingerprint-result" class="muted device-fingerprint"></p><div class="dialog-actions"><button id="refresh-devices" class="subtle" type="button">Refresh</button><button id="research-fingerprint" class="subtle" type="button">Test fingerprint</button><button id="export-device-audit" class="subtle" type="button">Export audit</button><button id="close-devices" type="button">Close</button></div></dialog>

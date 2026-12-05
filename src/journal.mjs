@@ -20,6 +20,39 @@ export class HttpError extends Error {
 // Persist receipts, never prompt text or credentials. An interrupted delivery is
 // deliberately NOT retried after restart: it may already have reached Codex.
 export class Journal extends EventEmitter {
+  async reconcileNativeValidationRejection(id, operation, input) {
+    const previous = this.entries.get(id);
+    const fingerprint = crypto
+      .createHash('sha256')
+      .update(JSON.stringify([operation, input]))
+      .digest('hex');
+    // Historical versions marked this local input-validation exception as an
+    // uncertain send even though it ran before their first backend request.
+    // Correct only that exact rejection, preserving an append-only explanation.
+    // Transport failures, changed inputs and every other uncertainty stay blocked.
+    if (
+      this.inflight.has(id) ||
+      !operation.startsWith('native-fallback:') ||
+      previous?.operation !== operation ||
+      previous.fingerprint !== fingerprint ||
+      previous.state !== 'uncertain' ||
+      previous.error !==
+        'This failed message has unsupported or additional context. Retry it in VS Code to preserve that context.'
+    )
+      return false;
+    await this.append({
+      ...previous,
+      state: 'rejected',
+      at: new Date().toISOString(),
+      reconciliation: {
+        kind: 'local-validation-before-backend',
+        previousState: 'uncertain',
+        previousAt: previous.at,
+        originalError: previous.error
+      }
+    });
+    return true;
+  }
   constructor(file, { compactAfterBytes = 4 * 1024 * 1024, autoCompact = true, cipher } = {}) {
     super();
     this.file = file;
@@ -113,11 +146,12 @@ export class Journal extends EventEmitter {
       if (previous.fingerprint !== fingerprint)
         throw new HttpError(409, 'This request ID was already used for a different action.');
       if (previous.state === 'complete') return previous.result;
-      throw new HttpError(
-        409,
-        'This action may have been delivered before a disconnect. Refresh the chat before sending a new action.',
-        'delivery_unknown'
-      );
+      if (previous.state !== 'rejected')
+        throw new HttpError(
+          409,
+          'This action may have been delivered before a disconnect. Refresh the chat before sending a new action.',
+          'delivery_unknown'
+        );
     }
     const requestedAt = new Date().toISOString();
     const promise = (async () => {
@@ -128,6 +162,7 @@ export class Journal extends EventEmitter {
         state: 'pending',
         at: requestedAt,
         requestedAt,
+        ...(previous?.reconciliation ? { reconciliation: previous.reconciliation } : {}),
         ...(client ? { client } : {})
       });
       try {
@@ -140,6 +175,7 @@ export class Journal extends EventEmitter {
           at: new Date().toISOString(),
           requestedAt,
           result,
+          ...(previous?.reconciliation ? { reconciliation: previous.reconciliation } : {}),
           ...(client ? { client } : {})
         });
         return result;
@@ -153,6 +189,7 @@ export class Journal extends EventEmitter {
           requestedAt,
           error: String(e.message).slice(0, 2000),
           ...(e.threadId ? { threadId: e.threadId } : {}),
+          ...(previous?.reconciliation ? { reconciliation: previous.reconciliation } : {}),
           ...(client ? { client } : {})
         });
         throw e;

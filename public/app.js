@@ -1,3 +1,4 @@
+import {nativeReview,installNativeReview} from './native-review.js';
 import {ComposerDrafts} from './composer-drafts.js';
 import {ChildChats} from './child-chats.js';
 import {installSupervisors} from './supervisors.js';
@@ -5,6 +6,7 @@ import {imageDrafts} from './attachments.js';
 import {RequestDismissals,HomeAttention} from './attention.js';
 import {localScheduleValue,scheduleMaximum,creditsResetTime,suggestedScheduleZone,scheduleZones} from './schedule-time.js';
 import {sessionControls} from './session-controls.js';
+import {installModelControls} from './model-controls.js';
 import {mobileLayout,fitPhoneViewport} from './viewport.js';
 import {toolCard} from './tool-card.js';
 import { LiveSocket } from './live-socket.js';
@@ -17,6 +19,8 @@ import { closeComposerOptions, renderComposer, wireComposer, wireUsage } from '.
 
 const $ = id => document.getElementById(id);
 let state = { threadId: null, detail: null, threads: [], nextCursor: null, status: null, historyCursor: null };
+const updateNativeReview = installNativeReview(() => state.detail,api,refreshDetail);
+const modelControls=installModelControls({api,getDetail:()=>state.detail,refresh:refreshDetail,notice,requestId:()=>id()});
 let socket, fallback, reconnectTimer, searchTimer, busy = false, noticeTimer, renderFrame;
 let viewGeneration = 0, loadingHistory = false, historyPaged = false, threadListVersion = 0;
 const dirtyItems = new Set();
@@ -44,7 +48,7 @@ const pendingRequests = new PendingRequestsView($('approvals'), {
   send:(request, body) => api(`/api/approvals/${request}`, body), refresh:() => refreshDetail(), notice, requestId:id,dismissals,changed:()=>{homeAttention.render(!state.threadId);renderHeader();}
 });
 async function refreshAttention(){
-  try{const value=await api('/api/attention');$('attention-unavailable').textContent=value.loading?'Checking questions…':'Some chats could not be checked. Reconnecting…';$('attention-unavailable').hidden=Boolean(state.threadId)||!value.incomplete;homeAttention.receive(value,{home:!state.threadId});}
+  try{const value=await api('/api/attention');$('attention-unavailable').textContent=value.loading?'Checking questions…':'Some chats could not be checked. Reconnecting…';$('attention-unavailable').hidden=Boolean(state.threadId)||!value.incomplete;homeAttention.receive(value,{home:!state.threadId});renderThreads();}
   catch{$('attention-unavailable').hidden=Boolean(state.threadId);}
 }
 window.addEventListener('storage',event=>{if(event.key!=='bridge-dismissed-requests')return;dismissals=new RequestDismissals();homeAttention.dismissals=pendingRequests.dismissals=dismissals;homeAttention.render(!state.threadId);renderApprovals();renderHeader();});
@@ -85,7 +89,7 @@ $('queue-edit-form').onsubmit=e=>{
   if (queueEdit) queueAction('edit',queueEdit.item,queueEdit.detail,$('queue-edit-text').value);
 };
 
-const attachments=imageDrafts({render:renderHeader,notice,upload:async file=>{
+const attachments=imageDrafts({render:renderHeader,notice,changed:()=>composerDrafts.touch(),release:image=>api('/api/uploads/'+image+'/release',{requestId:id()}),upload:async file=>{
   const binary=new Uint8Array(await file.arrayBuffer());
   const proof=await deviceIdentity.proof('/api/uploads',{mime:file.type},binary);
   if(socket?.ready)return socket.request({path:'/api/uploads',body:{mime:file.type},binary,...(proof?{proof}:{})});
@@ -94,8 +98,8 @@ const attachments=imageDrafts({render:renderHeader,notice,upload:async file=>{
 }});
 
 const childChats=new ChildChats({api,notice,anchorExists:itemId=>items.has(itemId)});
-const supervisorUI=installSupervisors({api,notice,requestId:id,getThread:()=>state.threadId,getWorkspace:()=>state.detail?.thread?.cwd||$('workspace').value,getWorkspaces:()=>state.status?.workspaces||[],childChats});
-const composerDrafts=new ComposerDrafts({api,notice,
+const supervisorUI=installSupervisors({api,getThread:()=>state.threadId,childChats});
+const composerDrafts=new ComposerDrafts({api,notice,onState:renderHeader,
   capture:()=>({text:$('message').value,attachments:attachments.ids().filter(Boolean),images:attachments.snapshot()}),
   restore:value=>{
     $('message').value=value.text||'';
@@ -105,9 +109,7 @@ const composerDrafts=new ComposerDrafts({api,notice,
 });
 $('message').addEventListener('input',()=>composerDrafts.touch());
 $('composer').addEventListener('submit',()=>composerDrafts.touch());
-$('image-files').addEventListener('change',()=>composerDrafts.touch());
-$('image-drafts').addEventListener('click',()=>composerDrafts.touch());
-async function leaveDraft(){const form=$('composer');form.inert=true;try{await composerDrafts.leave(id());}finally{form.inert=false;}}
+async function leaveDraft({navigating=false}={}){const form=$('composer'),session=composerDrafts.current;if(navigating)form.inert=true;try{await attachments.whenIdle();if(composerDrafts.current===session)await composerDrafts.leave(id());}finally{if(navigating)form.inert=false;}}
 async function api(url, data, proofRetried=false) {
   if (socket?.ready && !['/api/login','/api/logout','/api/connect'].includes(url)) {
     try {
@@ -195,7 +197,9 @@ function renderThreads(){
     const button = el('button', `thread${t.id === state.threadId ? ' selected' : ''}`);
     button.append(el('strong', '', t.name || t.preview || 'Untitled chat'));
     const name = t.cwd?.replaceAll('\\', '/').split('/').filter(Boolean).at(-1) || 'Local chat';
-    const activity=threadStatusLabel(t);
+    const group=homeAttention.groups.find(group=>group.threadId===t.id);
+    const activity=threadStatusLabel({...t,questionPending:group?.requests.some(request=>request.question),approvalPending:group?.requests.some(request=>!request.question)});
+    button.title=t.statusStale||t.statusKnown===false?'Last observed activity. Connection status is shown separately.':activity;
     button.append(el('small', '', `${activity?'● '+activity+' · ':''}${name}`));
     button.dataset.id = t.id; button.onclick = () => openThread(t.id); $('threads').append(button);
   }
@@ -272,26 +276,37 @@ const renderSessionControls=sessionControls({api,getDetail:()=>state.detail,refr
 });
 function renderHeader() {
   const d = state.detail;
+  const review = nativeReview(d?.turns);
+  updateNativeReview();
+  $('native-review').hidden = !review;
   renderSessionControls(d);
+  modelControls.render(d);
   renderComposer(d, busy, Boolean(stopping && stopping.threadId === state.threadId && stopping.turnId === (d?.activeTurn?.id || null)));
   if (!d) { $('stop').hidden = true; $('resume-goal').hidden = true; $('native-draft').hidden = true; return; }
   $('chat-title').textContent = d.thread.name || d.thread.preview || 'Local chat';
   $('workspace-label').textContent = d.thread.cwd;
   const active = Boolean(d.activeTurn), goalActive = d.goal?.status === 'active';
   const observedActive = !d.controlled && Boolean(d.observed?.activeTurn);
-  const questions = (d.approvals || []).filter(a => a.method === 'item/tool/requestUserInput' && !pendingRequests.resolved.has(a.id)&&!pendingRequests.isDismissed(a));
-  const approvals=(d.approvals||[]).some(a=>a.method!=='item/tool/requestUserInput'&&!pendingRequests.resolved.has(a.id)&&!pendingRequests.isDismissed(a));
-  $('run-state').textContent = questions.length ? questions.every(q=>q.status==='queued') ? 'Answer queued' : 'Answer needed' : approvals?'Approval needed':goalActive && d.controlled ? 'Goal running' : active ? streamConnected?'Running':'Last seen running' : observedActive ? 'Observed working'+(d.observed.activity&&d.observed.activity!=='Working'?' · '+d.observed.activity:'') : d.controlled ? 'Ready' : 'Queue available';
+  $('run-state').textContent = threadStatusLabel({...d,approvals:(d.approvals||[]).filter(request=>!pendingRequests.resolved.has(request.id))});
   $('run-state').classList.toggle('running', active || observedActive);
   $('stream-state').textContent = streamConnected ? d.controlled ? 'Live' : 'Live · saved progress' : 'Reconnecting…';
   $('stream-state').classList.toggle('connected', streamConnected);
   $('resume-goal').hidden = !d.controlled || !['paused', 'blocked'].includes(d.goal?.status);
   $('resume-goal').disabled = busy;
-  const draft=d.nativeDraft;
-  $('native-draft').hidden=!draft?.text;
+  if (review) {
+    $('run-state').textContent = 'Review';
+    $('run-state').classList.remove('running');
+    $('resume-goal').hidden = true;
+  }
+  const draftRecovery=['uncertain','conflict'].includes(composerDrafts.current?.nativeSync)&&composerDrafts.current?.nativeWritable;
+  const liveDraft=composerDrafts.current?.liveNativeDraft;
+  const reportedDraft=Object.hasOwn(d,'nativeDraft')?d.nativeDraft:liveDraft;
+  const draft=liveDraft?.contextUnknown||draftRecovery?(liveDraft??reportedDraft):reportedDraft;
+  $('native-draft').hidden=!draft?.text&&!draftRecovery;
+  $('use-native-draft').textContent=draftRecovery?'Use current VS Code draft':'Use text on phone';
   $('native-draft-text').textContent=draft?.text || '';
-  $('use-native-draft').disabled=Boolean(draft?.hasRichContext);
-  $('native-draft-help').textContent=draft?.ambiguousSource?'More than one VS Code profile has a draft for this chat. Continue in VS Code to select the correct draft.':draft?.hasRichContext?'This draft includes rich context. Continue it in VS Code to retain that context.':'Imported once when this chat opens. Bridge saves phone edits when you leave; native write-back requires a supported adapter.';
+  $('use-native-draft').disabled=Boolean(draft?.hasRichContext)||!composerDrafts.current?.loaded;
+  $('native-draft-help').textContent=draft?.contextUnknown?'VS Code context could not be verified. Your draft is kept here.':draft?.ambiguousSource?'More than one VS Code profile has a draft for this chat. Continue in VS Code to select the correct draft.':draft?.hasRichContext?'This draft includes rich context. Continue it in VS Code to retain that context.':composerDrafts.current?.nativeWritable?'Imported once. Text edits sync to the live VS Code composer when you leave; newer native edits stay protected.':'Imported once when this chat opens. Phone edits are saved here when you leave; live sync becomes available in native views opened with the updated companion.';
 }
 function renderApprovals() {
   pendingRequests.render(state.detail?.approvals || []);
@@ -383,8 +398,9 @@ async function loadHistory() {
   }
 }
 async function openThread(threadId) {
-  const opening=++navigation;await leaveDraft();if(opening!==navigation)return;
+  const opening=++navigation;await leaveDraft({navigating:true});if(opening!==navigation)return;
   childChats.reset();
+  for (const section of document.querySelectorAll('#chat details')) section.open = false;
   olderBacklog=[];
   attachments.restore([]);
   closeComposerOptions();
@@ -404,7 +420,7 @@ async function openThread(threadId) {
   if (socket?.ready || fallback) refreshSchedules().catch(() => {});
 }
 $('back').onclick = async () => {
-  const leaving=++navigation;await leaveDraft();if(leaving!==navigation)return;composerDrafts.current=null;childChats.reset();
+  const leaving=++navigation;await leaveDraft({navigating:true});if(leaving!==navigation)return;composerDrafts.current=null;childChats.reset();
   homeAttention.stayHome();state.threadId=null;state.detail=null;viewGeneration++;pendingRequests.clear();
   $('app').classList.remove('chat-open');$('chat').hidden=true;$('empty').hidden=false;history.replaceState(null,'','/');
   homeAttention.render(true);if(socket?.ready)subscribe();else if(fallback)startFallback();refreshThreads().catch(()=>{});
@@ -458,17 +474,27 @@ $('resume-goal').onclick = async () => {
   } catch (e) { notice(e.message, true); }
   finally { busy = false; renderHeader(); }
 };
-$('use-native-draft').onclick=()=>{
-  const draft=state.detail?.nativeDraft;if(!draft?.text||draft.hasRichContext)return;
-  if($('message').value.trim()){notice('Your phone draft is already filled. Clear it before copying the VS Code draft.',true);return;}
-  $('message').value=draft.text;$('message').dispatchEvent(new Event('input',{bubbles:true}));$('message').focus();
+$('use-native-draft').onclick=async()=>{
+  const session=composerDrafts.current;if(!session?.loaded)return;
+  if($('message').value.length){notice('Your phone draft is already filled. Clear it before copying the VS Code draft.',true);return;}
+  try{
+    if(session.saving)await session.saving;
+    if(composerDrafts.current!==session||$('message').value.length)return;
+    const changeAtRead=session.changeVersion??session.edits;
+    const value=await api('/api/threads/'+session.threadId+'/draft'),draft=value.nativeDraft;
+    if(composerDrafts.current!==session||(session.changeVersion??session.edits)!==changeAtRead||$('message').value.length||!draft||typeof draft.text!=='string'||(!draft.text&&!['uncertain','conflict'].includes(value.draft?.nativeSync))||draft.hasRichContext)return;
+    session.nativeRevision=draft.revision??null;
+    if(value.nativeWritable&&attachments.ids().filter(Boolean).length===0){session.expectedRevision=value.draft?.revision??null;session.adoptNative=true;}
+    $('message').value=draft.text;$('message').dispatchEvent(new Event('input',{bubbles:true}));$('message').focus();
+    if(session.adoptNative)await composerDrafts.leave(id());
+  }catch(error){notice(error.message,true);}
 };
-function newChat() { $('new-dialog').showModal(); $('first-message').focus(); }
+function newChat() { $('new-dialog').showModal(); modelControls.prepareNew(); $('first-message').focus(); }
 $('new-chat').onclick = newChat; $('empty-new').onclick = newChat; $('cancel-new').onclick = () => $('new-dialog').close();
 $('create-form').addEventListener('submit', async e => {
   e.preventDefault(); if (busy) return; busy = true; $('create').disabled = true;
   try {
-    const result = await api('/api/threads', { requestId: id(), workspace: $('workspace').value, title: $('title').value, text: $('first-message').value, planMode:$('new-plan-mode').checked });
+    const result = await api('/api/threads', { requestId: id(), workspace: $('workspace').value, title: $('title').value, text: $('first-message').value, planMode:$('new-plan-mode').checked,...modelControls.newSelection() });
     $('new-dialog').close(); $('title').value = ''; $('first-message').value = ''; $('new-plan-mode').checked=false; await openThread(result.threadId); notice('Started on your PC.');
   } catch (e) {
     if (e.threadId) { $('new-dialog').close(); await openThread(e.threadId); }
@@ -647,7 +673,7 @@ function receiveEvent(m) {
     if($('devices-dialog').open)deviceViews.refresh().catch(()=>{});
     return;
   }
-  if(m.method==='bridge/attention'){ $('attention-unavailable').textContent='Some chats could not be checked. Reconnecting…';$('attention-unavailable').hidden=Boolean(state.threadId)||!p.incomplete;homeAttention.receive(p,{home:!state.threadId});return;}
+  if(m.method==='bridge/attention'){ $('attention-unavailable').textContent='Some chats could not be checked. Reconnecting…';$('attention-unavailable').hidden=Boolean(state.threadId)||!p.incomplete;homeAttention.receive(p,{home:!state.threadId});renderThreads();return;}
   if(m.method==='bridge/attentionUnavailable'){if(!state.threadId)$('attention-unavailable').hidden=false;return;}
   if (m.method === 'bridge/threadsChanged') { if(p.statusUnavailableFor)staleThreadStatuses(p.statusUnavailableFor);listChanged(); return; }
   if(m.method==='bridge/ownerChanged'){staleThreadStatuses(p.threadId);if(p.threadId===state.threadId){streamConnected=false;renderHeader();}listChanged();return;}
@@ -684,6 +710,7 @@ function receiveEvent(m) {
   if (live.event(m)) renderStreamedMessages(p.itemId || p.item?.id);
   if (state.detail && ['turn/started','turn/completed'].includes(m.method)) {
     state.detail.activeTurn = m.method === 'turn/started' ? p.turn : null;
+    if (p.turn?.id) state.detail.turns = [p.turn, ...(state.detail.turns || []).filter(t => t.id !== p.turn.id)];
     live.turnRevision = m.revision; renderHeader();
   }
 }
@@ -721,7 +748,11 @@ async function boot() {
     await refreshStatus(); $('login').hidden = true; $('app').hidden = false; initialized = true;
     const selected = new URLSearchParams(location.search).get('chat');
     if (selected) await openThread(selected); else connectEvents();
-  } catch (e) { if (!e.network && $('login').hidden) notice(e.message,true); }
+  } catch (e) {
+    if(e.network||[502,503,504].includes(e.status))connectionLost();
+    else if($('app').hidden&&e.status!==401){showLogin();$('login-error').textContent=e.message;}
+    else if($('login').hidden)notice(e.message,true);
+  }
   finally { booting = false; }
 }
 function connectionLost() {
@@ -761,6 +792,7 @@ document.addEventListener('visibilitychange',() => { if (!document.hidden) foreg
 fitPhoneViewport($('message'));
 window.addEventListener('online',foreground);
 window.addEventListener('pageshow',event => { if (event.persisted) foreground(); });
+window.dispatchEvent(new Event('codex-phone-control-started'));
 const fragment = new URLSearchParams(location.hash.slice(1));
 if (fragment.has('token')) {
   const token = fragment.get('token'); history.replaceState(null, '', location.pathname + location.search);
@@ -768,6 +800,7 @@ if (fragment.has('token')) {
 } else boot();
 if('serviceWorker' in navigator){
   navigator.serviceWorker.register('/sw.js',{updateViaCache:'none'}).then(registration=>{
+    if(!registration)return;
     document.addEventListener('visibilitychange',()=>{if(!document.hidden)registration.update().catch(()=>{});});
   }).catch(()=>{});
 }

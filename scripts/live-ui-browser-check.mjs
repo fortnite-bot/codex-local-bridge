@@ -26,7 +26,9 @@ try {
     sockets = 0,
     nativeText = 'Synthetic native draft',
     draft = null,
-    team = null;
+    fixtureReview = null,
+    team = null,
+    latestNativeTurn = null;
   let threads = ['a', 'b', 'c', 'd'].map((id) => ({
     id,
     name: 'Synthetic chat ' + id,
@@ -54,8 +56,8 @@ try {
     thread: threads.find((row) => row.id === 'a'),
     items: head,
     controlled: true,
-    activeTurn: { id: 'running' },
-    turns: [],
+    activeTurn: latestNativeTurn ? (latestNativeTurn.status==='inProgress'?latestNativeTurn:null) : {id:'running'},
+    turns: latestNativeTurn ? [latestNativeTurn] : [],
     queue: { data: [] },
     approvals: [],
     nativeDraft: { text: nativeText, revision: nativeText },
@@ -74,6 +76,7 @@ try {
   const visibleEvents = [],
     childGuard = new ChildOutputVisibility();
   const emit = (method, params) => {
+    if(params.threadId==='a'&&['turn/started','turn/completed'].includes(method))latestNativeTurn=params.turn;
     if (['bridge/agentOutput', 'bridge/supervisorActivity'].includes(method))
       visibleEvents.push({ method, params });
     return send({ event: { method, params, streamId: 'fixture', revision: ++revision } });
@@ -128,6 +131,12 @@ try {
       if (frame.body) writes.push({ path: p, body: frame.body });
       if (p === '/api/threads') result = { data: threads, nextCursor: null };
       else if (p === '/api/threads/a') result = detail();
+      else if (p === '/api/threads/a/review') {
+        if(frame.body){
+          latestNativeTurn={id:'continued_'+frame.body.turnId,status:'inProgress'};
+          result={status:'continued',threadId:'a',turnId:frame.body.turnId};
+        }else result={review:fixtureReview};
+      }
       else if (p === '/api/threads/a/draft') {
         if (frame.body) {
           draft = {
@@ -187,22 +196,8 @@ try {
         };
         childGuard.snapshot(child, result.items);
       } else if (p === '/api/supervisors') {
-        if (frame.body) {
-          team = {
-            parentThreadId: 'a',
-            closed: false,
-            workers: frame.body.workers.map((worker, n) => ({
-              ...worker,
-              slot: n + 1,
-              threadId: 'bridge_' + n,
-              turnId: 'turn_' + n,
-              activeTurnId: 'turn_' + n,
-              statusKnown: true,
-              state: 'running'
-            }))
-          };
-        }
-        result = frame.body ? team : { data: team ? [team] : [], memory: { sufficient: true } };
+        assert.equal(frame.body,undefined,'The browser must never start a supervisor team');
+        result = { data: team ? [team] : [] };
       }
       await send({ id: frame.id, result });
     });
@@ -219,26 +214,41 @@ try {
   const original = await page
     .locator('#threads button')
     .evaluateAll((nodes) => nodes.map((node) => node.dataset.id));
+  const originalThreads=threads;
+  threads=[
+    {...threads[0],goalStatus:'active'},
+    {...threads[1],reviewRequired:true},
+    {...threads[2],approvals:[{method:'item/tool/requestUserInput',status:'pending'}]},
+    {...threads[3],status:{type:'notLoaded'},statusKnown:false},
+    {id:'e',name:'Synthetic chat e',cwd:'fixture',status:{type:'active'}}
+  ];
+  await emit('bridge/threadsChanged',{});
+  await page.locator('#threads button').nth(4).waitFor();
+  assert.deepEqual((await page.locator('#threads small').allTextContents()).map(text=>text.split(' · ')[0]).sort(),['● Goal running','● Question','● Review','● Running','● Stopped'].sort());
+  threads=originalThreads;await emit('bridge/threadsChanged',{});
+  await page.waitForFunction(()=>document.querySelectorAll('#threads button').length===4);
   await emit('bridge/disconnected', {});
-  await page.locator('#threads small').filter({ hasText: 'Last seen running' }).nth(3).waitFor();
+  await page.locator('#threads small').filter({ hasText: 'Running' }).nth(3).waitFor();
+  await page.waitForFunction(()=>document.querySelector('#threads button')?.title.startsWith('Last observed'));
+  assert.match(await page.locator('#threads button').first().getAttribute('title'),/Last observed/);
   assert.equal(
     await page
       .locator('#threads small')
       .filter({ hasText: /^● Running ·/ })
       .count(),
-    0
+    4
   );
   threads = threads.map((row) =>
     row.id === 'b' ? { ...row, statusKnown: false, statusObserved: true, statusStale: true } : row
   );
   await emit('bridge/threadsChanged', { statusUnavailableFor: 'b' });
-  await page.locator('#threads small').filter({ hasText: 'Observed working' }).waitFor();
+  await page.locator('#threads small').filter({ hasText: 'Running' }).nth(3).waitFor();
   assert.equal(
     await page
       .locator('#threads small')
       .filter({ hasText: /^● Running ·/ })
       .count(),
-    3
+    4
   );
   threads = threads.map((row) => ({
     ...row,
@@ -265,6 +275,9 @@ try {
   await page.waitForFunction(
     () => document.getElementById('message').value === 'Synthetic native draft'
   );
+  await page.locator('#message-items .child-chat summary').first().waitFor();
+  assert.equal(await page.locator('#message-items .child-chat details[open]').count(),0);
+  for(const summary of await page.locator('#message-items .child-chat summary').all())await summary.click();
   await page.locator('[data-child-item="shared_id"]').first().waitFor();
   assert.equal(await page.getByText('Visible native_one', { exact: true }).count(), 1);
   assert.equal(await page.getByText('Visible native_two', { exact: true }).count(), 1);
@@ -327,72 +340,48 @@ try {
   await page.waitForFunction(
     () => document.getElementById('message').value === 'Keep synthetic phone edit'
   );
+  assert.equal(await page.locator('#message-items .child-chat details[open]').count(),0);
+  for(const summary of await page.locator('#message-items .child-chat summary').all())await summary.click();
   await page.locator('#message').fill('with 3 agents');
   await push();
   assert.equal(writes.filter((row) => row.path === '/api/supervisors').length, 0);
-  await page.locator('#supervisor-panel').evaluate((node) => (node.open = true));
-  await page.getByRole('button', { name: 'Configure Bridge supervisor' }).click();
-  assert.equal(await page.locator('#supervisor-count').inputValue(), '2');
-  await page.locator('#supervisor-activation').fill('bridge-supervisor');
-  for (const n of [1, 2]) {
-    await page.locator('#supervisor-title-' + n).fill('Synthetic worker ' + n);
-    await page.locator('#supervisor-task-' + n).fill('Synthetic delegated task ' + n);
-  }
-  await page.getByRole('button', { name: 'Start Bridge supervisor', exact: true }).click();
-  await page.locator('#supervisor-dialog').waitFor({ state: 'hidden' });
-  assert.equal(writes.filter((row) => row.path === '/api/supervisors').length, 1);
-  const creation = writes.find((row) => row.path === '/api/supervisors').body;
-  assert.equal(creation.activation, 'bridge-supervisor');
-  assert.equal(creation.workers.length, 2);
-  assert.equal(creation.parentThreadId, 'a');
+  assert.equal(await page.locator('#supervisor-panel').isHidden(),true);
+  assert.equal(await page.locator('#supervisor-dialog').count(),0);
+  assert.equal(await page.getByRole('button',{name:/Configure Bridge supervisor|Start Bridge supervisor/}).count(),0);
+  // Model the server event produced after explicit prompt/CLI activation.
+  team={parentThreadId:'a',closed:false,workers:[0,1].map(n=>({title:'Synthetic worker '+(n+1),slot:n+1,threadId:'bridge_'+n,turnId:'turn_'+n,activeTurnId:'turn_'+n,statusKnown:true,state:'running'}))};
+  await emit('bridge/supervisorChanged',{threadId:'a',group:team});
+  assert.equal(await page.locator('#supervisor-panel').evaluate(node=>node.open),false);
+  await page.locator('#supervisor-panel > summary').click();
+  for(const summary of await page.locator('#supervisor-panel .child-chat summary').all())await summary.click();
   await page.getByText('Visible bridge_0', { exact: true }).waitFor();
   await childEvent('bridge/supervisorActivity', 'bridge_0', '', 'item/agentMessage/delta', {
     itemId: 'shared_id',
     delta: ' collected'
   });
   await page.getByText('Visible bridge_0 collected', { exact: true }).waitFor();
-  await page
-    .getByRole('textbox', { name: 'Follow-up for Synthetic worker 1', exact: true })
-    .fill('Keep synthetic follow-up');
-  team.workers[0].statusKnown = false;
-  await push();
-  await page
-    .getByText('Synthetic worker 1 · Status unavailable (last known running)', { exact: true })
-    .waitFor();
-  assert.equal(
-    await page.getByRole('button', { name: 'Stop subchat', exact: true }).first().isDisabled(),
-    true
-  );
-  team.workers[0].statusObserved = true;
-  await push();
-  await page.getByText('Synthetic worker 1 · Observed working', { exact: true }).waitFor();
-  assert.equal(
-    await page.getByRole('button', { name: 'Stop subchat', exact: true }).first().isDisabled(),
-    true
-  );
-  team.workers[0].statusObserved = false;
-  team.workers[0].statusKnown = true;
-  team.workers[0].state = 'queued';
-  await push();
-  await page
-    .getByText('Synthetic worker 1 · Running · follow-up queued', { exact: true })
-    .waitFor();
-  assert.equal(
-    await page.getByRole('button', { name: 'Stop subchat', exact: true }).first().isEnabled(),
-    true
-  );
-  team.workers[0].state = 'idle';
-  team.workers[0].activeTurnId = null;
-  team.workers[0].statusKnown = true;
-  await push();
-  await page.getByText('Synthetic worker 1 · idle', { exact: true }).waitFor();
-  assert.equal(
-    await page
-      .getByRole('textbox', { name: 'Follow-up for Synthetic worker 1', exact: true })
-      .inputValue(),
-    'Keep synthetic follow-up'
-  );
-  assert.equal(writes.filter((row) => row.path === '/api/supervisors').length, 1);
+  assert.equal(await page.locator('#supervisor-panel button:visible, #supervisor-panel textarea, #supervisor-panel input, #supervisor-panel select').count(),0);
+  await page.locator('#supervisor-panel > summary').click();
+  team.workers[0].statusKnown=false;
+  await emit('bridge/supervisorChanged',{threadId:'a',group:team});
+  assert.equal(await page.locator('#supervisor-panel').evaluate(node=>node.open),false,'Live updates preserve a deliberately minimized team');
+  await page.locator('#supervisor-panel > summary').click();
+  await page.getByText('Synthetic worker 1 · Running', {exact:true}).waitFor();
+  team.workers[0].statusObserved=true;
+  await emit('bridge/supervisorChanged',{threadId:'a',group:team});
+  await page.getByText('Synthetic worker 1 · Running', {exact:true}).waitFor();
+  team.workers[0].statusObserved=false;
+  team.workers[0].statusKnown=true;
+  team.workers[0].state='queued';
+  await emit('bridge/supervisorChanged',{threadId:'a',group:team});
+  await page.getByText('Follow-up queued',{exact:true}).waitFor();
+  await page.getByText('Synthetic worker 1 · Running', {exact:true}).waitFor();
+  team.workers[0].state='idle';
+  team.workers[0].activeTurnId=null;
+  await emit('bridge/supervisorChanged',{threadId:'a',group:team});
+  await page.getByText('Synthetic worker 1 · Stopped', {exact:true}).waitFor();
+  assert.equal(await page.locator('#supervisor-panel button:visible, #supervisor-panel textarea, #supervisor-panel input, #supervisor-panel select').count(),0);
+  assert.equal(writes.filter(row=>row.path.startsWith('/api/supervisors')).length,0);
   head = [...head, { item: { ...collab.item, id: 'native_wait', tool: 'wait' } }];
   await push();
   await page.locator('.native-agent-reference').first().waitFor();
@@ -409,6 +398,54 @@ try {
   assert.doesNotMatch(JSON.stringify(visibleEvents), /PRIVATE/);
   assert.doesNotMatch(await page.locator('#chat').textContent(), /PRIVATE/);
   assert.deepEqual(errors, []);
+  await page.locator('#message').fill('Keep this draft during review');
+  await emit('turn/completed', {threadId:'a',turn:{id:'safety_pause',status:'failed',error:{codexErrorInfo:'misalignmentPolicyViolation'}}});
+  await page.getByText('Review', {exact:true}).waitFor();
+  assert.equal(await page.locator('#native-review').isVisible(), true);
+  assert.equal(await page.locator('#queue').isDisabled(), true);
+  assert.equal(await page.locator('#message').inputValue(), 'Keep this draft during review');
+  await page.getByText('The native review could not be read.', {exact:false}).waitFor();
+  assert.equal(await page.locator('#continue-native-review').isDisabled(), true);
+  await page.locator('#close-native-review').click();
+  fixtureReview = {threadId:'a',turnId:'safety_pause',revision:'a'.repeat(64),explanation:'Synthetic findings <script>throw new Error("must stay text")</script>',canContinue:true,canSendToChat:true};
+  await emit('turn/completed', {threadId:'a',turn:{id:'safety_pause',status:'failed',error:{codexErrorInfo:'misalignmentPolicyViolation',misalignment:{detailedExplanation:'Synthetic findings <script>throw new Error("must stay text")</script>'}}}});
+  await page.locator('#review-findings').click();
+  await page.locator('#native-review-findings').getByText(fixtureReview.explanation,{exact:true}).waitFor();
+  assert.equal(await page.locator('#native-review-findings').textContent(), 'Synthetic findings <script>throw new Error("must stay text")</script>');
+  assert.equal(await page.locator('#native-review-findings script').count(), 0);
+  assert.equal(await page.locator('#continue-native-review').isDisabled(), true);
+  await page.locator('#native-review-ack').check();
+  assert.equal(await page.locator('#continue-native-review').isEnabled(), true);
+  assert.equal(writes.filter(row=>row.path.endsWith('/review')).length, 0);
+  await emit('turn/started', {threadId:'a',turn:{id:'reviewed_native_turn',status:'inProgress'}});
+  await page.getByText('This review is no longer current.', {exact:false}).waitFor();
+  await page.locator('#close-native-review').click();
+  await page.locator('#native-review').waitFor({state:'hidden'});
+  assert.equal(await page.locator('#queue').isEnabled(), true);
+  await emit('turn/completed', {threadId:'a',turn:{id:'safety_pause',status:'failed',error:{codexErrorInfo:'misalignmentPolicyViolation'}}});
+  await page.locator('#review-findings').click();
+  await page.locator('#native-review-findings').getByText(fixtureReview.explanation,{exact:true}).waitFor();
+  assert.equal(await page.locator('#native-review-ack').isChecked(), false);
+  await page.locator('#native-review-ack').check();
+  await page.locator('#continue-native-review').click();
+  await page.locator('#native-review-dialog').waitFor({state:'hidden'});
+  const decisions=writes.filter(row=>row.path.endsWith('/review'));
+  assert.equal(decisions.length,1);
+  assert.equal(decisions[0].body.acknowledged,true);
+  assert.equal(decisions[0].body.revision,fixtureReview.revision);
+  assert.equal(decisions[0].body.turnId,'safety_pause');
+  assert.equal(decisions[0].body.action,'continue');
+  fixtureReview={...fixtureReview,turnId:'second_safety_pause'};
+  await emit('turn/completed',{threadId:'a',turn:{id:'second_safety_pause',status:'failed',error:{codexErrorInfo:'misalignmentPolicyViolation'}}});
+  await page.locator('#native-review-findings').getByText(fixtureReview.explanation,{exact:true}).waitFor();
+  assert.equal(await page.locator('#send-review-to-chat').isDisabled(),true);
+  await page.locator('#native-review-ack').check();
+  await page.locator('#send-review-to-chat').click();
+  await page.locator('#native-review-dialog').waitFor({state:'hidden'});
+  const verification=writes.filter(row=>row.path.endsWith('/review'));
+  assert.equal(verification.length,2);
+  assert.equal(verification[1].body.action,'send-to-chat');
+  assert.equal(verification[1].body.turnId,'second_safety_pause');
   assert.equal(sockets, 1);
   assert.equal(
     writes.some((row) => /send|turn|resume/.test(row.path)),
@@ -418,7 +455,7 @@ try {
     'PASS Four running indicators and stable list slots, complete steer/queue/ordinary history with automatic scroll, one-time native draft import and departure persistence.'
   );
   console.log(
-    'PASS Distinct native agent titles/output and explicit Bridge supervisor activation with default two real worker fixtures; both stream through one encrypted socket at phone and desktop viewports.'
+    'PASS Distinct native agent titles/output and prompt-created Bridge supervisor teams with no GUI launch controls and two real worker fixtures; both stream through one encrypted socket at phone and desktop viewports.'
   );
 } finally {
   await browser.close();

@@ -53,6 +53,6 @@ class Launcher {
                 Task stderr = Pump(p.StandardError.BaseStream, Console.OpenStandardError());
                 p.WaitForExit(); Task.WaitAll(stdout, stderr); return p.ExitCode;
             }
-        } catch (Exception e) { Console.Error.WriteLine("Codex Bridge: " + e.Message); return 1; }
+        } catch (Exception e) { Console.Error.WriteLine("Codex Phone Control: " + e.Message); return 1; }
     }
 }

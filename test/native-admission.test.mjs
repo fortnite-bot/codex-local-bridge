@@ -31,11 +31,26 @@ function hostFixture(t){
  const queuePath=path.join(os.tmpdir(),'native-admission-fixture','queued-follow-ups.json'),state={thread:[],other:[{id:'other',text:'Unrelated'}]},events=[],control={owned:true,held:false,restores:0,deferrals:0};
  const storage={queuedFollowUpsPath:queuePath,getStored:async()=>state},queueStore={loadQueuedFollowUps:async()=>state,updateQueuedFollowUps:async()=>{throw Error('Use the native coordinator, never a separate storage mutation');}},locks={acquire:async()=>{if(control.held)return {acquired:false};control.held=true;return {acquired:true};},release:async()=>{control.held=false;}};
  const coordinator={executionReady:Promise.resolve(),execution:{prepare(){},isClientReady:()=>control.ready!==false},deferAutomaticTurns(){control.deferrals++;return {[Symbol.dispose](){assert.equal(control.held,false);control.deferrals--;}};},sendQueuedMessageNow(){},async restoreQueuedMessage(id,{message,index}){assert.equal(control.held,true);assert.equal(control.deferrals,1);control.restores++;if(control.beforeRestore)await control.beforeRestore();state[id].splice(Math.min(index,state[id].length),0,message);events.push(id);if(control.afterRestore)await control.afterRestore();return message.id;}};
- const thread=conversation(),manager={hostId:'local',disposed:false,storage:queueStore,turnCoordinator:coordinator,hasLocalHistorySubscription:id=>control.owned&&id==='thread',getConversation:id=>id==='thread'?thread:null,getConversationCwd:()=>os.tmpdir(),assertHistoryAttached(){if(!control.owned)throw Error('Detached');},sendRequest(){throw Error('Admission must not dispatch a backend turn');}},provider={globalState:storage,queuedSendLocksService:locks,codexMcpConnection:{}},view={globalState:storage,queuedSendLocks:locks,codexMcpConnection:provider.codexMcpConnection,broadcastToAllViews(){throw Error('Native coordinator publishes its own change');}};
+ const thread=conversation(),manager={hostId:'local',disposed:false,storage:queueStore,turnCoordinator:coordinator,hasLocalHistorySubscription:id=>control.owned&&id==='thread',getConversation:id=>id==='thread'?thread:null,getConversationCwd:()=>os.tmpdir(),assertHistoryAttached(){if(!control.owned)throw Error('Detached');},sendRequest(method){if(method==='thread/items/list'){if(control.historyError)throw control.historyError;return Promise.resolve({data:[],nextCursor:null});}throw Error('Admission must not dispatch a backend turn');}},provider={globalState:storage,queuedSendLocksService:locks,codexMcpConnection:{}},view={globalState:storage,queuedSendLocks:locks,codexMcpConnection:provider.codexMcpConnection,broadcastToAllViews(){throw Error('Native coordinator publishes its own change');}};
  const native={storage,queueStore,locks,provider,view,manager,coordinator,methods:{getStored:storage.getStored,load:queueStore.loadQueuedFollowUps,update:queueStore.updateQueuedFollowUps,defer:coordinator.deferAutomaticTurns,acquire:locks.acquire,release:locks.release,refresh:view.broadcastToAllViews}};
  const host=new NativeQueueHost({queuePath,loadImages:async ids=>ids.map(id=>({id,src:'data:image/png;base64,AAAA'}))});host.native=native;host.nativePromise=Promise.resolve(native);t.after(()=>host.close());
  return {host,state,events,control,coordinator,thread,request:{threadId:'thread',id:'phone_one',text:'First phone input',attachments:[imageId]}};
 }
+test('unsupported native history refuses before initialization, images, locks or native queue persistence',async t=>{
+ const f=hostFixture(t);
+ f.coordinator.executionReady=new Promise(()=>{});
+ f.control.historyError=Object.assign(Error('thread/items/list is not supported yet'),{code:-32601});
+ let images=0;f.host.loadImages=async()=>{images++;throw Error('Must not load images');};
+ await assert.rejects(f.host.admit(f.request),error=>error.code==='native_queue_unsupported');
+ assert.equal(f.control.restores,0);assert.equal(f.control.held,false);assert.equal(images,0);assert.deepEqual(f.state.thread,[]);
+});
+test('slow initialization is a bounded refusal before admission, never an uncertain late write',async t=>{
+ const f=hostFixture(t);f.coordinator.executionReady=new Promise(()=>{});f.host.admissionReadyMs=25;
+ t.mock.timers.enable({apis:['setTimeout']});
+ const refused=assert.rejects(f.host.admit(f.request),error=>error.code==='native_queue_busy');
+ await new Promise(resolve=>setImmediate(resolve));t.mock.timers.tick(25);await refused;t.mock.timers.reset();
+ assert.equal(f.control.restores,0);assert.equal(f.control.held,false);assert.deepEqual(f.state.thread,[]);
+});
 
 test('native admission appends through the original coordinator and preserves concurrent native rows and other chats',async t=>{
  const f=hostFixture(t);f.state.thread.push({id:'native_first',text:'Native first'});

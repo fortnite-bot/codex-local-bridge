@@ -574,6 +574,15 @@ try {
     Buffer.from('synthetic protected data'),
     disposableCipher
   );
+  let longPrivateDirectory = path.join(disposableRoot, 'data', 'long-path-fixture');
+  while (path.join(longPrivateDirectory, 'synthetic-private.cbe').length <= 300)
+    longPrivateDirectory = path.join(longPrivateDirectory, 'nested-owned-data-' + 'x'.repeat(30));
+  await fs.mkdir(longPrivateDirectory, { recursive: true });
+  writeProtectedFile(
+    path.join(longPrivateDirectory, 'synthetic-private.cbe'),
+    Buffer.from('synthetic protected long-path data'),
+    disposableCipher
+  );
   await planOwnedRemoval(disposableRoot, {}, { deleteData: true, parents: [] });
   await execute(helper, ['cleanup', disposableRoot, disposableState.id], {
     windowsHide: true,
@@ -616,7 +625,8 @@ try {
         'interrupted_activation_recovery_preserves_stop',
         'active_executable_repair',
         'failed_candidate_verified_rollback',
-        'explicit_disposable_protected_data_removal'
+        'explicit_disposable_protected_data_removal',
+        'long_private_path_removal_without_global_policy_changes'
       ],
       interactiveWindowsAcceptance: false,
       physicalPhoneAcceptance: false,
