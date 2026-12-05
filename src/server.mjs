@@ -6,7 +6,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import QRCode from 'qrcode';
 import {uploadImage,imageLimit,configureUploadStorage,readUploadedImage} from './uploads.mjs';
-import { ROOT, RUNTIME, loadConfig, secrets, delay } from './config.mjs';
+import { ROOT, RUNTIME, loadConfig, secrets, readCredential, delay } from './config.mjs';
 import { connectBackend } from './backend.mjs';
 import { BridgeService, checkId, limitOutput } from './service.mjs';
 import { HttpError, Journal } from './journal.mjs';
@@ -26,6 +26,8 @@ import {EditorDrafts} from './editor-drafts.mjs';
 import {ScheduledEditor} from './scheduled-editor.mjs';
 import {ScheduleStore} from './schedule-integrity.mjs';
 import {AttentionIndex} from './attention.mjs';
+import {quiesceWriters} from './lifecycle-quiescence.mjs';
+import {healthDisplay,healthReport} from './health-report.mjs';
 import {StateMaintenance} from './state-maintenance.mjs';
 import {AutomaticMaintenance} from './automatic-maintenance.mjs';
 import {openPromptStorage} from './prompt-storage.mjs';
@@ -37,13 +39,24 @@ import {BridgeSupervisor} from './chat-supervisor.mjs';
 import {installProtectedLogging,appendProtectedLog} from './protected-logging.mjs';
 
 const config = loadConfig();
+// Refuse damaged authentication before acquiring storage, binding, or starting a backend.
+const { accessToken, backendToken } = secrets();
+const managedId=process.env.CODEX_BRIDGE_INSTALLATION_ID;
+const sameInstallationPath=(left,right)=>{const a=fs.realpathSync(left),b=fs.realpathSync(right);return process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;};
+const installationIdentity=managedId||crypto.createHash('sha256').update(ROOT.toLowerCase()).digest('hex').slice(0,16);
+let hostControlToken=null;
+if(managedId){
+  const managedRoot=process.env.CODEX_BRIDGE_INSTALLATION_ROOT,record=JSON.parse(fs.readFileSync(path.join(managedRoot||'', 'installation.json'),'utf8'));
+  if(!/^[a-f0-9-]{36}$/.test(managedId)||record.id!==managedId||process.argv[2]!=='--installation-id'||process.argv[3]!==managedId||!sameInstallationPath(RUNTIME,path.join(managedRoot,'data'))||!sameInstallationPath(ROOT,path.join(managedRoot,'versions',record.active?.id||'')))throw Error('The active installation identity does not match this payload.');
+  hostControlToken=readCredential(path.join(RUNTIME,'host-token'));
+}
+let lifecycleMaintenance=false;
 const restoreBlocked=config.restoreReviewRequired===true||fs.existsSync(path.join(RUNTIME,'restore-review.json'));
 const storageStartup=await acquireStorageStartup(RUNTIME,config);
 process.once('exit',()=>storageStartup.release());
 const storageCipher=restoreBlocked?undefined:loadStorageCipher(RUNTIME,{create:true});
 if(storageCipher){installProtectedLogging(RUNTIME,storageCipher);await openPromptStorage(RUNTIME,{cipher:storageCipher});configureUploadStorage(storageCipher);}
 const { version } = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-const { accessToken, backendToken } = secrets();
 const journal = new Journal(path.join(RUNTIME,restoreBlocked?'guarded-receipts-unused':'receipts.jsonl'),{autoCompact:!restoreBlocked,cipher:storageCipher});
 const clients = new Set();
 const browserMutations=new Set(),browserMutationContext=Symbol('browserMutation');
@@ -82,6 +95,7 @@ function refreshPublicConfig() {
   if (modified !== configModified) {
     const updated = loadConfig();
     config.publicOrigin = updated.publicOrigin;
+    config.timeZone=updated.timeZone;config.keepAwake=updated.keepAwake;
     allowedHosts.clear();
     for (const host of [...baseHosts, ...(updated.allowedHosts || [])]) allowedHosts.add(host.toLowerCase());
     configModified = modified;
@@ -214,7 +228,7 @@ function deviceSession(req){const auth=authorized(req);if(!auth)throw new HttpEr
 function headerProof(req){const value=req.headers['x-bridge-device-proof'];if(value===undefined)return undefined;if(typeof value!=='string'||value.length>4096)throw new HttpError(400,'Invalid device proof.');try{return JSON.parse(value);}catch{throw new HttpError(400,'Invalid device proof.');}}
 function revokeConnections(id){for(const client of clients)if(client.deviceId===id)client.close?.();}
 function dispatch(req,method,url,getBody,transport={}){
-  if(method!=='GET'&&maintenance.busy)return Promise.reject(new HttpError(503,'Bridge state maintenance is running. Try again after it completes.'));
+  if(method!=='GET'&&(maintenance.busy||lifecycleMaintenance))return Promise.reject(new HttpError(503,'Bridge state maintenance is running. Try again after it completes.'));
   // Register before any async body read or proof write can run. Maintenance
   // drains the entire request, including its audit outcome after journal.run.
   const operation=Promise.resolve().then(()=>dispatchVerified(req,method,url,getBody,{...transport,mutationPromise:operation}));
@@ -263,8 +277,10 @@ async function dispatchVerified(req,method,url,getBody,transport={}){
 }
 
 async function dispatchAction(req, method, url, getBody) {
+  if(method==='GET'&&url.pathname==='/api/health')return doctorSnapshot();
+
   if(restoreBlocked){
-    if(url.pathname==='/api/status'&&method==='GET')return {backendReady:false,backendError:'Restored state requires delivery reconciliation.',workspaces:[],version,buildId,restoreReviewRequired:true,timeZone:DEFAULT_TIME_ZONE,serverNow:new Date().toISOString()};
+    if(url.pathname==='/api/status'&&method==='GET')return {backendReady:false,backendError:'Restored state requires delivery reconciliation.',workspaces:[],version,buildId,restoreReviewRequired:true,timeZone:config.timeZone||DEFAULT_TIME_ZONE,serverNow:new Date().toISOString()};
     throw new HttpError(503,'Restored state requires delivery reconciliation. Data and agent controls are disabled.');
   }
   if(method!=='GET'&&maintenance.busy)throw new HttpError(503,'Bridge state maintenance is running. Try again after it completes.');
@@ -280,7 +296,7 @@ async function dispatchAction(req, method, url, getBody) {
     hostname: os.hostname(), backendReady: Boolean(rpc?.ready), backendPid: backendState?.pid,
     backendError: rpc?.ready ? null : backendError, workspaces: config.workspaces,
     publicOrigin: config.publicOrigin || null, version, buildId,
-    timeZone: DEFAULT_TIME_ZONE, serverNow: new Date().toISOString(), schedulerError,
+    timeZone: config.timeZone||DEFAULT_TIME_ZONE, serverNow: new Date().toISOString(), schedulerError,
     restoreReviewRequired:restoreBlocked,deviceAttribution:{required:true,assurance:'approved_browser_key',namesVerified:false,readAccess:'shared_account',capacity:deviceAttribution?.capacity??null},maintenance:maintenance.busy,storageProtection:storageCipher?{encrypted:true,format:'protobuf-aes256gcm-v1'}:null,receiptMaintenanceError:journal.maintenanceError||null,automaticBackupError:automaticMaintenance.error,lastAutomaticBackupAt:automaticMaintenance.lastBackupAt||null
   };
   if(url.pathname==='/api/schedules/audit'&&method==='GET'){requireScheduler();return scheduler.storage.export();}
@@ -369,7 +385,8 @@ async function dispatchAction(req, method, url, getBody) {
   throw new HttpError(404, 'Not found.');
 }
 
-export const server = http.createServer(async (req, res) => {
+export function doctorSnapshot(){const watcher=stopSavedStateWatch.status?.();return healthDisplay({versions:{installed:version,running:version,node:process.version},web:{state:lifecycleMaintenance?'stopped':'ready',code:lifecycleMaintenance?'web_stopped':'web_ready'},backend:{state:rpc?.ready?'ready':'unavailable',code:rpc?.ready?'backend_ready':'backend_unavailable'},native:{state:ownerHub.routes.size?'partial':'unavailable',code:ownerHub.routes.size?'native_partial':'native_missing'},tailscale:{state:config.publicOrigin?'partial':'missing',code:config.publicOrigin?'tailscale_unavailable':'tailscale_missing'},installation:{state:'ready',code:'installation_ready'},configuration:{state:'ready',code:'configuration_ready'},storage:{state:restoreBlocked?'review_required':storageCipher?'ready':'failed',code:restoreBlocked?'storage_review':storageCipher?'storage_ready':'storage_failed'},watchers:{state:watcher?.state==='ready'?'ready':'stale',code:watcher?.state==='ready'?'watcher_ready':'watcher_stale'},phone:{state:'unavailable',code:'not_checked'}});}
+const server = http.createServer(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
@@ -383,10 +400,21 @@ export const server = http.createServer(async (req, res) => {
     const socketOrigin = new URL(origin(req)).origin.replace(/^http/,'ws');
     res.setHeader('Content-Security-Policy', `default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' ${socketOrigin}; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`);
     const url = new URL(req.url, origin(req));
+    if(url.pathname.startsWith('/api/local-install/')){
+      if(!hostControlToken||!loopback(req)||req.headers.origin||req.headers['x-forwarded-proto']||req.headers['x-forwarded-host']||!equal(req.headers.authorization,'Bearer '+hostControlToken))throw new HttpError(403,'Local installation control requires its owned host.');
+      if(url.pathname==='/api/local-install/health'&&req.method==='GET')return json(res,200,{ok:true,pid:process.pid,role:'web',installationId:managedId,payloadId:path.basename(ROOT),version,backendReady:Boolean(rpc?.ready),nativeConnected:ownerHub.routes.size>0,quiescing:lifecycleMaintenance,restoreReviewRequired:restoreBlocked});
+      if(url.pathname==='/api/local-install/quiesce'&&req.method==='POST'){
+        lifecycleMaintenance=true;
+        await quiesceWriters({service:()=>service,scheduler,automaticMaintenance,journal,background:()=>[...nativeFallback.pending.values(),...browserMutations]});
+        res.once('finish',()=>setImmediate(shutdownBridge));
+        return json(res,200,{ok:true,pid:process.pid,role:'web',payloadId:path.basename(ROOT),installationId:managedId,quiesced:true});
+      }
+      throw new HttpError(404,'Unknown local lifecycle operation.');
+    }
     if(restoreBlocked&&url.pathname.startsWith('/api/')&&url.pathname!=='/api/status')throw new HttpError(503,'Restored state requires delivery reconciliation. Data and agent controls are disabled.');
     if (url.pathname === '/healthz' && req.method === 'GET') {
-      const installation = crypto.createHash('sha256').update(ROOT.toLowerCase()).digest('hex').slice(0,16);
-      const health = {ok:true,app:'codex_local_bridge',buildId,installation};
+      const installation = installationIdentity;
+      const health = {ok:true,app:'codex_local_bridge',buildId,installation,version,quiescing:lifecycleMaintenance};
       // The local supervisor keeps this response open. A closed socket wakes
       // recovery immediately; a stalled event loop stops its liveness beats.
       if (req.headers.accept === 'application/x-ndjson' && loopback(req) &&
@@ -513,7 +541,7 @@ server.listen(config.webPort, config.webHost, async () => {
     connected:state=>{
       service?.dispose();rpc?.dispose();
       backendState=state;rpc=new RoutedRpc(state.rpc,ownerHub);service=new BridgeService(rpc,config,{editorQueue,editorDrafts,editorHosts,journal,savedQuestions:new SavedQuestions({receipts:journal,redact:text=>text.replaceAll(accessToken,'[access code]').replaceAll(backendToken,'[access code]')}),requestScope:state.pid&&state.startedAt?JSON.stringify([state.pid,state.startedAt]):crypto.randomUUID()});
-      service.maintenance=maintenance.busy;service.queues.suspended=maintenance.busy;
+      service.maintenance=maintenance.busy||lifecycleMaintenance;service.queues.suspended=maintenance.busy||lifecycleMaintenance;
       service.on('event',event=>{publish(event);if(event.method==='bridge/queueResumed')nativeFallback.changed(event.params.threadId).catch(()=>{});});backendError=null;threadStreams.reset();scheduler?.arm();
       attention.invalidate();
       service.recoverQueues(journal.entries.values()).then(()=>nativeFallback.recover()).catch(e=>console.error('Could not restore a queue observer: '+e.message));
@@ -525,7 +553,7 @@ server.listen(config.webPort, config.webHost, async () => {
 });
 
 // A bridge restart does not terminate the detached Codex backend or active jobs.
-for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => {
+function shutdownBridge(){
   shuttingDown=true;service?.dispose();recovery?.stop();
   attention.close();
   scheduler?.stop();
@@ -536,6 +564,10 @@ for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => {
   ownerHub.close();
   editorHosts.close();
   for (const client of clients) client.send({ method: 'bridge/disconnected', params: {} });
+  automaticMaintenance.stop();
+  for(const client of clients)client.close?.();
   rpc?.close(); server.close(() => process.exit(0));
+  server.closeAllConnections();
   setTimeout(() => process.exit(0), 2000).unref();
-});
+}
+for(const signal of ['SIGINT','SIGTERM'])process.on(signal,shutdownBridge);

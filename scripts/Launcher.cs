@@ -38,6 +38,9 @@ class Launcher {
             psi.RedirectStandardInput = true;
             psi.RedirectStandardOutput = true;
             psi.RedirectStandardError = true;
+            if (c.ContainsKey("dataRoot")) psi.EnvironmentVariables["CODEX_BRIDGE_DATA_DIR"] = c["dataRoot"];
+            if (c.ContainsKey("installationRoot")) psi.EnvironmentVariables["CODEX_BRIDGE_INSTALLATION_ROOT"] = c["installationRoot"];
+            if (c.ContainsKey("installationId")) psi.EnvironmentVariables["CODEX_BRIDGE_INSTALLATION_ID"] = c["installationId"];
             if (c.ContainsKey("nativeCli")) psi.EnvironmentVariables["CODEX_BRIDGE_NATIVE_CLI"] = c["nativeCli"];
             using (var p = Process.Start(psi)) {
                 // Explicit copies also work when VS Code supplies non-inheritable

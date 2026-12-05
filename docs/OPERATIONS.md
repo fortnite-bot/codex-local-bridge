@@ -27,7 +27,7 @@ The background supervisor maintains a local health stream, attempts web recovery
 | Symptom | Inspect and next step |
 | --- | --- |
 | Controls say to pair or approve this browser | Refresh to the current app, open Pair browser and approve its key from an approved browser or the local operator. Shared-account reading still works. See [Browser attribution](DEVICE-ATTRIBUTION.md). Do not use a fingerprint match to bypass pairing. |
-| Setup reports an invalid or missing executable | Check the absolute `--codex` path and architecture against the installed official extension. An upstream update may move it. Setup does not replace an existing config file. |
+| Setup reports an invalid or missing executable | Use [executable repair](#executable-repair) after checking the matching installed official extension. An upstream update may move its CLI. Initial setup preserves existing configuration. |
 | Configuration cannot be read or parsed | Inspect the active `runtime/config.json` locally, check valid JSON and the [configuration reference](CONFIGURATION.md), and restore the intended fields without publishing the file. |
 | Receipt storage is damaged or has an invalid record | Delivery is intentionally blocked rather than treating missing identities as unsent work. Preserve the file, reconcile pending actions against native history, and restore a consistent receipt/schedule snapshot. Do not remove the offending line or delete the journal just to retry. |
 | Web service does not start | Inspect `runtime/bridge.err.log` for a source launch, or `runtime/web.log` and `runtime/supervisor.log` for a managed launch. Check the configured port before starting another instance. |
@@ -53,7 +53,23 @@ The PC cannot execute work while powered off, and a graphical VS Code session re
 
 Starting an editor is separate from sending a message. Requests with uncertain delivery are not automatically repeated after a restart. Canceling a schedule while the editor opens prevents its message from being sent.
 
+## Executable repair
+
+After an official extension update moves its CLI, use the existing supported executable:
+
+```powershell
+node scripts/setup.mjs --repair-codex --codex "<absolute-path-to-codex.exe>"
+```
+
+Repair follows `runtime/installed-location.json`, validates the replacement as an existing absolute file and the resulting configuration, and atomically updates only `codexPath`. It preserves unknown settings and credential bytes. It does not compile, install, rotate tokens, probe upstream compatibility or restart sessions. An unverified active-location record, damaged credentials or invalid configuration stops repair. Other executable paths and already running engines keep their existing lifecycle.
+
+## Credential repair
+
+Startup validates both credentials before storage mutation, listening or backend startup. Setup and managed upgrade refuse an established installation with a missing or damaged token instead of silently generating a replacement. Restore the original matching pair from protected backup; do not rotate a backend credential while native connections depend on it. Error output names the credential/action without displaying its contents. Current 32-byte base64url and legacy hexadecimal or padded standard-base64 encodings are preserved without re-encoding. Follow [Security](../SECURITY.md) for deliberate access revocation or rotation.
+
 ## Upgrading an installation
+
+Managed upgrade reads configuration and isolated-editor settings from the active managed target, even when the new source checkout has different defaults. Migration from an unversioned configuration to `configVersion: 1` only adds the version and preserves unknown settings. A custom supervisor port is retained. Missing/damaged active settings or unsupported versions are not replaced with source defaults. The legacy script still copies code in place; see the [versioned lifecycle boundary](INSTALLATION-LIFECYCLE.md) for the separate graphical versioned installation. Existing legacy installations are not adopted by that setup.
 
 1. Record the source revision with `git rev-parse HEAD`, current companion versions, and the official extension version. Read changes and compatibility notes before updating.
 2. Verify the candidate source in a separate clean checkout using [Contributing](../CONTRIBUTING.md). Do not build a public archive from a running installation.

@@ -11,6 +11,7 @@ import { messageInput, readUploadedImage } from './uploads.mjs';
 import { RUNTIME } from './config.mjs';
 import { ItemHistory } from './item-history.mjs';
 import { mergeHistory } from './merge-history.mjs';
+import { nativeFallbackInput } from './native-fallback-input.mjs';
 import { queueControls, inputRevision, editableQueueText } from './queue-controls.mjs';
 
 const textInput = (text) => [{ type: 'text', text, text_elements: [] }];
@@ -753,44 +754,17 @@ export class BridgeService extends EventEmitter {
       options.permissionProfileId == null;
     if (
       options?.shouldSendPermissionOverrides ||
+      options?.permissionProfileId != null ||
+      (options?.permissionSelection != null && !serverDefaults) ||
       (options?.usePermissionSelection && !serverDefaults)
     )
       throw new HttpError(
         409,
         'Retry this message in VS Code to preserve its permission selection.'
       );
-    // Unknown rich context cannot silently disappear through a fallback.
-    const context = row.context || {};
-    for (const key of [
-      'addedFiles',
-      'fileAttachments',
-      'pastedTextAttachments',
-      'uploadedFileAttachments',
-      'commentAttachments',
-      'mcpAppModelContextAttachments',
-      'selectedTextAttachments',
-      'chatGptConversationContexts',
-      'threadReferences',
-      'appshotContexts'
-    ]) {
-      if (context[key]?.length)
-        throw new HttpError(
-          409,
-          'This failed message has additional context. Retry it in VS Code to preserve that context.'
-        );
-    }
-    if (typeof row.text !== 'string' || row.text.length > 50000)
-      throw new HttpError(400, 'Unsupported native queued message.');
-    const input = [...(row.text ? [{ type: 'text', text: row.text, text_elements: [] }] : [])];
-    for (const image of context.imageAttachments || []) {
-      if (
-        typeof image.src !== 'string' ||
-        !/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=\r\n]+$/.test(image.src)
-      )
-        throw new HttpError(400, 'A native photo is unavailable. Retry it in VS Code.');
-      input.push({ type: 'image', url: image.src });
-    }
-    if (!input.length) throw new HttpError(400, 'The native queued message is empty.');
+    const input = nativeFallbackInput(row, {
+      collaborationMode: this.settings.get(id)?.collaborationMode
+    });
     const existing = await this.rpc.request('thread/queue/list', { threadId: id, limit: 100 });
     const queued = existing.data.find((q) => q.clientUserMessageId === row.id);
     if (queued) {
@@ -834,6 +808,8 @@ export class BridgeService extends EventEmitter {
     } catch (error) {
       if (error.code !== 'other_owner') throw error;
     }
+    // Reads can race a mode change; validate again immediately before submission.
+    nativeFallbackInput(row, { collaborationMode: this.settings.get(id)?.collaborationMode });
     if (
       row.submissionOptions?.collaborationMode?.mode === 'plan' &&
       this.settings.get(id)?.collaborationMode?.mode !== 'plan'

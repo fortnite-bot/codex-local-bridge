@@ -60,7 +60,7 @@ A disconnect or missing receipt does not prove a send failed. Uncertain actions 
 
 Stop intent survives recovery; a later queue notification must not silently resume it. Explicit Queue or a new authoritative native turn can resume eligible observation. Unverifiable queue state stays paused.
 
-Unsupported rich context, explicit permission overrides, or incompatible captured Plan settings require handling in VS Code.
+Fallback uses an explicit supported-shape contract. Unknown row, context, photo or submission-option fields, nonempty rich context, remote execution, captured service tiers and incompatible collaboration settings are refused before submission. Supported text, original photo bytes/identities and client metadata remain exact. Explicit permission overrides require handling in VS Code. These fixture boundaries do not establish compatibility with future native formats.
 
 ## Drafts, questions, and approvals
 

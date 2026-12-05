@@ -62,8 +62,23 @@ if(relay){
     if(finished || !initialized || socket && [WebSocket.CONNECTING,WebSocket.OPEN].includes(socket.readyState))return;
     const config=loadConfig();
     try{await fetch(webUrl(config)+'/healthz',{signal:AbortSignal.timeout(1000)});}catch{
+      const managedRoot=process.env.CODEX_BRIDGE_INSTALLATION_ROOT;
+      if(managedRoot){
+        // A disconnected observer never overrides the managed Stop choice.
+        try{
+          const {lifecycleState}=await import('./install-files.mjs');
+          const {readInstallation}=await import('./installation-payload.mjs');
+          if((await lifecycleState(managedRoot)).desired==='running'&&!(await readInstallation(managedRoot)).transaction){
+            const {ensureHost,controlHost}=await import('./installation-control.mjs');
+            const {WindowsInstallPort}=await import('./windows-install-port.mjs');
+            await ensureHost(managedRoot,new WindowsInstallPort({scripts:path.join(ROOT,'scripts')}));
+            await controlHost(managedRoot,'resume');
+          }
+        }catch{/* Preserve the native transport and leave uncertain recovery stopped. */}
+      }else{
       const log=fs.openSync(path.join(RUNTIME,'bridge.log'),'a');
       const web=spawn(process.execPath,[path.join(ROOT,'src/server.mjs')],{cwd:ROOT,windowsHide:true,detached:true,env:safeEnv(),stdio:['ignore',log,log]});web.on('error',()=>{});web.unref();fs.closeSync(log);
+      }
     }
     const ws=socket=new WebSocket(webUrl(config).replace('http:','ws:')+'/api/owner',{headers:{Authorization:'Bearer '+secrets().backendToken},handshakeTimeout:5000,perMessageDeflate:false,maxPayload:64*1024*1024});
     ws.on('open',()=>{attempt=0;ws.send(JSON.stringify({type:'hello',ownerId,version,threads:[...threads],requests:pendingQuestions.snapshot(),requestsComplete:pendingQuestions.complete}));});
