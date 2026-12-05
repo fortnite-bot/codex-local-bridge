@@ -429,6 +429,11 @@ test(
       file = path.join(runtime, 'uploads', image.id);
     assert.ok(isProtected(fs.readFileSync(file)));
     assert.deepEqual(readProtectedFile(file, cipher), png);
+    const releasedImage=await deviceRequest('/api/uploads/'+image.id+'/release',{requestId:crypto.randomUUID(),unused:true});
+    assert.equal(releasedImage.releaseScheduled,true);
+    const earlyCleanup=await deviceRequest('/api/maintenance/cleanup-uploads',{requestId:crypto.randomUUID(),olderThan:'1970-01-01'});
+    assert.equal(earlyCleanup.removed,0,'The server grace period cannot be shortened by a client');
+    assert.ok(fs.existsSync(file));
     await assert.rejects(
       deviceRequest('/api/uploads', { mime: 'image/png' }, Buffer.from('not an image')),
       (error) => error.status === 415
@@ -497,10 +502,11 @@ test(
       false
     );
     const draftTarget = '/api/threads/fixture_thread/draft',
-      draftBody = { requestId: crypto.randomUUID(), text: 'SYNTHETIC_PROTECTED_DRAFT_3947', attachments: [], expectedRevision: null },
+      draftBody = { requestId: crypto.randomUUID(), text: 'SYNTHETIC_PROTECTED_DRAFT_3947', attachments: [image.id], expectedRevision: null },
       savedDraft = await deviceRequest(draftTarget, draftBody);
     assert.equal(savedDraft.draft.text, draftBody.text);
     assert.equal(savedDraft.nativeWritable, false);
+    assert.equal((await deviceRequest('/api/uploads/'+image.id+'/release',{requestId:crypto.randomUUID(),unused:true})).releaseScheduled,false,'A browser cannot release an attachment referenced by a saved draft');
     // Hold an already-admitted control through journal settlement. Backup must
     // also wait for its outer device-audit outcome, rather than copying midway.
     const heldBody = { ...queuedBody, requestId: crypto.randomUUID() },

@@ -9,6 +9,7 @@ export class StateMaintenance {
     scheduler,
     service,
     version,
+    uploadLifecycle,
     restoreBlocked = false,
     pendingBackground = () => [],
     pendingPromptWrites = () => [],
@@ -21,6 +22,7 @@ export class StateMaintenance {
       scheduler,
       service,
       version,
+      uploadLifecycle,
       restoreBlocked,
       pendingBackground,
       pendingPromptWrites,
@@ -85,6 +87,8 @@ export class StateMaintenance {
           } finally {
             clearTimeout(timeout);
           }
+          if (kind === 'cleanup-uploads')
+            return this.uploadLifecycle?.collect() || { removed: 0, bytes: 0 };
           if (kind === 'compact') return this.journal.compact();
           if (kind !== 'backup') throw new HttpError(400, 'Unknown maintenance operation.');
           this.scheduler?.storage.export();

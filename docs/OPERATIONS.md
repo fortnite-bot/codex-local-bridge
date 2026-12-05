@@ -113,7 +113,7 @@ Include `runtime/schedule-signing-key.pem`, signed schedules and delivery receip
 
 Disposable encrypted server diagnostics are limited to 8 MiB; phone-read diagnostics to 2 MiB. Appending a record triggers retention of the newest whole authenticated records, with no idle polling. This rule never applies to receipts or signed audit history. Damaged logs are left intact for investigation. The authenticated `/api/storage` read reports category sizes, warning budgets and whether its bounded metadata scan was incomplete; it never includes private paths or message contents. Budgets for durable state and media are warnings, not permission to delete work.
 
-Static browser build caches are checked on application startup. The current build, two newest generations and builds requested in the last 30 days are retained. Only recognized generated files are removed; unknown entries, links and incomplete scans are preserved. Browser requests renew old-build leases without an interval timer. Uploaded images remain separate durable data: the Bridge cannot prove that a native draft or historical conversation no longer references them, so age alone never authorizes image deletion.
+Static browser build caches are checked on application startup. The current build, two newest generations and builds requested in the last 30 days are retained. Only recognized generated files are removed; unknown entries, links and incomplete scans are preserved. Browser requests renew old-build leases without an interval timer. Images are retained unless they qualify for the narrow cancelled-upload cleanup below; age alone never authorizes image deletion.
 
 | Location | Contents and implications |
 | --- | --- |
@@ -130,9 +130,18 @@ Static browser build caches are checked on application startup. The current buil
 | `runtime/native-adapters/`, engine/editor copies, process records | Installation-specific integration and recovery state; not portable source artifacts. |
 | Codex/VS Code's own storage | Native conversations, drafts, and queues outside Bridge's runtime; a Bridge backup is not a complete native-account backup. |
 
-Receipt logs compact automatically after 4 MiB when enough superseded records exist. Compaction retains the latest record for every request identity, including uncertainty and Stop/resume outcomes. It does not expire unique identities or trim signed schedule history. If compaction fails, the original history remains available and `/api/status` reports the maintenance error. Uploads are not automatically deleted: native queues or external state may still reference them. Automatic backup retention is described below.
+Receipt logs compact automatically after 4 MiB when enough superseded records exist. Compaction retains the latest record for every request identity, including uncertainty and Stop/resume outcomes. It does not expire unique identities or trim signed schedule history. If compaction fails, the original history remains available and `/api/status` reports the maintenance error. Historical uploads and images exposed to native work remain protected. Cancelled-upload cleanup follows the separate rules below. Automatic backup retention is described below.
 
 Use the supported backup route below for a consistent snapshot of Bridge-owned state, rather than copying files while its writers are active. Protect snapshots as sensitive data and test restoration in isolation before trusting them. Reconcile schedules and receipts together against actual native history; stale snapshots can omit knowledge of completed work. Do not start automatic delivery from an old backup without that review.
+
+### Cancelled image uploads
+
+Removing a newly uploaded attachment schedules cleanup after a 24-hour grace period. Only its original authenticated device can request cancellation. The server verifies ownership, elapsed time, protected image bytes and stored references; browser claims that an image is unused are insufficient. Leaving a chat waits for in-flight uploads before saving its draft.
+
+Drafts, queues, schedules, prepared worker requests and image reads protect referenced images permanently from this cleanup. Historical uploads with unknown ownership are retained. Cleanup uses an expiry timer rather than interval scans and works independently of automatic backups. Damaged or uncertain state retains the files and backs off before retrying. It never removes delivery receipts or native conversation storage.
+
+The encrypted `upload-lifecycle.cbe` ledger and `upload-guard-*.cbe` reference markers are durable state included in backups and updates. Restoring state or passing through an untracked older server version conservatively protects prior candidates. Do not remove these files to force cleanup. This policy deliberately favors keeping images over reclaiming space.
+
 
 ## Supported state maintenance
 

@@ -3,6 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import {uploadImage,imageLimit,configureUploadStorage,readUploadedImage} from './uploads.mjs';
+import {UploadLifecycle} from './upload-lifecycle.mjs';
 import { ROOT, RUNTIME, loadConfig, secrets, readCredential, delay } from './config.mjs';
 import { connectBackend } from './backend.mjs';
 import { BridgeService, checkId, limitOutput } from './service.mjs';
@@ -55,7 +56,9 @@ const restoreBlocked=config.restoreReviewRequired===true||fs.existsSync(path.joi
 const storageStartup=await acquireStorageStartup(RUNTIME,config);
 process.once('exit',()=>storageStartup.release());
 const storageCipher=restoreBlocked?undefined:loadStorageCipher(RUNTIME,{create:true});
-if(storageCipher){installProtectedLogging(RUNTIME,storageCipher);await openPromptStorage(RUNTIME,{cipher:storageCipher});configureUploadStorage(storageCipher);}
+if(storageCipher){installProtectedLogging(RUNTIME,storageCipher);await openPromptStorage(RUNTIME,{cipher:storageCipher});}
+const uploadLifecycle=storageCipher?new UploadLifecycle({runtime:RUNTIME,cipher:storageCipher}):null;
+if(storageCipher)configureUploadStorage(storageCipher,{lifecycle:uploadLifecycle});
 const { version } = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 const journal = new Journal(path.join(RUNTIME,restoreBlocked?'guarded-receipts-unused':'receipts.jsonl'),{autoCompact:!restoreBlocked,cipher:storageCipher});
 const clients = new Set();
@@ -134,7 +137,7 @@ if(!restoreBlocked)try {
   scheduler.on('changed', params => publish({ method: 'bridge/schedulesChanged', params }));
   scheduler.on('fault', error => { schedulerError = error.message; scheduler.stop(); console.error('Schedule storage error: ' + error.message); });
 } catch (e) { schedulerError = e.message; console.error('Schedule delivery disabled: ' + e.message); }
-const maintenance=new StateMaintenance({runtime:RUNTIME,cipher:storageCipher,journal,scheduler,service:()=>service,version,restoreBlocked,pendingPromptWrites:()=>[...pendingPromptWrites],pendingBackground:()=>[...nativeFallback.pending.values(),...[...browserMutations].filter(operation=>operation!==activeMaintenanceMutation)],onIdle:()=>supervisor?.flush()});
+const maintenance=new StateMaintenance({runtime:RUNTIME,cipher:storageCipher,journal,scheduler,service:()=>service,version,restoreBlocked,uploadLifecycle,pendingPromptWrites:()=>[...pendingPromptWrites],pendingBackground:()=>[...nativeFallback.pending.values(),...[...browserMutations].filter(operation=>operation!==activeMaintenanceMutation)],onIdle:()=>supervisor?.flush()});
 // Keep per-chat draft serialization across backend service replacement.
 const bridgeDrafts=new BridgeDrafts({runtime:RUNTIME,cipher:storageCipher,native:editorDrafts,pendingWrites:pendingPromptWrites,isMaintenance:()=>maintenance.busy||lifecycleMaintenance});
 let deviceAttribution;
@@ -142,6 +145,7 @@ if(!restoreBlocked&&scheduler){
   scheduler.storage.export();
   deviceAttribution=new DeviceAttribution({runtime:RUNTIME,cipher:storageCipher,signingKey:readProtectedFile(path.join(RUNTIME,'schedule-signing-key.pem'),storageCipher),origin:[...(config.publicOrigin?[config.publicOrigin]:[]),`http://127.0.0.1:${config.webPort}`,`http://localhost:${config.webPort}`,...(config.webHost==='::1'?[`http://[::1]:${config.webPort}`]:[])]});
 }
+process.once('exit',()=>uploadLifecycle?.stop());
 const automaticMaintenance=new AutomaticMaintenance(maintenance,{enabled:config.automaticBackups!==false});
 if(!restoreBlocked)supervisor=new BridgeSupervisor({runtime:RUNTIME,cipher:storageCipher,service:()=>service,emit:event=>publish(event),isMaintenance:()=>maintenance.busy||lifecycleMaintenance});
 const phoneAccess=storageCipher?new PhoneAccessPolicy({runtime:RUNTIME,token:accessToken,cipher:storageCipher}):null;
@@ -243,6 +247,7 @@ async function dispatchVerified(req,method,url,getBody,transport={}){
   const priorReceipt=value.requestId?journal.entries.get(value.requestId):null;
   let result;
   try{
+    if(url.pathname!=='/api/uploads'&&!/^\/api\/uploads\/[a-f0-9-]{36}\/release$/.test(url.pathname))uploadLifecycle?.pinReferences(value);
     const match=/^\/api\/devices\/([a-f0-9-]{36})\/(approve|revoke)$/.exec(url.pathname);
     if(method==='POST'&&match){result=match[2]==='approve'?deviceAttribution.approve(actor,match[1],value.label):deviceAttribution.revoke(actor,match[1]);publish({method:'bridge/devicesChanged',params:{deviceId:result.id,status:result.status}});if(match[2]==='revoke')revokeConnections(match[1]);}
     else result=await dispatchAction(scoped,method,url,()=>url.pathname==='/api/uploads'?{...value,binary:transport.binary}:value);
@@ -258,8 +263,10 @@ async function dispatchAction(req, method, url, getBody) {
     throw new HttpError(503,'Restored state requires delivery reconciliation. Data and agent controls are disabled.');
   }
   if(method!=='GET'&&(maintenance.busy||lifecycleMaintenance))throw new HttpError(503,'Bridge state maintenance is running. Try again after it completes.');
-  if(method==='POST'&&url.pathname==='/api/uploads'){const value=await getBody();return uploadImage(value.binary);}
-  if(method==='POST'&&/^\/api\/maintenance\/(backup|compact)$/.test(url.pathname)){
+  if(method==='POST'&&url.pathname==='/api/uploads'){const value=await getBody();return uploadImage(value.binary,{owner:req.deviceActor?.deviceId});}
+  const releaseUpload=/^\/api\/uploads\/([a-f0-9-]{36})\/release$/.exec(url.pathname);
+  if(method==='POST'&&releaseUpload)return uploadLifecycle.release(releaseUpload[1],req.deviceActor?.deviceId);
+  if(method==='POST'&&/^\/api\/maintenance\/(backup|compact|cleanup-uploads)$/.test(url.pathname)){
     const body=await getBody();
     if(maintenance.busy)throw new HttpError(503,'Bridge state maintenance is running. Try again after it completes.');
     activeMaintenanceMutation=req[browserMutationContext];
@@ -307,7 +314,7 @@ async function dispatchAction(req, method, url, getBody) {
   }
   if(url.pathname==='/api/attention'&&method==='GET')return attention.snapshot();
   if(url.pathname==='/api/uploads' && method==='POST') {
-    const value=await getBody();return uploadImage(value.binary);
+    const value=await getBody();return uploadImage(value.binary,{owner:req.deviceActor?.deviceId});
   }
   if (url.pathname === '/api/usage' && method === 'GET') {
     return usageWindows(await rpc.request('account/rateLimits/read', {}));
@@ -445,9 +452,13 @@ server.on('error', e => {
 });
 server.listen(config.webPort, config.webHost, async () => {
   storageStartup.release();
-  fs.writeFileSync(path.join(RUNTIME, 'bridge.json'), JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }), { mode: 0o600 });
+  const processFile=path.join(RUNTIME,'bridge.json'),processRecord={pid:process.pid,startedAt:new Date().toISOString()};
+  let previousProcess=null;try{previousProcess=JSON.parse(fs.readFileSync(processFile,'utf8'));}catch{}
+  uploadLifecycle?.beginWriter(previousProcess,processRecord);
+  fs.writeFileSync(processFile,JSON.stringify(processRecord),{mode:0o600});
   console.log(`Codex Phone Control listening on ${config.webHost}:${config.webPort}.`);
   if(restoreBlocked){backendError='Restored state requires delivery reconciliation. Automatic recovery is disabled.';console.error(backendError);return;}
+  uploadLifecycle?.start(()=>maintenance.run(crypto.randomUUID(),'cleanup-uploads',{automatic:true}));
   scheduler?.start();
   automaticMaintenance.start();
   recovery=recoverBackend({

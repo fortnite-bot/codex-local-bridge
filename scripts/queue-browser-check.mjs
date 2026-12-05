@@ -11,7 +11,7 @@ const browser=process.argv.includes('--webkit')?await webkit.launch():await chro
 try{
   const context=await browser.newContext({viewport:{width:390,height:844},deviceScaleFactor:3,isMobile:true,hasTouch:true,serviceWorkers:'block'});
   const page=await context.newPage(),errors=[],actions=[],requests=[],loadingFrames=[];let send,sockets=0,revision=0,holdLoading=true;
-  const uploads=[],sent=[],savedDrafts=[];let rejectUpload=false;
+  const uploads=[],sent=[],savedDrafts=[];let rejectUpload=false,holdUpload=false,releaseUpload;
   page.on('pageerror',error=>errors.push(error.message));
   const thread={id:'fixture',name:'Native queue fixture',cwd:'fixture'},nativeRevision='a'.repeat(64);
   let rows=[{id:'editor-one',clientUserMessageId:'one',source:'editor',nativeControls:true,nativeRevision,input:[{type:'text',text:'Caption with photo'},{type:'image',url:'/api/threads/fixture/media/photo'}]},{id:'editor-two',source:'editor',nativeControls:true,nativeRevision,input:[{type:'text',text:'Second'}]},{id:'external',input:[{type:'text',text:'Bridge message'},{type:'image',url:'/api/threads/fixture/media/photo'}]}];
@@ -24,7 +24,7 @@ try{
     if(p==='/api/threads/fixture')return route.fulfill({json:detail()});
     if(p==='/api/threads')return route.fulfill({json:{data:[thread]}});
     if(p==='/api/schedules')return route.fulfill({json:{data:[]}});
-    if(p==='/api/threads/fixture/media/photo')return route.fulfill({contentType:'image/png',body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==','base64')});
+    if(p==='/api/threads/fixture/media/photo'||p.startsWith('/api/threads/fixture/media/draft-'))return route.fulfill({contentType:'image/png',body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==','base64')});
     const asset=assets[p];assert.ok(asset,'Unexpected route '+p);return route.fulfill({contentType:asset[1],body:assetContents[asset[0]].toString().replaceAll('__BRIDGE_BUILD__',buildId)});
   });
   await page.routeWebSocket('**/api/live',socket=>{
@@ -37,12 +37,13 @@ try{
       if(frame.path==='/api/uploads'){
         assert.ok(frame.binary instanceof Uint8Array);assert.ok(frame.binary.length>24);assert.equal(frame.body.mime,'image/png');
         uploads.push(frame.binary);
+        if(holdUpload)await new Promise(resolve=>{releaseUpload=resolve;});
         if(rejectUpload){rejectUpload=false;return send({id:frame.id,error:'Synthetic upload failure',status:503});}
         return send({id:frame.id,result:{id:'11111111-2222-4333-8444-'+String(uploads.length).padStart(12,'0'),mime:'image/png'}});
       }
       if(frame.path==='/api/threads/fixture/draft'){
         if(frame.body)savedDrafts.push(frame.body);
-        return send({id:frame.id,result:{draft:frame.body?{...frame.body,revision:'saved',nativeSync:'unavailable'}:null}});
+        return send({id:frame.id,result:{draft:savedDrafts.length?{...savedDrafts.at(-1),revision:'saved',nativeSync:'unavailable'}:null}});
       }
       if(frame.path==='/api/threads/fixture/send'){
         sent.push(frame.body);
@@ -132,6 +133,17 @@ try{
   assert.equal(await page.locator('#image-drafts img').count(),3,'An upload failure keeps the other images');
   await page.locator('#back').click();await page.locator('#chat').waitFor({state:'hidden'});
   assert.equal(savedDrafts.at(-1).attachments.length,3,'Clipboard-only draft edits are persisted on departure');
+  await page.locator('#threads button').first().click();await page.waitForFunction(()=>document.querySelectorAll('#image-drafts img').length===3);
+  while(await page.locator('#image-drafts button').count())await page.locator('#image-drafts button').first().click();
+  await page.locator('#message').fill('Keep caption during upload');holdUpload=true;
+  await page.locator('#message').evaluate(async node=>{const blob=await(await fetch('/api/threads/fixture/media/photo')).blob(),data=new DataTransfer();data.items.add(new File([blob],'pending.png',{type:'image/png'}));node.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data}));});
+  for(let end=Date.now()+5000;!releaseUpload&&Date.now()<end;)await new Promise(resolve=>setTimeout(resolve,10));
+  assert.ok(releaseUpload);await page.locator('#back').click();
+  assert.equal(await page.locator('#chat').isVisible(),true,'Navigation must wait for the pending upload before capturing the draft');
+  releaseUpload();holdUpload=false;await page.locator('#chat').waitFor({state:'hidden'});
+  assert.equal(savedDrafts.at(-1).text,'Keep caption during upload');assert.equal(savedDrafts.at(-1).attachments.length,1);
+  await page.locator('#threads button').first().click();await page.waitForFunction(()=>document.getElementById('message').value==='Keep caption during upload'&&document.querySelectorAll('#image-drafts img').length===1);
+  console.log('PASS Navigating away during an image upload saves its completed identity with the original caption and restores both in the same chat.');
   assert.equal(sockets,1);assert.equal(requests.filter(p=>p==='/api/uploads').length,0);assert.deepEqual(errors,[]);
   console.log('PASS Clipboard images preserve text and focus, upload binary data through the encrypted socket, reach the send payload, respect four-image limits, retain other images on failure, and save image-only drafts. Chromium also exercises actual Ctrl+V.');
 }finally{await browser.close();}

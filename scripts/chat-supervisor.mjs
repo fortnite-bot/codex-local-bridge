@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { UploadLifecycle } from '../src/upload-lifecycle.mjs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -235,12 +236,12 @@ export function prepareSupervisorRequest(
     fs.realpathSync(runtime),
     'supervisor-request-' + crypto.randomUUID() + '.cbe'
   );
-  writeProtectedFile(
-    file,
-    Buffer.from(JSON.stringify(value)),
-    cipher || loadStorageCipher(runtime),
-    { exclusive: true }
-  );
+  const preparedCipher = cipher || loadStorageCipher(runtime);
+  new UploadLifecycle({
+    runtime: fs.realpathSync(runtime),
+    cipher: preparedCipher
+  }).pinReferences(value);
+  writeProtectedFile(file, Buffer.from(JSON.stringify(value)), preparedCipher, { exclusive: true });
   return { requestId: value.requestId, input: file };
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url))

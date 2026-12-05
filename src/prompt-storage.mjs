@@ -22,6 +22,16 @@ export async function openPromptStorage(
 ) {
   // Authenticate every draft before migration can establish a policy marker.
   for (const file of protectedDraftFiles(runtime)) readProtectedFile(file, cipher);
+  const uploadLedger = path.join(runtime, 'upload-lifecycle.cbe');
+  if (fs.existsSync(uploadLedger)) readProtectedFile(uploadLedger, cipher);
+  for (const name of fs.readdirSync(runtime))
+    if (/^upload-guard-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.cbe$/.test(name)) {
+      const file = path.join(runtime, name),
+        stat = fs.lstatSync(file);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 65536)
+        throw Error('Invalid upload retention guard.');
+      readProtectedFile(file, cipher);
+    }
   const legacy = !fs.existsSync(path.join(runtime, 'storage-policy.json'));
   const file = path.join(runtime, 'schedules.json'),
     key = path.join(runtime, 'schedule-signing-key.pem');

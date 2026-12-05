@@ -16,7 +16,8 @@ const stateNames = new Set([
   'devices.json',
   'device-audit.jsonl',
   'supervisors.json',
-  'drafts.json'
+  'drafts.json',
+  'upload-lifecycle.cbe'
 ]);
 
 // Metadata only, bounded traversal; reports never contain private paths or names.
@@ -105,7 +106,7 @@ export async function runtimeStorageUsage(
               ? 'diagnostics'
               : stateNames.has(rel) ||
                   rel.startsWith('drafts/') ||
-                  /^supervisor-request-[a-f0-9-]{36}\.cbe$/.test(rel)
+                  /^(?:supervisor-request|upload-guard)-[a-f0-9-]{36}\.cbe$/.test(rel)
                 ? 'state'
                 : 'other';
         categories[group].bytes += stat.size;

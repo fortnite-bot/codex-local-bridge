@@ -89,7 +89,7 @@ $('queue-edit-form').onsubmit=e=>{
   if (queueEdit) queueAction('edit',queueEdit.item,queueEdit.detail,$('queue-edit-text').value);
 };
 
-const attachments=imageDrafts({render:renderHeader,notice,changed:()=>composerDrafts.touch(),upload:async file=>{
+const attachments=imageDrafts({render:renderHeader,notice,changed:()=>composerDrafts.touch(),release:image=>api('/api/uploads/'+image+'/release',{requestId:id()}),upload:async file=>{
   const binary=new Uint8Array(await file.arrayBuffer());
   const proof=await deviceIdentity.proof('/api/uploads',{mime:file.type},binary);
   if(socket?.ready)return socket.request({path:'/api/uploads',body:{mime:file.type},binary,...(proof?{proof}:{})});
@@ -109,7 +109,7 @@ const composerDrafts=new ComposerDrafts({api,notice,
 });
 $('message').addEventListener('input',()=>composerDrafts.touch());
 $('composer').addEventListener('submit',()=>composerDrafts.touch());
-async function leaveDraft({navigating=false}={}){const form=$('composer');if(navigating)form.inert=true;try{await composerDrafts.leave(id());}finally{if(navigating)form.inert=false;}}
+async function leaveDraft({navigating=false}={}){const form=$('composer'),session=composerDrafts.current;if(navigating)form.inert=true;try{await attachments.whenIdle();if(composerDrafts.current===session)await composerDrafts.leave(id());}finally{if(navigating)form.inert=false;}}
 async function api(url, data, proofRetried=false) {
   if (socket?.ready && !['/api/login','/api/logout','/api/connect'].includes(url)) {
     try {

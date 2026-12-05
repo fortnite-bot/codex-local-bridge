@@ -61,6 +61,8 @@ The internal HTTP and WebSocket interfaces support this application and are not 
 
 ## State and recovery
 
+Cancelled-upload retention belongs to [`src/upload-lifecycle.mjs`](../src/upload-lifecycle.mjs). Server-verified cancellation starts a grace deadline; encrypted immutable per-image guards arbitrate reference publication against cleanup across processes. Existing native exposures remain pinned. [`test/upload-lifecycle.test.mjs`](../test/upload-lifecycle.test.mjs) covers ownership, delayed cleanup, cross-process preparation, restart and backup/restore. Cleanup runs behind the same mutation-drain boundary as other state maintenance.
+
 `runtime/` belongs to the local installation and is never source material. It contains credentials/configuration, delivery receipts, schedules, uploads, process records, cached static builds, and diagnostics. Native Codex and VS Code also retain their own storage outside this directory. See the [data inventory](OPERATIONS.md#local-data-and-retention).
 
 The service restores acknowledged Stop/resume intent before advancing queues. An interrupted or uncertain send stays unresolved until the relevant history/receipt establishes its outcome. Scheduled messages use the journal to distinguish confirmed delivery from an ambiguous interrupted dispatch.

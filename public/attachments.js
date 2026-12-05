@@ -1,6 +1,7 @@
-export function imageDrafts({upload,render,notice,changed=()=>{}}) {
+export function imageDrafts({upload,render,notice,changed=()=>{},release=async()=>{}}) {
   const files=document.getElementById('image-files'),container=document.getElementById('image-drafts'),form=document.getElementById('composer');
   const drafts=[];
+  const pending=new Set();
   let generation=0;
   function draw(){
     container.hidden=!drafts.length;container.replaceChildren();
@@ -9,7 +10,7 @@ export function imageDrafts({upload,render,notice,changed=()=>{}}) {
       const card=document.createElement('div');card.className='image-draft';
       const image=document.createElement(draft.preview?'img':'span');if(draft.preview){image.src=draft.preview;image.alt=draft.name;}else image.textContent='Preparing image…';
       const remove=document.createElement('button');remove.type='button';remove.textContent='×';remove.setAttribute('aria-label','Remove '+draft.name);
-      remove.onclick=()=>{drafts.splice(drafts.indexOf(draft),1);if(draft.preview)URL.revokeObjectURL(draft.preview);changed();draw();};
+      remove.onclick=()=>{draft.cancelled=true;drafts.splice(drafts.indexOf(draft),1);if(draft.id)void release(draft.id).catch(()=>{});if(draft.preview)URL.revokeObjectURL(draft.preview);changed();draw();};
       card.append(image,remove);container.append(card);
     }
   }
@@ -33,24 +34,29 @@ export function imageDrafts({upload,render,notice,changed=()=>{}}) {
       }
       if(mine!==generation||!drafts.includes(draft))continue;
       draft.preview=URL.createObjectURL(file);draw();
-      try{const result=await upload(file);if(drafts.includes(draft)){draft.id=result.id;changed();}}
+      try{const result=await upload(file);draft.id=result.id;if(draft.cancelled)void release(result.id).catch(()=>{});else if(drafts.includes(draft))changed();}
       catch(error){if(drafts.includes(draft)){drafts.splice(drafts.indexOf(draft),1);changed();notice(error.message,true);}URL.revokeObjectURL(draft.preview);}
       draw();
     }
   }
+  function add(originals){
+    const operation=addFiles(originals);pending.add(operation);
+    operation.finally(()=>pending.delete(operation)).catch(error=>notice(error.message,true));
+  }
   files.onchange=()=>{
     const selected=[...files.files];
     files.value='';
-    void addFiles(selected);
+    add(selected);
   };
   form.addEventListener('paste',event=>{
     const clipboard=event.clipboardData;if(!clipboard)return;
     let images=[...clipboard.items||[]].filter(item=>item.kind==='file'&&item.type.startsWith('image/')).map(item=>item.getAsFile()).filter(Boolean);
     if(!images.length)images=[...clipboard.files||[]].filter(file=>file.type.startsWith('image/'));
     if(!images.length)return;
-    event.preventDefault();void addFiles(images);
+    event.preventDefault();add(images);
   });
   return {
+    async whenIdle(){while(pending.size)await Promise.allSettled([...pending]);},
     ids:()=>drafts.map(d=>d.id),
     snapshot:()=>drafts.slice(),
     restore(rows){generation++;drafts.splice(0,drafts.length,...rows);draw();},
