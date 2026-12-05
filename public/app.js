@@ -1,3 +1,6 @@
+import {ComposerDrafts} from './composer-drafts.js';
+import {ChildChats} from './child-chats.js';
+import {installSupervisors} from './supervisors.js';
 import {imageDrafts} from './attachments.js';
 import {RequestDismissals,HomeAttention} from './attention.js';
 import {localScheduleValue,scheduleMaximum,creditsResetTime} from './schedule-time.js';
@@ -7,7 +10,7 @@ import {toolCard} from './tool-card.js';
 import { LiveSocket } from './live-socket.js';
 import {DeviceIdentity} from './device-identity.js';
 import {installDevices} from './devices.js';
-import { LiveState,historyAddedVisibleItems } from './live-state.js';
+import { LiveState,stableThreadOrder,promptSegment,threadStatusLabel } from './live-state.js';
 import { PendingRequestsView } from './requests.js';
 import { QueuedMessagesView, displayUserText } from './queue.js';
 import { closeComposerOptions, renderComposer, wireComposer, wireUsage } from './composer.js';
@@ -25,6 +28,8 @@ let booting=false,initialized=false,pairToken=null,pendingBuild=false,updating=f
 let sendAttempt=null, stopping=null;
 let pushedQueue=null;
 let listTimer;
+let olderBacklog=[];
+let navigation=0;
 const loadedBuild=document.querySelector('meta[name="bridge-build"]')?.content;
 const deviceIdentity=new DeviceIdentity({transport:(path,body)=>socket?.ready?socket.request({path,body}):null,onChange:device=>{const button=$('devices');if(button){button.textContent=device?.status==='approved'?'Devices':'Pair browser';button.title=device?`Browser ${device.status}`:'Pair this browser';}}});
 
@@ -88,6 +93,21 @@ const attachments=imageDrafts({render:renderHeader,notice,upload:async file=>{
   const result=await response.json();if(!response.ok)throw Error(result.error);return result;
 }});
 
+const childChats=new ChildChats({api,notice,anchorExists:itemId=>items.has(itemId)});
+const supervisorUI=installSupervisors({api,notice,requestId:id,getThread:()=>state.threadId,getWorkspace:()=>state.detail?.thread?.cwd||$('workspace').value,getWorkspaces:()=>state.status?.workspaces||[],childChats});
+const composerDrafts=new ComposerDrafts({api,notice,
+  capture:()=>({text:$('message').value,attachments:attachments.ids().filter(Boolean),images:attachments.snapshot()}),
+  restore:value=>{
+    $('message').value=value.text||'';
+    attachments.restore(value.images||(value.attachments||[]).map((image,index)=>({id:image,name:'Saved attachment',preview:'/api/threads/'+state.threadId+'/media/draft-'+image+'/0'})));
+    renderHeader();
+  }
+});
+$('message').addEventListener('input',()=>composerDrafts.touch());
+$('composer').addEventListener('submit',()=>composerDrafts.touch());
+$('image-files').addEventListener('change',()=>composerDrafts.touch());
+$('image-drafts').addEventListener('click',()=>composerDrafts.touch());
+async function leaveDraft(){const form=$('composer');form.inert=true;try{await composerDrafts.leave(id());}finally{form.inert=false;}}
 async function api(url, data, proofRetried=false) {
   if (socket?.ready && !['/api/login','/api/logout','/api/connect'].includes(url)) {
     try {
@@ -163,18 +183,29 @@ async function refreshThreads(append = false) {
   if (append && state.nextCursor) q.set('cursor', state.nextCursor);
   const page = await api('/api/threads?' + q);
   if (version !== threadListVersion) return;
-  state.threads = append ? [...state.threads, ...page.data] : page.data; state.nextCursor = page.nextCursor;
+  const previous=$('search').value===state.listSearch?state.threads:[];state.listSearch=$('search').value;
+  const incoming=append?[...state.threads,...page.data]:page.data;
+  state.threads = stableThreadOrder(previous,incoming); state.nextCursor = page.nextCursor;
+  renderThreads();
+}
+function renderThreads(){
+  const listTop=$('threads').scrollTop;
   $('threads').replaceChildren();
   for (const t of state.threads) {
     const button = el('button', `thread${t.id === state.threadId ? ' selected' : ''}`);
     button.append(el('strong', '', t.name || t.preview || 'Untitled chat'));
     const name = t.cwd?.replaceAll('\\', '/').split('/').filter(Boolean).at(-1) || 'Local chat';
-    const running = t.status?.type === 'active';
-    button.append(el('small', '', `${running ? '● Running · ' : ''}${name}`));
+    const activity=threadStatusLabel(t);
+    button.append(el('small', '', `${activity?'● '+activity+' · ':''}${name}`));
     button.dataset.id = t.id; button.onclick = () => openThread(t.id); $('threads').append(button);
   }
   if (!state.threads.length) $('threads').append(el('p', 'muted', 'No chats found.'));
+  $('threads').scrollTop=listTop;
   $('more-chats').hidden = !state.nextCursor;
+}
+function staleThreadStatuses(id){
+  state.threads=state.threads.map(thread=>!id||thread.id===id?{...thread,statusKnown:false,statusStale:true,statusSource:'unavailable'}:thread);
+  renderThreads();
 }
 function itemObject(entry) { return entry.item || entry; }
 function messageNode(item) {
@@ -200,7 +231,9 @@ function messageNode(item) {
     image.alt='Image viewed by Codex';image.loading='lazy';image.src=media(item.id,0);
     const pictures=el('div','tool-images');pictures.append(image);card.append(pictures);return card;
   }
-  return toolCard(item,rowId=>api('/api/threads/'+thread+'/tools/'+rowId),media);
+  const card=toolCard(item,rowId=>api('/api/threads/'+thread+'/tools/'+rowId),media);
+  if(card&&item.type==='collabAgentToolCall')for(const child of item.receiverThreadIds||[])childChats.mount(card,{kind:'native',itemId:item.id,threadId:child});
+  return card;
 }
 function renderMessages(earlier = false) {
   const panel = $('messages'), nearEnd = panel.scrollHeight - panel.scrollTop - panel.clientHeight < 150;
@@ -228,8 +261,8 @@ function renderMessages(earlier = false) {
   for (const node of [...container.children]) if (!kept.has(node)) node.remove();
   for (const key of renderedItems.keys()) if (!items.has(key)) renderedItems.delete(key);
   if (!items.size) container.append(el('p', 'muted', 'No messages yet.'));
-  if (earlier) panel.scrollTop = Math.max(0,oldTop + panel.scrollHeight - oldHeight - panel.clientHeight * 0.8);
-  else panel.scrollTop = nearEnd ? panel.scrollHeight : oldTop;
+  if (earlier) panel.scrollTop = Math.max(0,oldTop + panel.scrollHeight - oldHeight);
+  else panel.scrollTop = nearEnd && !loadingHistory ? panel.scrollHeight : oldTop;
 }
 const renderSessionControls=sessionControls({api,getDetail:()=>state.detail,refresh:refreshDetail,notice,requestId:id,
   archived:async thread=>{
@@ -248,7 +281,7 @@ function renderHeader() {
   const observedActive = !d.controlled && Boolean(d.observed?.activeTurn);
   const questions = (d.approvals || []).filter(a => a.method === 'item/tool/requestUserInput' && !pendingRequests.resolved.has(a.id)&&!pendingRequests.isDismissed(a));
   const approvals=(d.approvals||[]).some(a=>a.method!=='item/tool/requestUserInput'&&!pendingRequests.resolved.has(a.id)&&!pendingRequests.isDismissed(a));
-  $('run-state').textContent = questions.length ? questions.every(q=>q.status==='queued') ? 'Answer queued' : 'Answer needed' : approvals?'Approval needed':goalActive && d.controlled ? 'Goal running' : active ? 'Running' : observedActive ? (d.observed.activity || 'Working') : d.controlled ? 'Ready' : 'Queue available';
+  $('run-state').textContent = questions.length ? questions.every(q=>q.status==='queued') ? 'Answer queued' : 'Answer needed' : approvals?'Approval needed':goalActive && d.controlled ? 'Goal running' : active ? streamConnected?'Running':'Last seen running' : observedActive ? 'Observed working'+(d.observed.activity&&d.observed.activity!=='Working'?' · '+d.observed.activity:'') : d.controlled ? 'Ready' : 'Queue available';
   $('run-state').classList.toggle('running', active || observedActive);
   $('stream-state').textContent = streamConnected ? d.controlled ? 'Live' : 'Live · saved progress' : 'Reconnecting…';
   $('stream-state').classList.toggle('connected', streamConnected);
@@ -258,7 +291,7 @@ function renderHeader() {
   $('native-draft').hidden=!draft?.text;
   $('native-draft-text').textContent=draft?.text || '';
   $('use-native-draft').disabled=Boolean(draft?.hasRichContext);
-  $('native-draft-help').textContent=draft?.hasRichContext?'This draft includes rich context. Continue it in VS Code to retain that context.':'Live text from VS Code. Phone edits stay separate until you send.';
+  $('native-draft-help').textContent=draft?.ambiguousSource?'More than one VS Code profile has a draft for this chat. Continue in VS Code to select the correct draft.':draft?.hasRichContext?'This draft includes rich context. Continue it in VS Code to retain that context.':'Imported once when this chat opens. Bridge saves phone edits when you leave; native write-back requires a supported adapter.';
 }
 function renderApprovals() {
   pendingRequests.render(state.detail?.approvals || []);
@@ -275,8 +308,7 @@ function applyDetail(data, earlier = false) {
   }
   if (earlier) {
     historyPaged = true;
-    const old = [...items.entries()]; items.clear(); live.snapshot(entries, data.revision);
-    for (const [k,v] of old) items.set(k,v);
+    live.prepend(entries,data.revision);
   } else {
     live.snapshot(entries, data.revision);
     const panel = $('messages');
@@ -291,7 +323,8 @@ function applyDetail(data, earlier = false) {
   live.orderSaved();
   if (!earlier && (data.revision || 0) >= live.turnRevision) state.detail = data;
   else if (!state.detail) state.detail = data;
-  $('older').hidden = !state.historyCursor;
+  if(firstView){composerDrafts.open(state.threadId);supervisorUI.open();}
+  $('older').hidden = !state.historyCursor&&!olderBacklog.length;
   renderHeader(); if (!data.partialItems || entries.length) renderMessages(earlier); if (firstView) $('messages').scrollTop = $('messages').scrollHeight; renderApprovals(); queuedMessages.render({...state.detail,items:[...items.values()]});
 }
 // Update an existing message directly on a delta. Large open histories are
@@ -313,7 +346,7 @@ function renderStreamedMessages(itemId) {
       row.item = item; row.signature = JSON.stringify(item);
     }
     dirtyItems.clear();
-    if (follow) panel.scrollTop = panel.scrollHeight;
+    if (follow && !loadingHistory) panel.scrollTop = panel.scrollHeight;
   });
 }
 async function refreshDetail() {
@@ -323,40 +356,44 @@ async function refreshDetail() {
   if (generation === viewGeneration) applyDetail(data);
 }
 async function loadHistory() {
-  if (loadingHistory || !state.historyCursor) return;
-  const generation = viewGeneration, thread = state.threadId;
-  loadingHistory = true;
-  const button = $('older');
-  button.disabled = true; button.textContent = 'Loading earlier messages…';
-  let cursor = state.historyCursor;
-  const seen = new Set();
+  if (loadingHistory || (!state.historyCursor&&!olderBacklog.length)) return;
+  const generation=viewGeneration,thread=state.threadId,button=$('older');
+  loadingHistory=true;historyPaged=true;button.disabled=true;button.textContent='Loading earlier messages…';
+  const seen=new Set(),collected=[];let boundary=false,view=state.detail?.historyView,revision=live.revision;
   try {
-    // Older pages can contain only internal records. Keep going until there is
-    // something new to display or the server confirms the start of the chat.
-    while (cursor && !seen.has(cursor)) {
-      seen.add(cursor);
-      const before=new Set(renderedItems.keys());
-      const page = await api('/api/threads/'+thread+'/history?cursor='+encodeURIComponent(cursor));
-      if (generation !== viewGeneration) return;
-      applyDetail(page,true);
-      cursor = state.historyCursor;
-      if (historyAddedVisibleItems(page.items||[],before,renderedItems)) break;
+    while(!boundary&&(olderBacklog.length||state.historyCursor)){
+      if(!olderBacklog.length){
+        const cursor=state.historyCursor;if(seen.has(cursor))throw Error('History did not advance. Try loading it again.');seen.add(cursor);
+        const page=await api('/api/threads/'+thread+'/history?cursor='+encodeURIComponent(cursor));
+        if(generation!==viewGeneration)return;
+        olderBacklog=page.items||[];state.historyCursor=page.nextCursor;view=page.historyView;revision=Math.max(revision,page.revision||0);
+      }
+      const part=promptSegment(olderBacklog);
+      collected.push(...part.items);olderBacklog=part.remaining;boundary=part.boundary;
     }
-    if (cursor && seen.has(cursor)) throw new Error('History did not advance. Try loading it again.');
   } finally {
-    if (generation === viewGeneration) {
-      loadingHistory = false; button.disabled = false; button.textContent = 'Load earlier messages';
+    if(generation===viewGeneration){
+      // Apply once, including partial progress on a failed read. A concurrent
+      // snapshot cannot replace this click's cursor or scroll destination.
+      if(collected.length)applyDetail({items:collected,nextCursor:state.historyCursor,revision,historyView:view},true);
+      loadingHistory=false;button.disabled=false;button.textContent='Load earlier messages';button.hidden=!state.historyCursor&&!olderBacklog.length;
+      const first=collected.slice().reverse().find(entry=>renderedItems.has((entry.item||entry).id));
+      if(first){const node=renderedItems.get((first.item||first).id).node;await new Promise(resolve=>requestAnimationFrame(resolve));if(generation===viewGeneration){const panel=$('messages');panel.scrollTop+=node.getBoundingClientRect().top-panel.getBoundingClientRect().top;}}
     }
   }
 }
 async function openThread(threadId) {
-  attachments.clear(attachments.ids());
+  const opening=++navigation;await leaveDraft();if(opening!==navigation)return;
+  childChats.reset();
+  olderBacklog=[];
+  attachments.restore([]);
   closeComposerOptions();
   state.threadId = threadId; state.detail = null; state.historyCursor = null; items.clear(); live.reset(); renderedItems.clear(); dirtyItems.clear(); pendingRequests.clear(); queuedMessages.clear();
   homeAttention.render(false);$('attention-unavailable').hidden=true;
   pushedQueue = null;
   viewGeneration++; historyPaged = false; loadingHistory = false;
   $('older').hidden = true; $('older').disabled = false; $('older').textContent = 'Load earlier messages';
+  composerDrafts.prepare(threadId);
   connectEvents();
   $('empty').hidden = true; $('chat').hidden = false; $('app').classList.add('chat-open');
   $('messages').scrollTop = 0;
@@ -366,7 +403,8 @@ async function openThread(threadId) {
   for (const row of $('threads').children) row.classList.toggle('selected',row.dataset.id === threadId);
   if (socket?.ready || fallback) refreshSchedules().catch(() => {});
 }
-$('back').onclick = () => {
+$('back').onclick = async () => {
+  const leaving=++navigation;await leaveDraft();if(leaving!==navigation)return;composerDrafts.current=null;childChats.reset();
   homeAttention.stayHome();state.threadId=null;state.detail=null;viewGeneration++;pendingRequests.clear();
   $('app').classList.remove('chat-open');$('chat').hidden=true;$('empty').hidden=false;history.replaceState(null,'','/');
   homeAttention.render(true);if(socket?.ready)subscribe();else if(fallback)startFallback();refreshThreads().catch(()=>{});
@@ -600,15 +638,19 @@ function receiveEvent(m) {
   }
   if(m.method==='bridge/attention'){ $('attention-unavailable').textContent='Some chats could not be checked. Reconnecting…';$('attention-unavailable').hidden=Boolean(state.threadId)||!p.incomplete;homeAttention.receive(p,{home:!state.threadId});return;}
   if(m.method==='bridge/attentionUnavailable'){if(!state.threadId)$('attention-unavailable').hidden=false;return;}
-  if (m.method === 'bridge/threadsChanged') { listChanged(); return; }
+  if (m.method === 'bridge/threadsChanged') { if(p.statusUnavailableFor)staleThreadStatuses(p.statusUnavailableFor);listChanged(); return; }
+  if(m.method==='bridge/ownerChanged'){staleThreadStatuses(p.threadId);if(p.threadId===state.threadId){streamConnected=false;renderHeader();}listChanged();return;}
   if (m.method === 'bridge/schedulesChanged') { refreshSchedules().catch(() => {}); return; }
   if (m.method === 'bridge/connected') {
     refreshStatus().then(() => Promise.all([refreshVisibleThreads(),refreshSchedules(),refreshAttention()])).catch(() => {}); return;
   }
   if (m.method === 'bridge/disconnected' || m.method === 'bridge/streamError') {
-    streamConnected = false; renderHeader(); return;
+    staleThreadStatuses(m.method==='bridge/streamError'?p.threadId:undefined);streamConnected = false; renderHeader(); return;
   }
   if (!state.threadId || (p.threadId || p.thread?.id) !== state.threadId) return;
+  if(m.method==='bridge/supervisorChanged'){supervisorUI.receive(p.group);return;}
+  if(m.method==='bridge/childStreamLimit'){notice('Some child outputs exceed the live subscription limit.',true);return;}
+  if(m.method==='bridge/agentOutput'||m.method==='bridge/supervisorActivity'||m.method==='bridge/childTranscript'){childChats.event(m);return;}
   if(m.method==='bridge/queueDeferred'){notice(p.message||'Queue recovery needs attention. Your message was kept.',true);return;}
   live.envelope(m);
   if (m.method === 'bridge/queueSnapshot') {
@@ -625,7 +667,7 @@ function receiveEvent(m) {
     applyDetail({...state.detail,...p.detail,items:p.detail.items || [],partialItems:true,revision:m.revision,streamId:m.streamId}); return;
   }
   if (m.method === 'bridge/threadSnapshot') {
-    streamConnected = true; applyDetail({...p.detail,revision:m.revision,streamId:m.streamId}); return;
+    streamConnected = true; applyDetail({...p.detail,revision:m.revision,streamId:m.streamId});childChats.refreshAll();supervisorUI.refresh(); return;
   }
   if (m.method === 'bridge/requestResolved') { pendingRequests.resolve(p.id); renderHeader(); }
   if (live.event(m)) renderStreamedMessages(p.itemId || p.item?.id);
@@ -672,7 +714,7 @@ async function boot() {
   finally { booting = false; }
 }
 function connectionLost() {
-  streamConnected = false; $('host-label').textContent = 'Reconnecting…'; $('connection-dot').classList.remove('connected'); renderHeader();
+  staleThreadStatuses();streamConnected = false; $('host-label').textContent = 'Reconnecting…'; $('connection-dot').classList.remove('connected'); renderHeader();
   if ($('app').hidden) { $('login').hidden = true; $('reconnecting').hidden = false; }
   scheduleReconnect();
 }
@@ -704,7 +746,7 @@ function foreground() {
   // checks it immediately; the request deadline drives recovery if needed.
   refreshStatus().then(() => { subscribe(); listChanged(); refreshSchedules(); }).catch(() => {});
 }
-document.addEventListener('visibilitychange',() => { if (!document.hidden) foreground(); });
+document.addEventListener('visibilitychange',() => { if (!document.hidden) foreground();else leaveDraft(); });
 fitPhoneViewport($('message'));
 window.addEventListener('online',foreground);
 window.addEventListener('pageshow',event => { if (event.persisted) foreground(); });

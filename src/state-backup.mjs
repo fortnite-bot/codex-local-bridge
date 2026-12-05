@@ -11,7 +11,8 @@ import {
   isProtected,
   isProtectedJournal,
   readProtectedFile,
-  protectedPurpose
+  protectedPurpose,
+  protectedDraftFiles
 } from './protected-storage.mjs';
 
 const stateFiles = new Set([
@@ -32,7 +33,9 @@ const stateFiles = new Set([
   'supervisors.json'
 ]);
 const allowed = (name) =>
-  stateFiles.has(name) || /^uploads\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(name);
+  stateFiles.has(name) ||
+  /^uploads\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(name) ||
+  /^drafts\/[a-f0-9]{64}\.cbe$/.test(name);
 async function digest(file) {
   const hash = crypto.createHash('sha256');
   for await (const chunk of createReadStream(file)) hash.update(chunk);
@@ -67,6 +70,7 @@ async function inventory(root) {
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
   }
+  for (const file of protectedDraftFiles(root)) files.push('drafts/' + path.basename(file));
   return files.sort();
 }
 async function exclusiveWrite(file, value) {
@@ -110,6 +114,8 @@ export async function createStateBackup(
     if (error.code !== 'ENOENT') throw error;
   }
   const files = await inventory(runtime);
+  if (files.some((name) => name.startsWith('drafts/')) && !cipher)
+    throw Error('Draft backups require protected storage access.');
   for (const required of [
     'config.json',
     'access-token',
@@ -301,7 +307,7 @@ export async function verifyStateBackup(backup, trustedPublicKey, { cipher } = {
     if (!manifest.files.some((entry) => entry.name === name))
       throw Error('Required state is missing from the backup.');
   for (const name of await fs.readdir(backup))
-    if (!stateFiles.has(name) && !['manifest.json', 'uploads'].includes(name))
+    if (!stateFiles.has(name) && !['manifest.json', 'uploads', 'drafts'].includes(name))
       throw Error('Unexpected file in backup storage.');
   for (const entry of manifest.files) {
     if (
@@ -312,10 +318,10 @@ export async function verifyStateBackup(backup, trustedPublicKey, { cipher } = {
       entry.bytes < 0
     )
       throw Error('Invalid backup file entry.');
-    if (entry.name.startsWith('uploads/')) {
-      const stat = await fs.lstat(path.join(backup, 'uploads'));
+    if (entry.name.startsWith('uploads/') || entry.name.startsWith('drafts/')) {
+      const stat = await fs.lstat(path.join(backup, entry.name.split('/')[0]));
       if (!stat.isDirectory() || stat.isSymbolicLink())
-        throw Error('Invalid backup upload directory.');
+        throw Error('Invalid backup state directory.');
     }
     const file = path.join(backup, entry.name),
       stat = await regular(file);
@@ -325,6 +331,8 @@ export async function verifyStateBackup(backup, trustedPublicKey, { cipher } = {
   const expected = manifest.files.map((entry) => entry.name).sort();
   if (JSON.stringify(expected) !== JSON.stringify(await inventory(backup)))
     throw Error('Backup inventory does not match its signed manifest.');
+  if (manifest.files.some((entry) => entry.name.startsWith('drafts/')) && !manifest.protection)
+    throw Error('Draft backups require a protected manifest.');
   if (manifest.protection) {
     cipher ||= loadStorageCipher(backup);
     if (

@@ -29,6 +29,7 @@ npm run check
 | `npm run check:docs` | Check local Markdown file/directory targets; external URLs and anchor destinations still need manual review. |
 | `npm run check:format` | Enforce formatting of critical lifecycle and storage boundaries. |
 | `npm run check:distribution` | Build and verify the actual clean source archive in isolation (Python needed for ZIP extraction). |
+| `node scripts/check-native-drafts.mjs --extension <official-extension-directory>` | Inspect exact native draft artifact/method fingerprints without loading the extension or touching native state; matching persisted CAS evidence still leaves composer writes disabled. |
 | `npm run check:upstream -- --codex <path>` | Check the exact declared upstream CLI without an account or model calls. |
 | `npm run check:release` | Check tracked and nonignored new source files against the source/privacy policy. It is not a full secret detector. |
 | `npm audit --audit-level=moderate` | Query dependency advisories; needs registry access and does not replace code review. |
@@ -37,13 +38,15 @@ Investigate a failing check before changing its expectation. Add regression cove
 
 ## Browser fixtures
 
-Install Playwright WebKit, then run all five maintained checks:
+Install Playwright WebKit, then run all six maintained checks:
 
 ```sh
 npx playwright install webkit
 node scripts/draft-browser-check.mjs --webkit
 node scripts/approval-browser-check.mjs --webkit
 node scripts/history-browser-check.mjs --webkit
+node scripts/live-ui-browser-check.mjs --webkit
+node scripts/child-stream-browser-check.mjs --webkit
 node scripts/queue-browser-check.mjs --webkit
 node scripts/device-browser-check.mjs --webkit
 ```

@@ -11,6 +11,14 @@ import { messageInput, readUploadedImage } from './uploads.mjs';
 import { RUNTIME } from './config.mjs';
 import { ItemHistory } from './item-history.mjs';
 import { mergeHistory } from './merge-history.mjs';
+import {
+  visibleChildEvent,
+  visibleChildItem,
+  nativeAgentLinks,
+  ChildOutputVisibility
+} from './child-output.mjs';
+import { ThreadStatus } from './thread-status.mjs';
+import fs from 'node:fs/promises';
 import { queueControls, inputRevision, editableQueueText } from './queue-controls.mjs';
 
 const textInput = (text) => [{ type: 'text', text, text_elements: [] }];
@@ -34,7 +42,8 @@ export class BridgeService extends EventEmitter {
       editorQueue,
       editorDrafts,
       editorHosts,
-      journal
+      journal,
+      statusOptions
     } = {}
   ) {
     super();
@@ -79,8 +88,21 @@ export class BridgeService extends EventEmitter {
     });
     this.requests.on('event', (event) => this.emit('event', event));
     this.active = new Map();
+    this.completedTurnEvidence = new Map();
     this.liveItems = new Map();
+    this.agentLinks = new Map();
+    this.childVisibility = new ChildOutputVisibility();
+    this.threadStatuses = new ThreadStatus(rpc, {
+      ...statusOptions,
+      evidence: (id) => ({
+        active: this.active.get(id),
+        completed: this.completedTurnEvidence.get(id)
+      })
+    });
     listen('routeChanged', (id) => {
+      this.threadStatuses.unavailable(id);
+      this.childVisibility.forget(id);
+      this.completedTurnEvidence.delete(id);
       this.subscribed.delete(id);
       this.active.delete(id);
       this.liveItems.delete(id);
@@ -109,6 +131,18 @@ export class BridgeService extends EventEmitter {
         this.active.get(p.threadId)?.id === p.turn?.id
       )
         this.active.delete(p.threadId);
+      if (m.method === 'turn/started' && p.threadId) this.completedTurnEvidence.delete(p.threadId);
+      if (
+        m.method === 'turn/completed' &&
+        p.threadId &&
+        p.turn?.id &&
+        !this.active.has(p.threadId)
+      ) {
+        this.completedTurnEvidence.delete(p.threadId);
+        this.completedTurnEvidence.set(p.threadId, p.turn.id);
+        while (this.completedTurnEvidence.size > 1000)
+          this.completedTurnEvidence.delete(this.completedTurnEvidence.keys().next().value);
+      }
       if (m.method === 'turn/completed' && p.threadId)
         this.queues.completed(p.threadId, p.turn?.id, p.turn?.status);
       if (p.threadId && m.method === 'item/started' && p.item?.id) {
@@ -148,6 +182,25 @@ export class BridgeService extends EventEmitter {
       while (live?.size > 60) live.delete(live.keys().next().value);
       while (this.liveItems.size > 100) this.liveItems.delete(this.liveItems.keys().next().value);
       if (m.method === 'serverRequest/resolved') this.requests.resolve(p.requestId);
+      if (p.item?.type === 'collabAgentToolCall') this.rememberAgents(p.threadId, p.item);
+      const output = visibleChildEvent(
+        m,
+        (item) => this.publicItem(p.threadId, item, p.turnId),
+        this.childVisibility
+      );
+      for (const link of this.agentLinks.get(p.threadId)?.values() || []) {
+        if (output)
+          this.emit('event', {
+            method: 'bridge/agentOutput',
+            params: {
+              threadId: link.parentThreadId,
+              childThreadId: p.threadId,
+              itemId: link.itemId,
+              output
+            }
+          });
+      }
+      this.threadStatuses.notify(m);
       this.emit('event', m);
     });
     listen('request', (m) => this.requests.receive(m));
@@ -159,6 +212,9 @@ export class BridgeService extends EventEmitter {
       this.queues.disconnect();
       this.requests.disconnect();
       this.subscribed.clear();
+      this.threadStatuses.unavailable();
+      this.childVisibility.clear();
+      this.completedTurnEvidence.clear();
       this.active.clear();
       this.liveItems.clear();
       this.emit('event', { method: 'bridge/disconnected', params: {} });
@@ -223,14 +279,22 @@ export class BridgeService extends EventEmitter {
       useStateDbOnly: true,
       ...(search ? { searchTerm: search.slice(0, 200) } : {})
     });
+    const data = await this.threadStatuses.rows(result.data);
     return {
       ...result,
-      data: result.data.map((t) => ({
+      data: data.map((t) => ({
         id: t.id,
         name: t.name,
         preview: t.preview?.slice(0, 180),
         cwd: t.cwd,
         status: t.status,
+        statusKnown: t.statusKnown,
+        statusStale: t.statusStale,
+        statusCheckedAt: t.statusCheckedAt,
+        statusObservedAt: t.statusObservedAt,
+        statusFileUnavailable: t.statusFileUnavailable,
+        statusObserved: t.statusObserved,
+        statusSource: t.statusSource,
         updatedAt: t.updatedAt,
         source: t.source
       }))
@@ -451,6 +515,74 @@ export class BridgeService extends EventEmitter {
     });
   }
 
+  rememberAgents(parentThreadId, item) {
+    let changed = false;
+    for (const child of nativeAgentLinks(item)) {
+      if (child === parentThreadId) continue;
+      let links = this.agentLinks.get(child);
+      if (!links) this.agentLinks.set(child, (links = new Map()));
+      if (!links.has(parentThreadId)) changed = true;
+      links.set(parentThreadId, { parentThreadId, itemId: item.id });
+      while (links.size > 12) links.delete(links.keys().next().value);
+    }
+    while (this.agentLinks.size > 100) this.agentLinks.delete(this.agentLinks.keys().next().value);
+    if (changed)
+      this.emit('event', {
+        method: 'bridge/childLinksChanged',
+        params: { threadId: parentThreadId }
+      });
+  }
+  async transcript(id, cursor) {
+    checkId(id);
+    const { thread } = await this.rpc.request('thread/read', { threadId: id, includeTurns: false });
+    this.rememberHistoryThread(thread);
+    // No attach, resume, goal or queue calls on this observation path.
+    await this.savedQuestions.read(thread, { timeline: true });
+    let history;
+    try {
+      history = await this.history(id, cursor);
+    } catch (error) {
+      const timeline = this.savedQuestions.files?.get(id)?.timeline;
+      if (!timeline || (cursor && !cursor.startsWith('saved:'))) throw error;
+      history = timeline.page(cursor);
+    }
+    const savedTimeline = this.savedQuestions.files?.get(id)?.timeline;
+    if (!cursor && !history.items.length && savedTimeline?.rows.length)
+      history = savedTimeline.page();
+    const identify = (entry) =>
+      entry.item
+        ? { ...entry, item: this.identifyItem(id, entry.item, entry.turnId) }
+        : { item: this.identifyItem(id, entry) };
+    const entries = mergeHistory(
+      this.childVisibility
+        .snapshot(id, history.items, (item, turnId) => this.publicItem(id, item, turnId))
+        .map(identify),
+      this.childVisibility.current(id).reverse().map(identify)
+    );
+    return {
+      thread: {
+        id: thread.id,
+        name: thread.name || thread.agentNickname || 'Codex agent',
+        status: thread.status
+      },
+      items: entries
+        .map((entry) => {
+          const safe = visibleChildItem(entry.item || entry, (item) =>
+            this.publicItem(id, item, entry.turnId)
+          );
+          return safe
+            ? { turnId: entry.turnId, item: safe }
+            : (entry.item || entry).type === 'userMessage'
+              ? {
+                  promptBoundary: true,
+                  item: { id: (entry.item || entry).id, type: 'userMessage', content: [] }
+                }
+              : null;
+        })
+        .filter(Boolean),
+      nextCursor: history.nextCursor
+    };
+  }
   async toolDetails(id, rowId) {
     checkId(id);
     let file = this.savedQuestions.files.get(id);
@@ -470,6 +602,13 @@ export class BridgeService extends EventEmitter {
     checkId(id);
     if (!Number.isSafeInteger(index) || index < 0 || index > 20)
       throw new HttpError(400, 'Invalid image.');
+    if (/^draft-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(rowId)) {
+      const draft = this.bridgeDrafts?.read(id)?.draft;
+      const attachment =
+        index === 0 && draft?.attachments.includes(rowId.slice(6)) ? rowId.slice(6) : null;
+      if (!attachment) throw new HttpError(404, 'Draft image unavailable.');
+      return readUploadedImage(attachment);
+    }
     if (rowId.startsWith('saved-row-')) {
       await this.toolDetails(id, rowId);
       const file = this.savedQuestions.files.get(id);
@@ -537,10 +676,30 @@ export class BridgeService extends EventEmitter {
         bridgeIdentity: true
       };
     const id =
-      this.savedQuestions.files?.get(threadId)?.messageIds?.resolve(item, turnId) || item.id;
-    return id === item.id ? item : { ...item, id, bridgeLegacyId: item.id };
+      this.savedQuestions.files
+        ?.get(threadId)
+        ?.messageIds?.resolve(
+          item.type === 'agentMessage' && Number.isSafeInteger(item.bridgeProjectedOrdinal)
+            ? { ...item, id: 'item-' + item.bridgeProjectedOrdinal }
+            : item,
+          turnId
+        ) || item.id;
+    return id === item.id ||
+      (item.bridgeProjectedOrdinal && id === 'item-' + item.bridgeProjectedOrdinal)
+      ? item
+      : { ...item, id, bridgeLegacyId: item.id };
   }
   publicItem(threadId, item, turnId) {
+    if (item.type === 'collabAgentToolCall') {
+      this.rememberAgents(threadId, item);
+      return {
+        id: item.id,
+        type: item.type,
+        tool: item.tool,
+        status: item.status,
+        receiverThreadIds: nativeAgentLinks(item)
+      };
+    }
     item = this.identifyItem(threadId, item, turnId);
     if (turnId && !['userMessage', 'agentMessage'].includes(item.type))
       item = { ...item, bridgeTurnId: turnId };
@@ -586,6 +745,11 @@ export class BridgeService extends EventEmitter {
     return {
       ...previous,
       ...history,
+      items: history.items.map((entry) =>
+        entry.item
+          ? { ...entry, item: this.publicItem(thread.id, entry.item, entry.turnId) }
+          : this.publicItem(thread.id, entry)
+      ),
       queue,
       nativeDraft: this.editorDrafts?.read(thread.id) || null,
       goal: goal || null,

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { visibleChildEvent, ChildOutputVisibility } from './child-output.mjs';
 import { HttpError } from './journal.mjs';
 import { checkId, checkText } from './validation.mjs';
 import { readProtectedFile, writeProtectedFile } from './protected-storage.mjs';
@@ -38,6 +39,9 @@ export class BridgeSupervisor {
     });
     this.operation = Promise.resolve();
     this.groups = [];
+    this.childVisibility = new ChildOutputVisibility();
+    this.observations = new WeakMap();
+    this.reconciliations = new WeakMap();
     if (fs.existsSync(this.file)) {
       const state = JSON.parse(readProtectedFile(this.file, cipher));
       if (state.version !== 1 || !Array.isArray(state.groups) || state.groups.length > 200)
@@ -45,6 +49,7 @@ export class BridgeSupervisor {
       this.groups = state.groups;
       for (const group of this.groups)
         for (const worker of group.workers) {
+          worker.statusKnown = false;
           if (['creating', 'starting', 'sending'].includes(worker.state))
             worker.state = 'uncertain';
         }
@@ -71,14 +76,89 @@ export class BridgeSupervisor {
     this.operation = operation.catch(() => {});
     return operation;
   }
-  list(parentThreadId) {
+  async list(parentThreadId) {
     if (parentThreadId !== undefined) checkId(parentThreadId);
+    await Promise.all(
+      this.groups
+        .filter((g) => !g.closed && (!parentThreadId || g.parentThreadId === parentThreadId))
+        .map((g) => this.reconcile(g))
+    );
     return {
       data: clone(
         this.groups.filter((g) => !parentThreadId || g.parentThreadId === parentThreadId)
       ),
       memory: this.memory()
     };
+  }
+  reconcile(group) {
+    if (this.reconciliations.has(group)) return this.reconciliations.get(group);
+    const service = this.service(),
+      operation = this.operation;
+    const pending = Promise.all(
+      group.workers.map(async (worker) => {
+        if (
+          !worker.threadId ||
+          ['reserved', 'creating', 'starting', 'sending'].includes(worker.state)
+        )
+          return;
+        const before = JSON.stringify(worker),
+          observation = this.observations.get(worker);
+        let state = worker.state,
+          turnId = worker.turnId,
+          statusKnown = false,
+          statusObserved = false;
+        try {
+          const { thread } = await service.rpc.request(
+            'thread/read',
+            { threadId: worker.threadId, includeTurns: false },
+            2000
+          );
+          if (thread?.id !== worker.threadId) throw Error('Child status unavailable');
+          const turns = await service.rpc.request(
+            'thread/turns/list',
+            { threadId: worker.threadId, limit: 3, sortDirection: 'desc', itemsView: 'notLoaded' },
+            2000
+          );
+          const latest = turns.data?.[0],
+            active = latest?.status === 'inProgress' ? latest : null;
+          if (worker.state !== 'uncertain' && worker.state !== 'queued') {
+            if (active) {
+              state = 'running';
+              turnId = active.id;
+              statusKnown = thread.status?.type === 'active';
+              statusObserved = !statusKnown;
+            } else if (
+              thread.status?.type === 'idle' ||
+              (['completed', 'failed', 'interrupted'].includes(latest?.status) &&
+                thread.status?.type !== 'active')
+            ) {
+              state =
+                latest?.status === 'failed'
+                  ? 'failed'
+                  : latest?.status === 'interrupted'
+                    ? 'stopped'
+                    : 'idle';
+              statusKnown = true;
+            }
+          } else if (worker.state === 'queued' && service.waitingQueues?.has(worker.threadId))
+            statusKnown = true;
+        } catch {
+          /* Keep delivery state and label the last observation unavailable. */
+        }
+        if (
+          group.closed ||
+          this.service() !== service ||
+          this.operation !== operation ||
+          this.observations.get(worker) !== observation ||
+          JSON.stringify(worker) !== before
+        )
+          return;
+        Object.assign(worker, { state, turnId, statusKnown, statusObserved });
+        if (JSON.stringify(worker) !== before) this.changed(group, true);
+      })
+    ).finally(() => this.reconciliations.delete(group));
+    this.reconciliations.set(group, pending);
+    return pending;
   }
   memory(count = 0) {
     const availableBytes = this.freeMemory(),
@@ -269,14 +349,36 @@ export class BridgeSupervisor {
       return result;
     });
   }
+  unavailable(group, worker) {
+    this.observations.set(worker, (this.observations.get(worker) || 0) + 1);
+    if (worker.statusKnown !== false) {
+      worker.statusKnown = false;
+      this.changed(group, true);
+    }
+  }
   observe(event) {
+    if (event.method === 'bridge/disconnected') {
+      this.childVisibility.clear();
+      for (const group of this.groups)
+        if (!group.closed)
+          for (const worker of group.workers) if (worker.threadId) this.unavailable(group, worker);
+      return;
+    }
     const id = event.params?.threadId || event.params?.thread?.id;
     if (!id || event.method.startsWith('bridge/supervisor')) return;
     const group = this.groups.find((g) => !g.closed && g.workers.some((w) => w.threadId === id));
     if (!group) return;
     const worker = group.workers.find((w) => w.threadId === id),
       turn = event.params?.turn;
+    if (event.method === 'bridge/ownerChanged') {
+      this.childVisibility.forget(id);
+      this.unavailable(group, worker);
+      return;
+    }
     if (event.method === 'turn/started') {
+      this.observations.set(worker, (this.observations.get(worker) || 0) + 1);
+      worker.statusKnown = true;
+      worker.statusObserved = false;
       worker.state = 'running';
       worker.turnId = turn?.id || event.params.turnId;
       this.changed(group, true);
@@ -284,6 +386,9 @@ export class BridgeSupervisor {
       event.method === 'turn/completed' &&
       (!worker.turnId || worker.turnId === (turn?.id || event.params.turnId))
     ) {
+      this.observations.set(worker, (this.observations.get(worker) || 0) + 1);
+      worker.statusKnown = worker.state !== 'queued';
+      worker.statusObserved = false;
       if (worker.state !== 'queued')
         worker.state =
           turn?.status === 'failed'
@@ -293,11 +398,12 @@ export class BridgeSupervisor {
               : 'idle';
       this.changed(group, true);
     }
-    if (
-      /^(?:turn\/(started|completed)|item\/(started|completed|agentMessage\/delta|plan\/delta|commandExecution\/outputDelta))$/.test(
-        event.method
-      )
-    ) {
+    const output = visibleChildEvent(
+      event,
+      (item) => this.service()?.publicItem?.(id, item, event.params?.turnId) || item,
+      this.service()?.childVisibility || this.childVisibility
+    );
+    if (output) {
       this.emit({
         method: 'bridge/supervisorActivity',
         params: {
@@ -305,6 +411,7 @@ export class BridgeSupervisor {
           childThreadId: id,
           title: worker.title,
           method: event.method,
+          output,
           turnId: worker.turnId
         }
       });

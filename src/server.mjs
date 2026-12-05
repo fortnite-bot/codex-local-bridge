@@ -12,6 +12,7 @@ import { BridgeService, checkId, limitOutput } from './service.mjs';
 import { HttpError, Journal } from './journal.mjs';
 import { MessageScheduler, DEFAULT_TIME_ZONE } from './scheduler.mjs';
 import { ThreadStreams } from './thread-streams.mjs';
+import {ChildStreams} from './child-streams.mjs';
 import {watchSavedState} from './saved-state-watch.mjs';
 import {OwnerHub,RoutedRpc} from './owner-hub.mjs';
 import {EditorHostHub} from './editor-host-hub.mjs';
@@ -22,7 +23,7 @@ import { assets, assetContents, buildId, shellPaths, staticAsset } from './asset
 import { usageWindows } from './usage.mjs';
 import {validateInput} from './input-security.mjs';
 import {NativeQueueFallback} from './native-queue-fallback.mjs';
-import {EditorDrafts} from './editor-drafts.mjs';
+import {EditorDrafts,BridgeDrafts} from './editor-drafts.mjs';
 import {ScheduledEditor} from './scheduled-editor.mjs';
 import {ScheduleStore} from './schedule-integrity.mjs';
 import {AttentionIndex} from './attention.mjs';
@@ -46,12 +47,12 @@ const { version } = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 
 const { accessToken, backendToken } = secrets();
 const journal = new Journal(path.join(RUNTIME,restoreBlocked?'guarded-receipts-unused':'receipts.jsonl'),{autoCompact:!restoreBlocked,cipher:storageCipher});
 const clients = new Set();
-const browserMutations=new Set(),browserMutationContext=Symbol('browserMutation');
+const browserMutations=new Set(),pendingPromptWrites=new Set(),browserMutationContext=Symbol('browserMutation');
 let activeMaintenanceMutation;
 const streamId = crypto.randomUUID();
 let streamRevision = 0;
 const nextRevision = () => ++streamRevision;
-const threadStreams = new ThreadStreams({
+const threadStreams = new ChildStreams({parents:new ThreadStreams({
   read: async (id, options) => {
     requireBackend();
     const detail = await service.read(id, undefined, options);
@@ -66,7 +67,10 @@ const threadStreams = new ThreadStreams({
   },
   readQueue: id => { requireBackend(); return service.queue(id); },
   revision: nextRevision
-});
+}),service:()=>service,revision:nextRevision,related:parent=>[
+  ...[...(service?.agentLinks||[])].filter(([,links])=>links.has(parent)).map(([id])=>({kind:'native',threadId:id})),
+  ...(supervisor?.groups||[]).filter(group=>!group.closed&&group.parentThreadId===parent).flatMap(group=>group.workers.filter(worker=>worker.threadId).map(worker=>({kind:'bridge',threadId:worker.threadId})))
+]});
 const attempts = new Map();
 const editorQueueFiles=()=>[...new Set([...defaultEditorQueues(),...defaultEditorQueues(path.join(RUNTIME,'vscode-data','User'))])];
 const editorQueue=new EditorQueue(editorQueueFiles());
@@ -116,7 +120,9 @@ if(!restoreBlocked)try {
   scheduler.on('changed', params => publish({ method: 'bridge/schedulesChanged', params }));
   scheduler.on('fault', error => { schedulerError = error.message; scheduler.stop(); console.error('Schedule storage error: ' + error.message); });
 } catch (e) { schedulerError = e.message; console.error('Schedule delivery disabled: ' + e.message); }
-const maintenance=new StateMaintenance({runtime:RUNTIME,cipher:storageCipher,journal,scheduler,service:()=>service,version,restoreBlocked,pendingBackground:()=>[...nativeFallback.pending.values(),...[...browserMutations].filter(operation=>operation!==activeMaintenanceMutation)],onIdle:()=>supervisor?.flush()});
+const maintenance=new StateMaintenance({runtime:RUNTIME,cipher:storageCipher,journal,scheduler,service:()=>service,version,restoreBlocked,pendingPromptWrites:()=>[...pendingPromptWrites],pendingBackground:()=>[...nativeFallback.pending.values(),...[...browserMutations].filter(operation=>operation!==activeMaintenanceMutation)],onIdle:()=>supervisor?.flush()});
+// Keep per-chat draft serialization across backend service replacement.
+const bridgeDrafts=new BridgeDrafts({runtime:RUNTIME,cipher:storageCipher,native:editorDrafts,pendingWrites:pendingPromptWrites,isMaintenance:()=>maintenance.busy});
 let deviceAttribution;
 if(!restoreBlocked&&scheduler){
   scheduler.storage.export();
@@ -154,6 +160,8 @@ async function body(req) {
   catch { throw new HttpError(400, 'Invalid JSON body.'); }
 }
 function publish(event) {
+  threadStreams.event(event);
+  if(event.method==='bridge/childLinksChanged')return;
   try{supervisor?.observe(event);}catch{console.error('Supervisor status could not be saved; existing chats were kept.');}
   if(/^(?:bridge\/(?:approval|requestResolved|ownerChanged)|serverRequest\/resolved|thread\/(?:status|name)\/)/.test(event.method))attention.invalidate();
   const stamped = { ...event, streamId, revision: nextRevision() };
@@ -172,10 +180,10 @@ function publish(event) {
     return;
   }
   if (threadId && /^(?:turn\/(started|completed)|thread\/(queue|goal|status|name)\/|bridge\/(approval|queueChanged|requestResolved|goalChanged|settingsChanged)|serverRequest\/resolved)/.test(event.method)) threadStreams.invalidate(threadId);
-  if (/^(?:turn\/(started|completed)|thread\/(started|archived|unarchived|name\/updated|status\/changed))$/.test(event.method)) {
-    for (const client of clients) client.send({method:'bridge/threadsChanged',streamId,revision:stamped.revision,params:{}});
+  if (event.method==='bridge/ownerChanged' || /^(?:turn\/(started|completed)|thread\/(started|archived|unarchived|name\/updated|status\/changed))$/.test(event.method)) {
+    for (const client of clients) client.send({method:'bridge/threadsChanged',streamId,revision:stamped.revision,params:event.method==='bridge/ownerChanged'?{statusUnavailableFor:threadId}:{}});
   }
-  const visibleItems = ['userMessage','agentMessage','plan','commandExecution','mcpToolCall','fileChange','dynamicToolCall','imageView'];
+  const visibleItems = ['userMessage','agentMessage','plan','commandExecution','mcpToolCall','fileChange','dynamicToolCall','imageView','collabAgentToolCall'];
   if (!event.method.startsWith('bridge/') &&
       !['turn/started','turn/completed','item/agentMessage/delta','item/plan/delta','item/commandExecution/outputDelta'].includes(event.method) &&
       !(['item/started','item/completed'].includes(event.method) && visibleItems.includes(event.params?.item?.type))) return;
@@ -333,12 +341,24 @@ async function dispatchAction(req, method, url, getBody) {
     }
     return details;
   }
+  const transcriptRoute=/^\/api\/threads\/([a-zA-Z0-9_-]+)\/transcript$/.exec(url.pathname);
+  if(transcriptRoute&&method==='GET'){const revision=nextRevision();return {...await service.transcript(transcriptRoute[1],url.searchParams.get('cursor')),revision,streamId};}
+  const draftRoute=/^\/api\/threads\/([a-zA-Z0-9_-]+)\/draft$/.exec(url.pathname);
+  if(draftRoute && ['GET','POST'].includes(method)){
+    const id=draftRoute[1];
+    const {thread}=await service.rpc.request('thread/read',{threadId:id,includeTurns:false});
+    if(thread?.id!==id)throw new HttpError(404,'Chat not found.');
+    const store=bridgeDrafts;
+    if(method==='GET')return store.read(id);
+    const b=await getBody();return journal.run(b.requestId,'draft:'+id,b,()=>store.save(id,b),clientSurface(req));
+  }
   const match = /^\/api\/threads\/([a-zA-Z0-9_-]+)(?:\/(send|stop|attach|resume-goal|queue|history|goal|settings|archive))?$/.exec(url.pathname);
   if (match?.[2] === 'history' && method === 'GET') {
     const cursor = url.searchParams.get('cursor');
     if (!cursor) throw new HttpError(400, 'A history cursor is required.');
+    const revision=nextRevision();
     const page = await service.history(match[1], cursor);
-    return { ...page, items:limitOutput(page.items.map(entry=>entry.item?{...entry,item:service.publicItem(match[1],entry.item,entry.turnId)}:service.publicItem(match[1],entry))), revision:nextRevision(), streamId };
+    return { ...page, items:limitOutput(page.items.map(entry=>entry.item?{...entry,item:service.publicItem(match[1],entry.item,entry.turnId)}:service.publicItem(match[1],entry))), revision, streamId };
   }
   if (match?.[2] === 'queue' && method === 'GET') return await service.queue(match[1],url.searchParams.get('cursor'));
   if (match && !match[2] && method === 'GET') {

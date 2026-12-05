@@ -80,7 +80,11 @@ export async function supervisorMain(args = process.argv.slice(2)) {
           }
           const frame = await channel.open(bytes),
             e = frame.event;
-          if (e?.method.startsWith('bridge/supervisor')) {
+          if (
+            e?.method.startsWith('bridge/supervisor') ||
+            (e?.method === 'bridge/childTranscript' && e.params?.kind === 'bridge') ||
+            e?.method === 'bridge/childStreamLimit'
+          ) {
             const value = structuredClone(e);
             if (value.params.group) for (const w of value.params.group.workers) delete w.taskText;
             console.log(JSON.stringify(value));

@@ -5,7 +5,8 @@ import {
   isProtected,
   isProtectedJournal,
   readProtectedFile,
-  writeProtectedFile
+  writeProtectedFile,
+  protectedDraftFiles
 } from './protected-storage.mjs';
 import { readReceiptFile, writeReceiptSnapshot } from './receipt-store.mjs';
 import { ScheduleStore } from './schedule-integrity.mjs';
@@ -19,6 +20,8 @@ export async function openPromptStorage(
   runtime,
   { cipher = loadStorageCipher(runtime, { create: true }) } = {}
 ) {
+  // Authenticate every draft before migration can establish a policy marker.
+  for (const file of protectedDraftFiles(runtime)) readProtectedFile(file, cipher);
   const legacy = !fs.existsSync(path.join(runtime, 'storage-policy.json'));
   const file = path.join(runtime, 'schedules.json'),
     key = path.join(runtime, 'schedule-signing-key.pem');
