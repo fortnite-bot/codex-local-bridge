@@ -133,8 +133,25 @@ test('Windows metadata replacement waits for a transient native read lock withou
 const f=await fixture(t),one=await f.bundle('1.0.0'),script=path.join(f.directory,'hold-read.ps1');
 await fs.writeFile(script,"param([string]$File)\n$handle=[IO.File]::Open($File,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)\ntry{[Console]::Out.WriteLine('LOCKED');[Console]::Out.Flush();[Console]::In.ReadLine()|Out-Null}finally{$handle.Dispose()}\n");
 const child=spawn('powershell.exe',['-NoProfile','-NonInteractive','-File',script,path.join(f.root,'installation.json')],{windowsHide:true,stdio:['pipe','pipe','pipe']});
-t.after(async()=>{if(child.exitCode===null){const exited=once(child,'exit');child.stdin.end('release\n');await exited;}});
-let observed='';await new Promise((resolve,reject)=>{const timeout=setTimeout(()=>reject(Error('Read lock fixture did not start')),10000);child.stdout.on('data',bytes=>{observed+=bytes;if(observed.includes('LOCKED')){clearTimeout(timeout);resolve();}});child.once('error',reject);});
+t.after(async()=>{
+  if(child.pid && child.exitCode===null && child.signalCode===null){
+    const exited=once(child,'close');
+    const terminate=setTimeout(()=>child.kill(),5000);
+    try{child.stdin.end('release\n');await exited;}finally{clearTimeout(terminate);}
+  }
+});
+child.stdin.on('error',()=>{}); // Early fixture exit is diagnosed by readiness, not a pipe write.
+let observed='',stderr='';
+child.stderr.on('data',bytes=>{stderr=(stderr+bytes).slice(-2000);});
+await new Promise((resolve,reject)=>{
+  const fail=(message,code)=>Object.assign(Error(`${message}; stderr: ${stderr}`),{code});
+  const onError=error=>finish(fail(`Read lock fixture spawn failed (${error.code || 'unknown'})`,error.code));
+  const onExit=(code,signal)=>finish(fail(`Read lock fixture exited before LOCKED (code ${code}, signal ${signal || 'none'})`,'FIXTURE_EARLY_EXIT'));
+  const onData=bytes=>{observed=(observed+bytes).slice(-2000);if(observed.includes('LOCKED'))finish();};
+  const timeout=setTimeout(()=>finish(fail('Read lock fixture readiness timed out','ETIMEDOUT')),60000);
+  function finish(error){clearTimeout(timeout);child.stdout.off('data',onData);child.off('error',onError);child.off('exit',onExit);error?reject(error):resolve();}
+  child.stdout.on('data',onData);child.once('error',onError);child.once('exit',onExit);
+});
 const before=await fs.readFile(path.join(f.root,'installation.json'));let done=false;const pending=stagePayload(f.root,one.bundle,one.sha256).then(value=>{done=true;return value;});
 await new Promise(resolve=>setTimeout(resolve,150));assert.equal(done,false);assert.deepEqual(await fs.readFile(path.join(f.root,'installation.json')),before);
 child.stdin.end('release\n');await pending;assert.equal((await readInstallation(f.root)).staged.length,1);

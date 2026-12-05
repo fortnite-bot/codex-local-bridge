@@ -23,7 +23,13 @@ test('production upgrade selection preserves the active installation over a fres
   for(const root of [source,target])for(const [name,value] of Object.entries(tokens))fs.writeFileSync(path.join(root,'runtime',name),value);
   const script=path.join(directory,'verify.ps1');
   fs.writeFileSync(script,`param($Helper,$Source,$Target)\n$ErrorActionPreference='Stop'\n. $Helper\n$c=Get-BridgeUpgradeConfig -SourceRoot $Source -TargetRoot $Target\nSet-BridgeManagedEngine -Config $c -CodexPath 'fixture-new' | ConvertTo-Json -Depth 20 -Compress\n`);
-  const run=()=>spawnSync(process.platform==='win32'?'powershell.exe':'pwsh',['-NoProfile','-NonInteractive','-File',script,path.join(ROOT,'scripts/Installation-State.ps1'),source,target],{encoding:'utf8',timeout:15000,windowsHide:true});
+  const run=()=>{
+    const result=spawnSync(process.platform==='win32'?'powershell.exe':'pwsh',['-NoProfile','-NonInteractive','-File',script,path.join(ROOT,'scripts/Installation-State.ps1'),source,target],{encoding:'utf8',timeout:process.platform==='win32'?60000:15000,windowsHide:true,maxBuffer:1024*1024});
+    // Process startup is fixture infrastructure, separate from configuration assertions.
+    if(result.error)throw Object.assign(Error(`Upgrade PowerShell fixture failed (${result.error.code || 'unknown'}); stderr: ${String(result.stderr || '').slice(-2000)}`),{code:result.error.code,cause:result.error});
+    if(result.signal)throw Error(`Upgrade PowerShell fixture ended by ${result.signal}; stderr: ${String(result.stderr || '').slice(-2000)}`);
+    return result;
+  };
   const verify=run();assert.equal(verify.status,0,verify.stderr);
   assert.deepEqual(JSON.parse(verify.stdout),{...original,codexPath:'fixture-new',configVersion:1});
   for(const name of ['access-token','backend-token'])assert.equal(fs.readFileSync(path.join(target,'runtime',name),'utf8'),tokens[name]);
