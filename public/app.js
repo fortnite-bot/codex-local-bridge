@@ -1,4 +1,4 @@
-import {nativeReview} from './native-review.js';
+import {nativeReview,installNativeReview} from './native-review.js';
 import {ComposerDrafts} from './composer-drafts.js';
 import {ChildChats} from './child-chats.js';
 import {installSupervisors} from './supervisors.js';
@@ -18,6 +18,7 @@ import { closeComposerOptions, renderComposer, wireComposer, wireUsage } from '.
 
 const $ = id => document.getElementById(id);
 let state = { threadId: null, detail: null, threads: [], nextCursor: null, status: null, historyCursor: null };
+const updateNativeReview = installNativeReview(() => state.detail);
 let socket, fallback, reconnectTimer, searchTimer, busy = false, noticeTimer, renderFrame;
 let viewGeneration = 0, loadingHistory = false, historyPaged = false, threadListVersion = 0;
 const dirtyItems = new Set();
@@ -274,6 +275,7 @@ const renderSessionControls=sessionControls({api,getDetail:()=>state.detail,refr
 function renderHeader() {
   const d = state.detail;
   const review = nativeReview(d?.turns);
+  updateNativeReview();
   $('native-review').hidden = !review;
   renderSessionControls(d);
   renderComposer(d, busy, Boolean(stopping && stopping.threadId === state.threadId && stopping.turnId === (d?.activeTurn?.id || null)));

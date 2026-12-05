@@ -415,7 +415,16 @@ try {
   assert.equal(await page.locator('#native-review').isVisible(), true);
   assert.equal(await page.locator('#queue').isDisabled(), true);
   assert.equal(await page.locator('#message').inputValue(), 'Keep this draft during review');
+  await page.locator('#review-findings').click();
+  await page.getByText('Codex has not supplied the detailed findings', {exact:false}).waitFor();
+  await page.locator('#close-native-review').click();
+  await emit('turn/completed', {threadId:'a',turn:{id:'safety_pause',status:'failed',error:{codexErrorInfo:'misalignmentPolicyViolation',misalignment:{detailedExplanation:'Synthetic findings <script>throw new Error("must stay text")</script>'}}}});
+  await page.locator('#review-findings').click();
+  assert.equal(await page.locator('#native-review-findings').textContent(), 'Synthetic findings <script>throw new Error("must stay text")</script>');
+  assert.equal(await page.locator('#native-review-findings script').count(), 0);
   await emit('turn/started', {threadId:'a',turn:{id:'reviewed_native_turn',status:'inProgress'}});
+  await page.getByText('This review is no longer current.', {exact:false}).waitFor();
+  await page.locator('#close-native-review').click();
   await page.locator('#native-review').waitFor({state:'hidden'});
   assert.equal(await page.locator('#queue').isEnabled(), true);
   assert.equal(sockets, 1);

@@ -8,7 +8,7 @@ Choose **Plan mode** from the composer's **+** menu to research and prepare befo
 
 A native **Chat paused as a precaution** notice requires reviewing the flagged findings in Codex. It is a safety review, not Plan mode or an ordinary queue pause. Bridge does not disable that review or acknowledge it on your behalf. Review its findings in the native app before explicitly continuing; other chats can keep working.
 
-When the latest native turn reports this safety pause, Bridge shows **Review required**, keeps your draft, and disables the composer’s Send/Steer and header Resume goal controls. This notice updates from the live turn stream and on reopening the chat. The backend may not supply the findings themselves; use **Review findings** in the native app. The notice clears when a subsequent native turn replaces the paused turn. These browser controls are a presentation aid, not a replacement for the native safety enforcement.
+When the latest native turn reports this safety pause, Bridge shows **Review required**, keeps your draft, and disables the composer’s Send/Steer and header Resume goal controls. Choose **Review findings** in Bridge to read the detailed explanation when the backend supplies it. If it does not, the dialog explains that the findings must be viewed in the native app. Bridge does not offer remote continuation. This notice updates from the live turn stream and on reopening the chat; an open dialog also updates if the review changes. The notice clears when a subsequent native turn replaces the paused turn. These browser controls are a presentation aid, not a replacement for the native safety enforcement.
 
 ## Identify the running installation
 
