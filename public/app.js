@@ -98,7 +98,7 @@ const attachments=imageDrafts({render:renderHeader,notice,changed:()=>composerDr
 }});
 
 const childChats=new ChildChats({api,notice,anchorExists:itemId=>items.has(itemId)});
-const supervisorUI=installSupervisors({api,notice,requestId:id,getThread:()=>state.threadId,childChats});
+const supervisorUI=installSupervisors({api,getThread:()=>state.threadId,childChats});
 const composerDrafts=new ComposerDrafts({api,notice,
   capture:()=>({text:$('message').value,attachments:attachments.ids().filter(Boolean),images:attachments.snapshot()}),
   restore:value=>{
@@ -396,6 +396,7 @@ async function loadHistory() {
 async function openThread(threadId) {
   const opening=++navigation;await leaveDraft({navigating:true});if(opening!==navigation)return;
   childChats.reset();
+  for (const section of document.querySelectorAll('#chat details')) section.open = false;
   olderBacklog=[];
   attachments.restore([]);
   closeComposerOptions();

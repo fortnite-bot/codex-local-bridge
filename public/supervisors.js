@@ -6,13 +6,11 @@ const el = (tag, text) => {
 };
 export function installSupervisors({
   api,
-  notice,
-  requestId,
   getThread,
   childChats
 }) {
   const panel = el('details'),
-    summary = el('summary', 'Supervisor'),
+    summary = el('summary', 'Team progress'),
     content = el('div');
   panel.id = 'supervisor-panel';
   panel.className = 'scheduled-panel';
@@ -21,15 +19,13 @@ export function installSupervisors({
   document.querySelector('.chat-panels').append(panel);
   let parent = null,
     group = null,
-    generation = 0,
-    mutating = false;
-  const drafts = new Map(),
-    unconfirmed = new Set();
+    generation = 0;
   async function load(reset = true) {
     const thread = getThread(),
       version = ++generation;
     parent = thread;
     if (reset) {
+      panel.open = false;
       group = null;
       content.replaceChildren();
       panel.hidden = true;
@@ -49,8 +45,7 @@ export function installSupervisors({
     content.replaceChildren();
     panel.hidden = !group;
     if (!group) return;
-    panel.open = true;
-    content.append(el('p', 'Main chat with ' + group.workers.length + ' real subchats.'));
+    content.append(el('p', 'Your supervising chat coordinates these workers. Their progress and output appear here automatically.'));
     for (const worker of group.workers) {
       const section = el('section'),
         status = el(
@@ -67,69 +62,15 @@ export function installSupervisors({
         childChats.mount(section, {
           kind: 'bridge',
           threadId: worker.threadId,
-          title: worker.title
+          title: worker.title,
+          readOnly: true
         });
-        const follow = el('textarea'),
-          prompt = el('button', 'Queue follow-up'),
-          stop = el('button', 'Stop subchat');
-        follow.value = drafts.get(worker.threadId) || '';
-        follow.maxLength = 50000;
-        follow.setAttribute('aria-label', 'Follow-up for ' + worker.title);
-        follow.oninput = () => drafts.set(worker.threadId, follow.value);
-        prompt.type = stop.type = 'button';
-        prompt.disabled =
-          mutating ||
-          unconfirmed.has(worker.threadId) ||
-          ['uncertain', 'creating', 'starting', 'sending', 'reserved'].includes(worker.state);
-        stop.disabled =
-          mutating ||
-          worker.statusKnown === false ||
-          unconfirmed.has(worker.threadId) ||
-          !worker.activeTurnId;
-        prompt.onclick = () =>
-          act('prompt', { threadId: worker.threadId, text: follow.value }, () =>
-            drafts.delete(worker.threadId)
-          );
-        stop.onclick = () =>
-          act('stop', { threadId: worker.threadId, turnId: worker.activeTurnId });
-        section.append(follow, prompt, stop);
+
       }
       content.append(section);
     }
-    const close = el('button', 'Close finished team');
-    close.type = 'button';
-    close.disabled =
-      mutating ||
-      unconfirmed.size > 0 ||
-      group.workers.some(
-        (w) => w.waitingForInput || !['idle', 'failed', 'stopped', 'reserved'].includes(w.state)
-      );
-    close.onclick = () => act('close', {});
-    content.append(close);
   }
-  async function act(action, body, done) {
-    if (mutating || parent !== getThread()) return;
-    const thread = parent;
-    mutating = true;
-    render();
-    try {
-      const result = await api('/api/supervisors/' + thread + '/' + action, {
-        requestId: requestId(),
-        ...body
-      });
-      done?.();
-      if (thread === getThread()) {
-        if (result.workers) group = result.closed ? null : result;
-        else await load();
-      }
-    } catch (e) {
-      if (e.network || e.code === 'delivery_unknown') unconfirmed.add(body.threadId || thread);
-      notice(e.message, true);
-    } finally {
-      mutating = false;
-      render();
-    }
-  }
+
   return {
     open: load,
     refresh: () => load(false),
