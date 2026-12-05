@@ -22,6 +22,7 @@ function fixture() {
       release = resolve;
     }),
     logs = [],
+    diagnostics = [],
     timers = new Set();
   class Channel {
     constructor() {
@@ -50,6 +51,11 @@ function fixture() {
       super();
       Object.assign(this, { url, protocol, options, sent: [], closeCalls: 0, closing: false });
       socket = this;
+    }
+    emit(name, ...args) {
+      if (name === 'message' && args[0] && args[0].byteLength === undefined)
+        args[0].byteLength = 128;
+      return super.emit(name, ...args);
     }
     send(frame) {
       if (this.closing) throw Error('Send after close');
@@ -83,7 +89,10 @@ function fixture() {
     clearTimeout(timer) {
       timers.delete(timer);
     },
-    console: { log: (value) => logs.push(String(value)) }
+    console: {
+      log: (value) => logs.push(String(value)),
+      error: (value) => diagnostics.push(JSON.parse(value))
+    }
   });
   vm.runInContext(
     source.slice(declaration.start, declaration.end) + '\nglobalThis.run=supervisorMain;',
@@ -104,6 +113,7 @@ function fixture() {
   return {
     watching,
     logs,
+    diagnostics,
     timers,
     release,
     get socket() {
@@ -213,6 +223,8 @@ test('a malformed encrypted frame closes once without dispatching queued events 
   assert.equal(f.socket.closeCalls, 1);
   assert.equal(f.logs.join('\n').includes('MUST_NOT_DISPATCH'), false);
   assert.equal(f.logs.join('\n').includes('SECRET_MUST_NOT'), false);
+  assert.equal(JSON.stringify(f.diagnostics).includes('SECRET_MUST_NOT'), false);
+  assert.equal(f.diagnostics[0].reason, 'channel_open_failed');
   assert.equal(f.timers.size, 0);
 });
 
@@ -236,7 +248,7 @@ test('pending stream frames remain bounded while a handshake cannot finish', asy
   const f = fixture();
   f.socket.emit('message', { kind: 'hello' });
   await turn();
-  for (let n = 0; n < 40; n++)
+  for (let n = 0; n < 260; n++)
     f.socket.emit('message', {
       event: { method: 'bridge/supervisorActivity', params: { threadId: 'main_chat' } }
     });
@@ -248,4 +260,64 @@ test('pending stream frames remain bounded while a handshake cannot finish', asy
   assert.equal(f.opens, 0);
   assert.equal(f.logs.length, 0);
   assert.equal(f.timers.size, 0);
+});
+
+test('a normal short-event burst above32 frames drains without losing supervision', async () => {
+  const f = fixture();
+  f.socket.emit('open');
+  f.socket.emit('message', { kind: 'hello' });
+  f.release();
+  await turn();
+  for (let n = 0; n < 100; n++)
+    f.socket.emit('message', {
+      event: {
+        method: 'bridge/supervisorActivity',
+        params: {
+          threadId: 'main_chat',
+          childThreadId: 'child_one',
+          output: { method: 'item/agentMessage/delta', text: 'PRIVATE_BURST_CONTENT' }
+        }
+      }
+    });
+  await turn();
+  await turn();
+  assert.equal(f.outcome, 'pending');
+  assert.equal(f.socket.closeCalls, 0);
+  assert.equal(f.opens, 100);
+  assert.equal(f.logs.filter((line) => line.includes('bridge/supervisorActivity')).length, 100);
+  assert.equal(f.logs.join('\n').includes('PRIVATE_BURST_CONTENT'), false);
+  assert.equal(f.diagnostics.length, 0);
+  f.socket.close();
+  await f.watching;
+});
+
+test('pending encrypted bytes stay bounded even below the frame-count limit', async () => {
+  const f = fixture();
+  f.socket.emit('message', { kind: 'hello' });
+  await turn();
+  for (let n = 0; n < 9; n++)
+    f.socket.emit('message', {
+      byteLength: 4 * 1024 * 1024,
+      event: { method: 'bridge/attention', params: { data: [] } }
+    });
+  await assert.rejects(f.watching, /pending_byte_limit/);
+  f.release();
+  await turn();
+  assert.equal(f.socket.closeCalls, 1);
+  assert.equal(f.diagnostics[0].reason, 'pending_byte_limit');
+  assert.ok(f.diagnostics[0].queuedBytes <= 32 * 1024 * 1024);
+  assert.ok(f.diagnostics[0].queued < 256);
+  assert.equal(f.opens, 0);
+  assert.equal(f.logs.length, 0);
+});
+
+test('transport diagnostics expose a fixed code without logging arbitrary errors', async () => {
+  const f = fixture();
+  f.socket.emit(
+    'error',
+    Object.assign(Error('PRIVATE_TRANSPORT_ERROR'), { code: 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH' })
+  );
+  await assert.rejects(f.watching, /frame_too_large/);
+  assert.equal(f.diagnostics[0].reason, 'frame_too_large');
+  assert.equal(JSON.stringify(f.diagnostics).includes('PRIVATE_TRANSPORT_ERROR'), false);
 });

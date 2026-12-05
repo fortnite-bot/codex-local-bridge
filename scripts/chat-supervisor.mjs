@@ -115,12 +115,29 @@ export async function supervisorMain(args = process.argv.slice(2)) {
     await new Promise((resolve, reject) => {
       let receiving = Promise.resolve(),
         queued = 0,
-        closed = false;
-      const invalid = () => {
+        queuedBytes = 0,
+        closed = false,
+        receivedFrames = 0,
+        lastFrameBytes = 0,
+        peakQueued = 0,
+        phase = 'opening';
+      const invalid = (reason = 'receive_failed') => {
         if (closed) return;
         closed = true;
         ws.close();
-        reject(Error('Invalid supervisor stream.'));
+        console.error(
+          JSON.stringify({
+            stream: 'failed',
+            reason,
+            phase,
+            receivedFrames,
+            lastFrameBytes,
+            peakQueued,
+            queued,
+            queuedBytes
+          })
+        );
+        reject(Error('Invalid supervisor stream (' + reason + ').'));
       };
       const send = async (frame) => {
         const bytes = await channel.seal(frame);
@@ -131,10 +148,26 @@ export async function supervisorMain(args = process.argv.slice(2)) {
         ws.close();
         reject(Error('Supervisor event stream did not open.'));
       }, 10000);
-      ws.once('error', () => {
+      ws.once('error', (error) => {
         closed = true;
         clearTimeout(deadline);
-        reject(Error('Supervisor event stream unavailable.'));
+        const reason =
+          error?.code === 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH'
+            ? 'frame_too_large'
+            : 'transport_error';
+        console.error(
+          JSON.stringify({
+            stream: 'failed',
+            reason,
+            phase,
+            receivedFrames,
+            lastFrameBytes,
+            peakQueued,
+            queued,
+            queuedBytes
+          })
+        );
+        reject(Error('Supervisor event stream unavailable (' + reason + ').'));
       });
       ws.on('open', async () => {
         try {
@@ -146,8 +179,15 @@ export async function supervisorMain(args = process.argv.slice(2)) {
       });
       ws.on('message', (bytes) => {
         if (closed) return;
-        if (queued >= 32) return invalid();
+        receivedFrames++;
+        const size = bytes?.byteLength;
+        lastFrameBytes = Number.isSafeInteger(size) ? size : 0;
+        if (!Number.isSafeInteger(size) || size < 1) return invalid('invalid_frame_size');
+        if (queued >= 256) return invalid('pending_frame_limit');
+        if (queuedBytes + size > 32 * 1024 * 1024) return invalid('pending_byte_limit');
         queued++;
+        queuedBytes += size;
+        peakQueued = Math.max(peakQueued, queued);
         // The entire hello/decrypt/dispatch sequence must share one order.
         // Crypto.open() alone cannot protect the still-pending hello phase.
         receiving = receiving
@@ -155,6 +195,7 @@ export async function supervisorMain(args = process.argv.slice(2)) {
             if (closed) return;
             try {
               if (!channel.ready) {
+                phase = 'handshake';
                 await channel.handshake(bytes);
                 if (closed) return;
                 clearTimeout(deadline);
@@ -168,9 +209,11 @@ export async function supervisorMain(args = process.argv.slice(2)) {
                 console.log(JSON.stringify({ stream: 'connected', parentThreadId: parent }));
                 return;
               }
+              phase = 'decrypt';
               const frame = await channel.open(bytes),
                 e = frame.event;
               if (closed) return;
+              phase = 'projection';
               if (frame.id === 2 && frame.result) team(frame.result);
               if (frame.id === 3 && frame.result) attention(frame.result);
               if (e?.method === 'bridge/attention') attention(e.params);
@@ -205,13 +248,20 @@ export async function supervisorMain(args = process.argv.slice(2)) {
                 console.log(JSON.stringify(value));
               }
             } catch {
-              invalid();
+              invalid(
+                phase === 'projection'
+                  ? 'projection_failed'
+                  : phase === 'handshake'
+                    ? 'handshake_failed'
+                    : 'channel_open_failed'
+              );
             }
           })
           .finally(() => {
             queued--;
+            queuedBytes -= size;
           })
-          .catch(invalid);
+          .catch(() => invalid('receive_failed'));
       });
       ws.once('close', () => {
         closed = true;
