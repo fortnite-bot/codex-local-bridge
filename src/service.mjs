@@ -22,7 +22,7 @@ import fs from 'node:fs/promises';
 import { nativeFallbackInput } from './native-fallback-input.mjs';
 import { queueControls, inputRevision, editableQueueText } from './queue-controls.mjs';
 import { nativeReviewOwner, validateReviewRequest } from './native-review.mjs';
-import { isContinuableNativeReview } from '../public/review-state.js';
+import { isContinuableNativeReview, isNativePrecaution } from '../public/review-state.js';
 import { nativeModels, modelSettingsRevision, selectedModelSettings } from './model-settings.mjs';
 
 const textInput = (text) => [{ type: 'text', text, text_elements: [] }];
@@ -39,23 +39,23 @@ export class BridgeService extends EventEmitter {
   async readReview(id) {
     checkId(id);
     const owner = await nativeReviewOwner(this.editorHosts, id);
-    const review = owner?.review;
-    return {
-      review: review?.canContinue === true && review.canSendToChat === true ? review : null
-    };
+    return { review: owner?.review || null };
   }
   async reviewPresentation(id, turn) {
-    if (!isContinuableNativeReview(turn)) return false;
+    if (!isNativePrecaution(turn)) return false;
+    const explanation = turn.error?.misalignment?.detailedExplanation;
+    if (typeof explanation === 'string' && explanation.trim() && !isContinuableNativeReview(turn))
+      return false;
     try {
       const { review } = await this.readReview(id);
-      return (
-        review?.turnId === turn.id && review.canContinue === true && review.canSendToChat === true
-      );
+      // Ordinary turn summaries can omit the entire misalignment object.
+      // The matching native review supplies the authoritative continuation state.
+      if (review?.turnId === turn.id && review.canContinue === true) return true;
     } catch {
-      // Presentation cannot authorize continuation when its native owner is
-      // unavailable or ambiguous. Confirmation retains its own strict checks.
-      return false;
+      // A connection failure does not turn a known paused review into an ended
+      // chat. Action availability is checked independently by the native adapter.
     }
+    return isContinuableNativeReview(turn);
   }
   async confirmReview(id, body) {
     const request = {

@@ -19,3 +19,10 @@ test('terminal safety failures never advertise an actionable same-chat review', 
     assert.equal(nativeReview([{id:'ended',status:'failed',error:{codexErrorInfo:'misalignmentPolicyViolation',misalignment}}]),null);
   }
 });
+
+test('matching native paused proof retains Review when saved history omits misalignment details',()=>{
+  const partial={id:'partial',status:'failed',error:{codexErrorInfo:'misalignmentPolicyViolation'}};
+  assert.equal(nativeReview([partial]),null);
+  assert.equal(nativeReview([partial],false),null);
+  assert.equal(nativeReview([partial],true)?.turnId,'partial');
+});
