@@ -13,10 +13,12 @@
   <link rel="stylesheet" href="/tool-card.css">
   <link rel="stylesheet" href="/mobile.css">
   <link rel="stylesheet" href="/session-controls.css">
-  <script type="module" src="/app.js"></script>
+  <script src="/startup.js"></script>
+  <script id="app-module" type="module" src="/app.js"></script>
 </head>
 <body>
   <section id="reconnecting" class="login"><div class="login-card"><span class="eyebrow">YOUR PC, FROM HERE</span><h1>Connecting to your PC…</h1><p>Keep Tailscale connected on your phone, and keep the PC powered on and signed in.</p><p role="status">This page reconnects automatically.</p></div></section>
+  <section id="startup-recovery" class="login" hidden><div class="login-card"><h1>Reconnect to your PC</h1><p id="startup-status" role="status"></p><button id="startup-reload" type="button">Reload</button></div></section>
   <section id="login" class="login" hidden>
     <div class="login-card"><span class="eyebrow">YOUR PC, FROM HERE</span><h1>Codex Phone Control</h1>
       <p>Control Codex on your computer from your phone.</p>

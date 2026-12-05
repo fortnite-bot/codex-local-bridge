@@ -733,7 +733,11 @@ async function boot() {
     await refreshStatus(); $('login').hidden = true; $('app').hidden = false; initialized = true;
     const selected = new URLSearchParams(location.search).get('chat');
     if (selected) await openThread(selected); else connectEvents();
-  } catch (e) { if (!e.network && $('login').hidden) notice(e.message,true); }
+  } catch (e) {
+    if(e.network||[502,503,504].includes(e.status))connectionLost();
+    else if($('app').hidden&&e.status!==401){showLogin();$('login-error').textContent=e.message;}
+    else if($('login').hidden)notice(e.message,true);
+  }
   finally { booting = false; }
 }
 function connectionLost() {
@@ -773,6 +777,7 @@ document.addEventListener('visibilitychange',() => { if (!document.hidden) foreg
 fitPhoneViewport($('message'));
 window.addEventListener('online',foreground);
 window.addEventListener('pageshow',event => { if (event.persisted) foreground(); });
+window.dispatchEvent(new Event('codex-phone-control-started'));
 const fragment = new URLSearchParams(location.hash.slice(1));
 if (fragment.has('token')) {
   const token = fragment.get('token'); history.replaceState(null, '', location.pathname + location.search);
