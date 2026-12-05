@@ -8,11 +8,13 @@ Choose **Plan mode** from the composer's **+** menu to research and prepare befo
 
 A native **Chat paused as a precaution** notice requires reviewing the flagged findings. It is a safety review, not Plan mode or an ordinary queue pause.
 
+Bridge shows this review only for a paused turn with native same-chat continuation details. A terminal **Chat ended as a precaution** warning that only offers starting a new chat is not shown as a review, does not open a dialog, and does not block the Bridge composer. Its native error remains unchanged; hiding the notice does not make an ended chat resumable.
+
 Open the affected chat in Bridge. Its **Review findings** dialog opens once for the current review and reads the actual explanation from the connected native editor. Read the findings and check the acknowledgment. **Continue** confirms the review without adding a message. **Send to Chat** confirms it and includes the full findings as a user message in that same native continuation turn, asking Codex to verify them before other work. The findings come from the editor, never from browser text. Both actions close the dialog only after native confirmation. Use **×** or Escape to close it while keeping the chat paused. Nothing is acknowledged automatically. Your draft is retained.
 
 Continuation uses the original editor's native turn entry point and server-issued review context. Bridge checks the chat, failed turn and findings revision again before submitting your explicit decision. Changed findings require a fresh review. The signed decision uses the existing encrypted connection and durable receipt journal; an uncertain result is not automatically repeated. No permissions are changed and the writer remains in VS Code.
 
-A supported, unambiguous companion connection and complete native findings are required. If the editor does not expose a current review or continuation capability, Bridge keeps the chat paused and explains the unavailable connection. Refreshing the review only reads state; it does not continue work.
+A supported, unambiguous companion connection and complete native findings are required. Bridge shows Review only after verifying that both Continue and Send to Chat are available for the latest turn. If that cannot be verified, it omits the review controls and leaves the native chat unchanged. Refreshing state only reads it; it does not continue work.
 
 ## Identify the running installation
 

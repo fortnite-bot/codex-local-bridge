@@ -1,4 +1,5 @@
 import {nativeReview,installNativeReview} from './native-review.js';
+import {isContinuableNativeReview} from './review-state.js';
 import {ComposerDrafts} from './composer-drafts.js';
 import {ChildChats} from './child-chats.js';
 import {installSupervisors} from './supervisors.js';
@@ -19,7 +20,7 @@ import { closeComposerOptions, renderComposer, wireComposer, wireUsage } from '.
 
 const $ = id => document.getElementById(id);
 let state = { threadId: null, detail: null, threads: [], nextCursor: null, status: null, historyCursor: null };
-const updateNativeReview = installNativeReview(() => state.detail,api,refreshDetail);
+const updateNativeReview = installNativeReview(() => state.detail,api,refreshDetail,()=>{renderHeader();renderThreads();});
 const modelControls=installModelControls({api,getDetail:()=>state.detail,refresh:refreshDetail,notice,requestId:()=>id()});
 let socket, fallback, reconnectTimer, searchTimer, busy = false, noticeTimer, renderFrame;
 let viewGeneration = 0, loadingHistory = false, historyPaged = false, threadListVersion = 0;
@@ -276,7 +277,7 @@ const renderSessionControls=sessionControls({api,getDetail:()=>state.detail,refr
 });
 function renderHeader() {
   const d = state.detail;
-  const review = nativeReview(d?.turns);
+  const review = nativeReview(d?.turns, d?.reviewRequired === true);
   updateNativeReview();
   $('native-review').hidden = !review;
   renderSessionControls(d);
@@ -710,8 +711,10 @@ function receiveEvent(m) {
   if (live.event(m)) renderStreamedMessages(p.itemId || p.item?.id);
   if (state.detail && ['turn/started','turn/completed'].includes(m.method)) {
     state.detail.activeTurn = m.method === 'turn/started' ? p.turn : null;
+    state.detail.reviewRequired = false;
     if (p.turn?.id) state.detail.turns = [p.turn, ...(state.detail.turns || []).filter(t => t.id !== p.turn.id)];
     live.turnRevision = m.revision; renderHeader();
+    if (m.method === 'turn/completed' && isContinuableNativeReview(p.turn)) refreshDetail().catch(() => {});
   }
 }
 function subscribe() {

@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import { RolloutActivity } from './thread-streams.mjs';
+import { isContinuableNativeReview } from '../public/review-state.js';
 
 // Request-driven observation only: bounded native reads and mtime checks, no
 // polling loop, writer attachment or assumption that a saved start is still live.
@@ -18,6 +19,7 @@ export class ThreadStatus {
       activity = () => new RolloutActivity(),
       evidence = () => ({}),
       describe = null,
+      review = null,
       changed = null
     } = {}
   ) {
@@ -34,6 +36,7 @@ export class ThreadStatus {
       activity,
       evidence,
       describe,
+      review,
       changed
     });
     this.entries = new Map();
@@ -87,11 +90,20 @@ export class ThreadStatus {
     if (event.method === 'turn/completed')
       entry.summary = {
         ...entry.summary,
-        reviewRequired:
-          p.turn?.status === 'failed' &&
-          p.turn.error?.codexErrorInfo === 'misalignmentPolicyViolation'
+        reviewRequired: this.review ? false : isContinuableNativeReview(p.turn)
       };
     entry.version++;
+    if (event.method === 'turn/completed' && this.review && isContinuableNativeReview(p.turn)) {
+      const version = entry.version;
+      Promise.resolve()
+        .then(() => this.review(id, p.turn))
+        .catch(() => false)
+        .then((required) => {
+          if (this.closed || this.entries.get(id) !== entry || entry.version !== version) return;
+          entry.summary = { ...entry.summary, reviewRequired: required === true };
+          this.changed?.();
+        });
+    }
     entry.fileChecked = -Infinity;
     const { active, completed } = this.evidence(id);
     let status =

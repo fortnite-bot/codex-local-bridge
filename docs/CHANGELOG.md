@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.0.1
+
+- Hide terminal precaution warnings that require a new chat. Keep Review status and explicit Continue/Send to Chat for recoverable same-chat reviews.
 
 ## 1.0.0
 

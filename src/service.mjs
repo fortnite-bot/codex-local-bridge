@@ -22,6 +22,7 @@ import fs from 'node:fs/promises';
 import { nativeFallbackInput } from './native-fallback-input.mjs';
 import { queueControls, inputRevision, editableQueueText } from './queue-controls.mjs';
 import { nativeReviewOwner, validateReviewRequest } from './native-review.mjs';
+import { isContinuableNativeReview } from '../public/review-state.js';
 import { nativeModels, modelSettingsRevision, selectedModelSettings } from './model-settings.mjs';
 
 const textInput = (text) => [{ type: 'text', text, text_elements: [] }];
@@ -38,7 +39,23 @@ export class BridgeService extends EventEmitter {
   async readReview(id) {
     checkId(id);
     const owner = await nativeReviewOwner(this.editorHosts, id);
-    return { review: owner?.review || null };
+    const review = owner?.review;
+    return {
+      review: review?.canContinue === true && review.canSendToChat === true ? review : null
+    };
+  }
+  async reviewPresentation(id, turn) {
+    if (!isContinuableNativeReview(turn)) return false;
+    try {
+      const { review } = await this.readReview(id);
+      return (
+        review?.turnId === turn.id && review.canContinue === true && review.canSendToChat === true
+      );
+    } catch {
+      // Presentation cannot authorize continuation when its native owner is
+      // unavailable or ambiguous. Confirmation retains its own strict checks.
+      return false;
+    }
   }
   async confirmReview(id, body) {
     const request = {
@@ -140,9 +157,7 @@ export class BridgeService extends EventEmitter {
         if (goal.status === 'fulfilled') summary.goalStatus = goal.value?.goal?.status || null;
         if (turns.status === 'fulfilled') {
           const latest = turns.value?.data?.[0];
-          summary.reviewRequired =
-            latest?.status === 'failed' &&
-            latest.error?.codexErrorInfo === 'misalignmentPolicyViolation';
+          summary.reviewRequired = await this.reviewPresentation(id, latest);
         }
         return summary;
       },
@@ -151,7 +166,8 @@ export class BridgeService extends EventEmitter {
       evidence: (id) => ({
         active: this.active.get(id),
         completed: this.completedTurnEvidence.get(id)
-      })
+      }),
+      review: (id, turn) => this.reviewPresentation(id, turn)
     });
     listen('routeChanged', (id) => {
       this.threadStatuses.unavailable(id);
@@ -580,6 +596,7 @@ export class BridgeService extends EventEmitter {
       settings: this.settings.get(id) || null,
       modelSettingsRevision: modelSettingsRevision(this.settings.get(id)),
       turns: turns.data,
+      reviewRequired: await this.reviewPresentation(id, turns.data?.[0]),
       historyView: history.historyView,
       items: entries.map((entry) =>
         entry.item

@@ -67,3 +67,12 @@ test('capability discovery does not wait for queue initialization, while real qu
   await new Promise(resolve=>setImmediate(resolve));assert.equal(read,false);
   release();await actual;assert.equal(read,true);assert.equal(reads,1);host.close();
 });
+
+test('terminal native safety failures without same-chat continuation are omitted and never sent',async()=>{
+  for(const steer of [undefined,{}, {message:''},{message:'  '},{message:42}]){
+    const f=fixture(),request=f.request();f.turn.error.misalignment.steer=steer;
+    assert.equal(review.readNativeReview(f.native,'chat'),null);
+    await assert.rejects(review.continueNativeReview(f.native,request));
+    assert.equal(f.calls.length,0);
+  }
+});
