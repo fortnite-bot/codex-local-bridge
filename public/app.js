@@ -1,3 +1,4 @@
+import {nativeReview} from './native-review.js';
 import {ComposerDrafts} from './composer-drafts.js';
 import {ChildChats} from './child-chats.js';
 import {installSupervisors} from './supervisors.js';
@@ -272,6 +273,8 @@ const renderSessionControls=sessionControls({api,getDetail:()=>state.detail,refr
 });
 function renderHeader() {
   const d = state.detail;
+  const review = nativeReview(d?.turns);
+  $('native-review').hidden = !review;
   renderSessionControls(d);
   renderComposer(d, busy, Boolean(stopping && stopping.threadId === state.threadId && stopping.turnId === (d?.activeTurn?.id || null)));
   if (!d) { $('stop').hidden = true; $('resume-goal').hidden = true; $('native-draft').hidden = true; return; }
@@ -287,6 +290,11 @@ function renderHeader() {
   $('stream-state').classList.toggle('connected', streamConnected);
   $('resume-goal').hidden = !d.controlled || !['paused', 'blocked'].includes(d.goal?.status);
   $('resume-goal').disabled = busy;
+  if (review) {
+    $('run-state').textContent = 'Review required';
+    $('run-state').classList.remove('running');
+    $('resume-goal').hidden = true;
+  }
   const draft=d.nativeDraft;
   $('native-draft').hidden=!draft?.text;
   $('native-draft-text').textContent=draft?.text || '';
@@ -684,6 +692,7 @@ function receiveEvent(m) {
   if (live.event(m)) renderStreamedMessages(p.itemId || p.item?.id);
   if (state.detail && ['turn/started','turn/completed'].includes(m.method)) {
     state.detail.activeTurn = m.method === 'turn/started' ? p.turn : null;
+    if (p.turn?.id) state.detail.turns = [p.turn, ...(state.detail.turns || []).filter(t => t.id !== p.turn.id)];
     live.turnRevision = m.revision; renderHeader();
   }
 }

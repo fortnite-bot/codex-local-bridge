@@ -409,6 +409,15 @@ try {
   assert.doesNotMatch(JSON.stringify(visibleEvents), /PRIVATE/);
   assert.doesNotMatch(await page.locator('#chat').textContent(), /PRIVATE/);
   assert.deepEqual(errors, []);
+  await page.locator('#message').fill('Keep this draft during review');
+  await emit('turn/completed', {threadId:'a',turn:{id:'safety_pause',status:'failed',error:{codexErrorInfo:'misalignmentPolicyViolation'}}});
+  await page.getByText('Review required', {exact:true}).waitFor();
+  assert.equal(await page.locator('#native-review').isVisible(), true);
+  assert.equal(await page.locator('#queue').isDisabled(), true);
+  assert.equal(await page.locator('#message').inputValue(), 'Keep this draft during review');
+  await emit('turn/started', {threadId:'a',turn:{id:'reviewed_native_turn',status:'inProgress'}});
+  await page.locator('#native-review').waitFor({state:'hidden'});
+  assert.equal(await page.locator('#queue').isEnabled(), true);
   assert.equal(sockets, 1);
   assert.equal(
     writes.some((row) => /send|turn|resume/.test(row.path)),
