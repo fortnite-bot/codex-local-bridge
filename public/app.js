@@ -96,7 +96,7 @@ const attachments=imageDrafts({render:renderHeader,notice,changed:()=>composerDr
 }});
 
 const childChats=new ChildChats({api,notice,anchorExists:itemId=>items.has(itemId)});
-const supervisorUI=installSupervisors({api,notice,requestId:id,getThread:()=>state.threadId,getWorkspace:()=>state.detail?.thread?.cwd||$('workspace').value,getWorkspaces:()=>state.status?.workspaces||[],childChats});
+const supervisorUI=installSupervisors({api,notice,requestId:id,getThread:()=>state.threadId,childChats});
 const composerDrafts=new ComposerDrafts({api,notice,
   capture:()=>({text:$('message').value,attachments:attachments.ids().filter(Boolean),images:attachments.snapshot()}),
   restore:value=>{

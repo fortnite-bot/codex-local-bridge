@@ -189,22 +189,8 @@ try {
         };
         childGuard.snapshot(child, result.items);
       } else if (p === '/api/supervisors') {
-        if (frame.body) {
-          team = {
-            parentThreadId: 'a',
-            closed: false,
-            workers: frame.body.workers.map((worker, n) => ({
-              ...worker,
-              slot: n + 1,
-              threadId: 'bridge_' + n,
-              turnId: 'turn_' + n,
-              activeTurnId: 'turn_' + n,
-              statusKnown: true,
-              state: 'running'
-            }))
-          };
-        }
-        result = frame.body ? team : { data: team ? [team] : [], memory: { sufficient: true } };
+        assert.equal(frame.body,undefined,'The browser must never start a supervisor team');
+        result = { data: team ? [team] : [] };
       }
       await send({ id: frame.id, result });
     });
@@ -347,21 +333,12 @@ try {
   await page.locator('#message').fill('with 3 agents');
   await push();
   assert.equal(writes.filter((row) => row.path === '/api/supervisors').length, 0);
-  await page.locator('#supervisor-panel').evaluate((node) => (node.open = true));
-  await page.getByRole('button', { name: 'Configure Bridge supervisor' }).click();
-  assert.equal(await page.locator('#supervisor-count').inputValue(), '2');
-  await page.locator('#supervisor-activation').fill('bridge-supervisor');
-  for (const n of [1, 2]) {
-    await page.locator('#supervisor-title-' + n).fill('Synthetic worker ' + n);
-    await page.locator('#supervisor-task-' + n).fill('Synthetic delegated task ' + n);
-  }
-  await page.getByRole('button', { name: 'Start Bridge supervisor', exact: true }).click();
-  await page.locator('#supervisor-dialog').waitFor({ state: 'hidden' });
-  assert.equal(writes.filter((row) => row.path === '/api/supervisors').length, 1);
-  const creation = writes.find((row) => row.path === '/api/supervisors').body;
-  assert.equal(creation.activation, 'bridge-supervisor');
-  assert.equal(creation.workers.length, 2);
-  assert.equal(creation.parentThreadId, 'a');
+  assert.equal(await page.locator('#supervisor-panel').isHidden(),true);
+  assert.equal(await page.locator('#supervisor-dialog').count(),0);
+  assert.equal(await page.getByRole('button',{name:/Configure Bridge supervisor|Start Bridge supervisor/}).count(),0);
+  // Model the server event produced after explicit prompt/CLI activation.
+  team={parentThreadId:'a',closed:false,workers:[0,1].map(n=>({title:'Synthetic worker '+(n+1),slot:n+1,threadId:'bridge_'+n,turnId:'turn_'+n,activeTurnId:'turn_'+n,statusKnown:true,state:'running'}))};
+  await emit('bridge/supervisorChanged',{threadId:'a',group:team});
   await page.getByText('Visible bridge_0', { exact: true }).waitFor();
   await childEvent('bridge/supervisorActivity', 'bridge_0', '', 'item/agentMessage/delta', {
     itemId: 'shared_id',
@@ -411,7 +388,7 @@ try {
       .inputValue(),
     'Keep synthetic follow-up'
   );
-  assert.equal(writes.filter((row) => row.path === '/api/supervisors').length, 1);
+  assert.equal(writes.filter((row) => row.path === '/api/supervisors').length, 0);
   head = [...head, { item: { ...collab.item, id: 'native_wait', tool: 'wait' } }];
   await push();
   await page.locator('.native-agent-reference').first().waitFor();
@@ -485,7 +462,7 @@ try {
     'PASS Four running indicators and stable list slots, complete steer/queue/ordinary history with automatic scroll, one-time native draft import and departure persistence.'
   );
   console.log(
-    'PASS Distinct native agent titles/output and explicit Bridge supervisor activation with default two real worker fixtures; both stream through one encrypted socket at phone and desktop viewports.'
+    'PASS Distinct native agent titles/output and prompt-created Bridge supervisor teams with no GUI launch controls and two real worker fixtures; both stream through one encrypted socket at phone and desktop viewports.'
   );
 } finally {
   await browser.close();
