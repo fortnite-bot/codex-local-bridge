@@ -11,6 +11,7 @@ const browser=process.argv.includes('--webkit')?await webkit.launch():await chro
 try{
   const context=await browser.newContext({viewport:{width:390,height:844},deviceScaleFactor:3,isMobile:true,hasTouch:true,serviceWorkers:'block'});
   const page=await context.newPage(),errors=[],actions=[],requests=[],loadingFrames=[];let send,sockets=0,revision=0,holdLoading=true;
+  const uploads=[],sent=[],savedDrafts=[];let rejectUpload=false;
   page.on('pageerror',error=>errors.push(error.message));
   const thread={id:'fixture',name:'Native queue fixture',cwd:'fixture'},nativeRevision='a'.repeat(64);
   let rows=[{id:'editor-one',clientUserMessageId:'one',source:'editor',nativeControls:true,nativeRevision,input:[{type:'text',text:'Caption with photo'},{type:'image',url:'/api/threads/fixture/media/photo'}]},{id:'editor-two',source:'editor',nativeControls:true,nativeRevision,input:[{type:'text',text:'Second'}]},{id:'external',input:[{type:'text',text:'Bridge message'},{type:'image',url:'/api/threads/fixture/media/photo'}]}];
@@ -33,7 +34,18 @@ try{
       const frame=await channel.open(raw);
       if(holdLoading&&(frame.subscribe||frame.path==='/api/threads/fixture')){loadingFrames.push(frame);return;}
       if(frame.subscribe!==undefined){if(frame.subscribe)await push();return send({id:frame.id,result:{threadId:frame.subscribe}});}
+      if(frame.path==='/api/uploads'){
+        assert.ok(frame.binary instanceof Uint8Array);assert.ok(frame.binary.length>24);assert.equal(frame.body.mime,'image/png');
+        uploads.push(frame.binary);
+        if(rejectUpload){rejectUpload=false;return send({id:frame.id,error:'Synthetic upload failure',status:503});}
+        return send({id:frame.id,result:{id:'11111111-2222-4333-8444-'+String(uploads.length).padStart(12,'0'),mime:'image/png'}});
+      }
+      if(frame.path==='/api/threads/fixture/draft'){
+        if(frame.body)savedDrafts.push(frame.body);
+        return send({id:frame.id,result:{draft:frame.body?{...frame.body,revision:'saved',nativeSync:'unavailable'}:null}});
+      }
       if(frame.path==='/api/threads/fixture/send'){
+        sent.push(frame.body);
         rows=[...rows,{id:'editor-'+frame.body.requestId,clientUserMessageId:frame.body.requestId,source:'editor',input:[{type:'text',text:frame.body.text}]}];
         await push();return send({id:frame.id,result:{status:'queued',queuedId:frame.body.requestId,source:'native'}});
       }
@@ -92,4 +104,34 @@ try{
   activeTurn=null;await push();await websiteCard.getByRole('button',{name:'Send now',exact:true}).click();await page.getByText('Response started.',{exact:true}).waitFor();assert.equal(actions.at(-1).action,'start');
   assert.equal(await card.locator('button').count(),4);assert.equal(await card.getByRole('button',{name:'Edit message',exact:true,includeHidden:true}).isDisabled(),true);assert.equal(sockets,1);assert.equal(requests.filter(p=>p.endsWith('/queue')).length,0);assert.deepEqual(errors,[]);
   console.log('PASS iPhone 13 Pro unified queue controls, origin-neutral waiting labels, photos, revision-aware edit/priority and disabled controls during reconnection; one encrypted socket, zero HTTP control requests');
+  await page.locator('#message').fill('Clipboard caption');await page.locator('#message').focus();
+  if(!process.argv.includes('--webkit')){
+    await context.grantPermissions(['clipboard-read','clipboard-write'],{origin});
+    await page.evaluate(()=>navigator.clipboard.writeText(' plus text'));
+    await page.keyboard.press('Control+V');
+    await page.waitForFunction(()=>document.getElementById('message').value==='Clipboard caption plus text');
+    await page.evaluate(async()=>{const blob=await(await fetch('/api/threads/fixture/media/photo')).blob();await navigator.clipboard.write([new ClipboardItem({'image/png':blob})]);});
+    await page.keyboard.press('Control+V');
+  }else{
+    assert.equal(await page.locator('#message').evaluate(node=>{const data=new DataTransfer();data.setData('text/plain','plain text');const event=new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data});node.dispatchEvent(event);return event.defaultPrevented;}),false,'Ordinary text paste stays native');
+    await page.locator('#message').evaluate(async node=>{const blob=await(await fetch('/api/threads/fixture/media/photo')).blob(),data=new DataTransfer();data.items.add(new File([blob],'clipboard.png',{type:'image/png'}));node.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data}));});
+  }
+  await page.waitForFunction(()=>document.getElementById('composer').dataset.imageCount==='1'&&document.getElementById('composer').dataset.uploading==='false');
+  assert.equal(await page.locator('#message').evaluate(node=>document.activeElement===node),true,'Pasting does not move focus');
+  const caption=await page.locator('#message').inputValue();assert.ok(caption.startsWith('Clipboard caption'));
+  await page.locator('#image-drafts img').evaluate(image=>image.decode());
+  await page.locator('#queue').click();await page.waitForFunction(()=>document.getElementById('message').value==='');
+  assert.equal(sent.at(-1).text,caption);assert.deepEqual(sent.at(-1).attachments,['11111111-2222-4333-8444-000000000001']);
+  assert.equal(await page.locator('#image-drafts img').count(),0);
+  await page.locator('#message').evaluate(async node=>{const blob=await(await fetch('/api/threads/fixture/media/photo')).blob(),data=new DataTransfer();for(let n=0;n<5;n++)data.items.add(new File([blob],'paste-'+n+'.png',{type:'image/png'}));node.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data}));});
+  await page.getByText('Attach up to four images.',{exact:true}).waitFor();
+  assert.equal(await page.locator('#image-drafts img').count(),4);
+  await page.locator('#image-drafts button').first().click();rejectUpload=true;
+  await page.locator('#message').evaluate(async node=>{const blob=await(await fetch('/api/threads/fixture/media/photo')).blob(),data=new DataTransfer();data.items.add(new File([blob],'failure.png',{type:'image/png'}));node.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data}));});
+  await page.getByText('Synthetic upload failure',{exact:true}).waitFor();
+  assert.equal(await page.locator('#image-drafts img').count(),3,'An upload failure keeps the other images');
+  await page.locator('#back').click();await page.locator('#chat').waitFor({state:'hidden'});
+  assert.equal(savedDrafts.at(-1).attachments.length,3,'Clipboard-only draft edits are persisted on departure');
+  assert.equal(sockets,1);assert.equal(requests.filter(p=>p==='/api/uploads').length,0);assert.deepEqual(errors,[]);
+  console.log('PASS Clipboard images preserve text and focus, upload binary data through the encrypted socket, reach the send payload, respect four-image limits, retain other images on failure, and save image-only drafts. Chromium also exercises actual Ctrl+V.');
 }finally{await browser.close();}

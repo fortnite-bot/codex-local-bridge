@@ -25,6 +25,8 @@ Already using the PowerShell/source-managed version? Keep the existing installat
 
 Open the saved private link and choose a conversation. **Send** starts a response; **Queue** adds the next instruction; **Steer** changes a running response when available; **Stop** interrupts it. Questions and approvals appear in the same view. VS Code remains your main editor.
 
+To attach an image, copy an image or screenshot and paste into the message box with **Ctrl+V** (**⌘V** on Mac). The preview appears beside your draft; you can remove it before sending. The photo picker remains available. Attach up to four images per message.
+
 Bridge runs in your browser, outside the official ChatGPT app. Clearing browser storage requires pairing again. Keep the private link and paired devices protected.
 
 For help, open the PC app's Health screen or see [troubleshooting](OPERATIONS.md#troubleshooting). [Source setup](SOURCE-SETUP.md) and [contributor checks](../CONTRIBUTING.md) are separate developer instructions.
