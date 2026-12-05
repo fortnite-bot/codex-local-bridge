@@ -12,6 +12,22 @@ const revision=json=>crypto.createHash('sha256').update(json).digest('hex');
 // same-process handoff retains only the verified native objects; inspector
 // handles and the full-heap query are released before any queue control runs.
 class NativeQueueHost {
+  async reviewSnapshot(threadId) {
+    return this.withNative(native => ({review:require('./native-review.cjs').readNativeReview(native,threadId)}));
+  }
+  async confirmReview(request) {
+    return this.withNative(native => {
+      const contract=require('./native-review.cjs'),current=contract.readNativeReview(native,request.threadId);
+      if(request.acknowledged!==true||!current?.canContinue||current.turnId!==request.turnId||current.revision!==request.revision)throw error('The native review changed. Read the current findings again.','native_queue_conflict');
+      const key=request.threadId+':'+request.revision;
+      this.reviewDecisions??=new Set();
+      if(this.reviewDecisions.has(key))throw error('This review decision was already submitted. Check the chat before retrying.','delivery_unknown',502);
+      // Retain uncertain decisions too. A timeout is not permission to submit
+      // the same human decision again under a fresh browser request identity.
+      this.reviewDecisions.add(key);
+      return contract.continueNativeReview(native,request);
+    },{mutating:true});
+  }
   constructor({queuePath,SessionClass,timeoutMs=30000,loadImages}){
     if(typeof queuePath!=='string'||!path.isAbsolute(queuePath)||path.basename(queuePath)!=='queued-follow-ups.json')throw error('Invalid native queue profile.');
     this.queuePath=path.resolve(queuePath).replaceAll('\\','/').toLowerCase();this.discovery=new NativeDiscovery({queuePath:this.queuePath,SessionClass,timeoutMs});this.timeoutMs=timeoutMs;this.loadImages=loadImages;this.admissionTail=null;

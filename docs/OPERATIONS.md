@@ -6,9 +6,13 @@ Use this guide to diagnose a local installation, update it safely, manage its da
 
 Choose **Plan mode** from the composer's **+** menu to research and prepare before implementation. The Plan chip turns the mode off. A completed current plan offers **Yes, implement this plan**; this starts a normal turn with “Please implement the plan.” You can instead describe changes in the composer. New-chat setup also offers Plan mode.
 
-A native **Chat paused as a precaution** notice requires reviewing the flagged findings in Codex. It is a safety review, not Plan mode or an ordinary queue pause. Bridge does not disable that review or acknowledge it on your behalf. Review its findings in the native app before explicitly continuing; other chats can keep working.
+A native **Chat paused as a precaution** notice requires reviewing the flagged findings. It is a safety review, not Plan mode or an ordinary queue pause.
 
-When the latest native turn reports this safety pause, Bridge shows **Review required**, keeps your draft, and disables the composer’s Send/Steer and header Resume goal controls. Choose **Review findings** in Bridge to read the detailed explanation when the backend supplies it. If it does not, the dialog explains that the findings must be viewed in the native app. Bridge does not offer remote continuation. This notice updates from the live turn stream and on reopening the chat; an open dialog also updates if the review changes. The notice clears when a subsequent native turn replaces the paused turn. These browser controls are a presentation aid, not a replacement for the native safety enforcement.
+Open the affected chat in Bridge. Its **Review findings** dialog opens once for the current review and reads the actual explanation from the connected native editor. Read the findings, then either choose **Keep paused**, or check the acknowledgment and choose **Continue chat**. Nothing is acknowledged automatically. Your draft is retained.
+
+Continuation uses the original editor's native turn entry point and server-issued review context. Bridge checks the chat, failed turn and findings revision again before submitting your explicit decision. Changed findings require a fresh review. The signed decision uses the existing encrypted connection and durable receipt journal; an uncertain result is not automatically repeated. No permissions are changed and the writer remains in VS Code.
+
+A supported, unambiguous companion connection and complete native findings are required. If the editor does not expose a current review or continuation capability, Bridge keeps the chat paused and explains the unavailable connection. Refreshing the review only reads state; it does not continue work.
 
 ## Identify the running installation
 

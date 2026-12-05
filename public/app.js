@@ -18,7 +18,7 @@ import { closeComposerOptions, renderComposer, wireComposer, wireUsage } from '.
 
 const $ = id => document.getElementById(id);
 let state = { threadId: null, detail: null, threads: [], nextCursor: null, status: null, historyCursor: null };
-const updateNativeReview = installNativeReview(() => state.detail);
+const updateNativeReview = installNativeReview(() => state.detail,api,refreshDetail);
 let socket, fallback, reconnectTimer, searchTimer, busy = false, noticeTimer, renderFrame;
 let viewGeneration = 0, loadingHistory = false, historyPaged = false, threadListVersion = 0;
 const dirtyItems = new Set();

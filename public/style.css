@@ -4,3 +4,5 @@
 .device-fingerprint,#device-list code{overflow-wrap:anywhere}#devices-dialog .dialog-actions{flex-wrap:wrap}
 
 aside footer{flex-wrap:wrap;justify-content:flex-start}
+
+#native-review-dialog{max-height:calc(100dvh - 32px);overflow-y:auto}#native-review-dialog label{display:flex;align-items:flex-start;gap:10px;font-size:14px;line-height:1.5}#native-review-ack{width:auto;flex:none;margin-top:4px}#native-review-dialog .dialog-actions{flex-wrap:wrap}

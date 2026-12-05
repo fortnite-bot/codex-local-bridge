@@ -325,6 +325,13 @@ async function dispatchAction(req, method, url, getBody) {
     return details;
   }
   const transcriptRoute=/^\/api\/threads\/([a-zA-Z0-9_-]+)\/transcript$/.exec(url.pathname);
+  const reviewRoute=/^\/api\/threads\/([a-zA-Z0-9_-]+)\/review$/.exec(url.pathname);
+  if(reviewRoute&&method==='GET')return service.readReview(reviewRoute[1]);
+  if(reviewRoute&&method==='POST'){
+    const b=await getBody();
+    if(Object.keys(b).some(k=>!['requestId','turnId','revision','acknowledged'].includes(k)))throw new HttpError(400,'Unexpected native review input.');
+    return journal.run(b.requestId,'native-review:'+reviewRoute[1],b,()=>service.confirmReview(reviewRoute[1],b),clientSurface(req));
+  }
   if(transcriptRoute&&method==='GET'){const revision=nextRevision();return {...await service.transcript(transcriptRoute[1],url.searchParams.get('cursor')),revision,streamId};}
   const draftRoute=/^\/api\/threads\/([a-zA-Z0-9_-]+)\/draft$/.exec(url.pathname);
   if(draftRoute && ['GET','POST'].includes(method)){

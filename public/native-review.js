@@ -11,23 +11,54 @@ export function nativeReview(turns) {
   };
 }
 
-export function installNativeReview(getDetail) {
-  const dialog = document.getElementById('native-review-dialog');
-  const findings = document.getElementById('native-review-findings');
-  const message = document.getElementById('native-review-help');
-  const open = document.getElementById('review-findings');
-  function update() {
-    const review = nativeReview(getDetail()?.turns);
-    // Findings are untrusted text, never HTML or executable Markdown.
-    findings.textContent = review?.explanation || '';
-    findings.hidden = !review?.explanation;
-    message.textContent = !review
-      ? 'This review is no longer current. Close this dialog and check the latest chat state.'
-      : review.explanation
-      ? 'These are the findings supplied by Codex. Continuing still requires explicit review in the native app.'
-      : 'Codex has not supplied the detailed findings to Bridge for this chat. Open this chat in the native app and choose Review findings. Bridge cannot confirm a review it cannot display.';
+export function installNativeReview(getDetail, api, refresh) {
+  const byId = id => document.getElementById(id);
+  const dialog = byId('native-review-dialog'), findings = byId('native-review-findings');
+  const message = byId('native-review-help'), acknowledgment = byId('native-review-ack');
+  const confirm = byId('continue-native-review'), open = byId('review-findings');
+  const shown = new Set();
+  let key = '', generation = 0, review = null, loading = false, sending = false;
+  const currentKey = () => { const d = getDetail(); const r = nativeReview(d?.turns); return r ? d.thread.id + ':' + r.turnId : ''; };
+  function controls() { acknowledgment.disabled = loading || sending || !review?.canContinue; confirm.disabled = loading || sending || !review?.canContinue || !acknowledgment.checked || key !== currentKey(); }
+  async function load() {
+    const mine = ++generation, detail = getDetail(), expected = key;
+    review = null; acknowledgment.checked = false; findings.textContent = ''; loading = true;
+    message.textContent = 'Loading the native review…'; controls();
+    try {
+      const result = await api('/api/threads/' + detail.thread.id + '/review');
+      if (mine !== generation || expected !== currentKey()) return;
+      review = result.review;
+      if (review?.turnId !== nativeReview(getDetail()?.turns)?.turnId) review = null;
+      findings.textContent = review?.explanation || '';
+      message.textContent = !review ? 'The native review could not be read. The chat stays paused. Keep it open in its original editor and try again.' : review.canContinue ? 'Read the complete findings, then decide whether it is safe to continue this chat.' : 'You can read these findings, but this native connection cannot confirm continuation. The chat stays paused.';
+    } catch (error) { if (mine === generation) message.textContent = error.message; }
+    finally { if (mine === generation) { loading = false; controls(); } }
   }
-  open.onclick = () => { update(); dialog.showModal(); };
-  document.getElementById('close-native-review').onclick = () => dialog.close();
-  return () => { if (dialog.open) update(); };
+  function show() { if (!currentKey()) return; if (!dialog.open) dialog.showModal(); void load(); }
+  open.onclick = show;
+  byId('close-native-review').onclick = () => dialog.close();
+  byId('refresh-native-review').onclick = show;
+  acknowledgment.onchange = controls;
+  dialog.addEventListener('close', () => { generation++; loading = false; acknowledgment.checked = false; controls(); });
+  confirm.onclick = async () => {
+    if (confirm.disabled) return;
+    const selected = review, threadId = getDetail().thread.id;
+    sending = true; controls();
+    message.textContent = 'Confirming your decision in Codex…';
+    try {
+      const result = await api('/api/threads/' + threadId + '/review', {requestId:crypto.randomUUID(),turnId:selected.turnId,revision:selected.revision,acknowledged:true});
+      if (result.status !== 'continued') throw Error('Native continuation was not confirmed. Check the chat before retrying.');
+      dialog.close(); await refresh();
+    } catch (error) {
+      review = null; acknowledgment.checked = false;
+      message.textContent = error.message + ' The decision will not be automatically repeated. Refresh the review before taking any further action.';
+    } finally { sending = false; controls(); }
+  };
+  return () => {
+    const next = currentKey();
+    if (next === key) return;
+    key = next; generation++; review = null; loading = false; acknowledgment.checked = false; controls();
+    if (dialog.open) { findings.textContent = ''; message.textContent = 'This review is no longer current. Close this dialog and check the latest chat state.'; }
+    if (next && !shown.has(next)) { shown.add(next); show(); }
+  };
 }

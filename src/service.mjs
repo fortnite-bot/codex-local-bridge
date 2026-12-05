@@ -21,6 +21,7 @@ import { ThreadStatus } from './thread-status.mjs';
 import fs from 'node:fs/promises';
 import { nativeFallbackInput } from './native-fallback-input.mjs';
 import { queueControls, inputRevision, editableQueueText } from './queue-controls.mjs';
+import { nativeReviewOwner, validateReviewRequest } from './native-review.mjs';
 
 const textInput = (text) => [{ type: 'text', text, text_elements: [] }];
 export function limitOutput(value) {
@@ -33,6 +34,29 @@ export function limitOutput(value) {
 }
 
 export class BridgeService extends EventEmitter {
+  async readReview(id) {
+    checkId(id);
+    const owner = await nativeReviewOwner(this.editorHosts, id);
+    return { review: owner?.review || null };
+  }
+  async confirmReview(id, body) {
+    const request = {
+      threadId: id,
+      turnId: body.turnId,
+      revision: body.revision,
+      acknowledged: body.acknowledged
+    };
+    validateReviewRequest(request);
+    const owner = await nativeReviewOwner(this.editorHosts, id);
+    if (
+      !owner ||
+      !owner.review.canContinue ||
+      owner.review.turnId !== request.turnId ||
+      owner.review.revision !== request.revision
+    )
+      throw new HttpError(409, 'The native review changed. Read the current findings again.');
+    return this.editorHosts.request(owner.file, 'confirmReview', request);
+  }
   constructor(
     rpc,
     config,
