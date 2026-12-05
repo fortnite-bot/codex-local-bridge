@@ -49,7 +49,11 @@ export class ComposerDrafts {
   async leave(requestId) {
     const session = this.current;
     if (!session) return;
-    if (session.saving) return session.saving;
+    if (session.saving) {
+      await session.saving;
+      if (this.current !== session || !session.edits) return;
+      return this.leave(requestId);
+    }
     const content = this.capture();
     this.kept.set(session.threadId, {
       ...content,
@@ -68,8 +72,11 @@ export class ComposerDrafts {
         });
         session.expectedRevision = value.draft?.revision ?? session.expectedRevision;
         session.nativeRevision = value.nativeDraft?.revision ?? null;
-        this.kept.set(session.threadId, { ...content, pending: false });
-        if (value.draft?.nativeSync !== 'synced')
+        // A background save may finish after typing has resumed. Keep the
+        // newer edit pending; never restore the older saved snapshot over it.
+        const newer = this.current === session && session.edits > 0;
+        this.kept.set(session.threadId, { ...(newer ? this.capture() : content), pending: newer });
+        if (this.current === session && !newer && value.draft?.nativeSync !== 'synced')
           this.notice(
             value.draft?.nativeSync === 'conflict'
               ? 'Draft saved in Bridge. VS Code has a newer edit; it was kept.'

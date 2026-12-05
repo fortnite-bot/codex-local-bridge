@@ -411,6 +411,34 @@ test('overlapping departures serialize one draft save, and a newer server draft 
   assert.equal(value.text, 'New remote edit');
 });
 
+test('typing during a background save stays pending and departure saves the newer edit', async () => {
+  let value = {text:'',attachments:[]}, release;
+  const writes=[], notices=[];
+  const drafts=new ComposerDrafts({
+    api:async (_url,body)=>{
+      if(!body)return {draft:null};
+      writes.push(body);
+      if(writes.length===1)return new Promise(resolve=>{release=resolve;});
+      return {draft:{revision:'two',nativeSync:'unavailable'}};
+    },
+    capture:()=>({...value}),restore:next=>{value=next;},notice:message=>notices.push(message)
+  });
+  drafts.prepare('thread');await drafts.open('thread');
+  value={text:'Before',attachments:[]};drafts.touch();
+  const background=drafts.leave('background');
+  value={text:'Before and after',attachments:[]};drafts.touch();
+  const departure=drafts.leave('departure');
+  release({draft:{revision:'one',nativeSync:'unavailable'}});
+  await Promise.all([background,departure]);
+  assert.deepEqual(writes.map(row=>[row.requestId,row.text,row.expectedRevision]),[
+    ['background','Before',null],['departure','Before and after','one']
+  ]);
+  assert.equal(value.text,'Before and after');
+  assert.equal(drafts.kept.get('thread').text,'Before and after');
+  assert.equal(drafts.kept.get('thread').pending,false);
+  assert.equal(notices.length,1,'An outdated background save does not announce over newer typing');
+});
+
 test('safe child image projection retains the original media only on the server', (t) => {
   const rpc = new EventEmitter(),
     service = new BridgeService(rpc, { workspaces: [] });

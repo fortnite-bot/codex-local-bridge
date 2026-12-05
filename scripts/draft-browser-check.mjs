@@ -22,6 +22,8 @@ try{
   const page=await context.newPage(),errors=[],requests=[],scheduled=[];let send,sockets=0,revision=0,activeTurn=null;
   const scheduleRows=()=>scheduled.map((body,index)=>({...body,id:'scheduled_'+index,status:'scheduled',threadTitle:'Synthetic schedule',createdAt:new Date().toISOString(),dueAt:new Date().toISOString()}));
   let reset=Math.floor(Date.now()/1000)+3600,usageAvailable=true;
+  let savedDraft=null,holdDraftSave=false,releaseDraftSave;
+  const draftWrites=[];
   page.on('pageerror',error=>errors.push(error.message));
   const thread={id:'fixture',name:'Draft integration fixture',cwd:'fixture'},detail=()=>({thread,controlled:true,activeTurn,goal:null,items:[],approvals:[],turns:[],queue:{data:[],nextCursor:null},nativeDraft:mirror.read('fixture')});
   const push=()=>send?.({event:{method:'bridge/threadSnapshot',streamId:'fixture',revision:++revision,params:{threadId:'fixture',detail:detail()}}});
@@ -47,6 +49,14 @@ try{
       if(frame.path==='/api/usage')return send({id:frame.id,result:{windows:usageAvailable?[{remainingPercent:0,resetsAt:reset}]:[]}});
       if(frame.path==='/api/schedules'&&frame.body){scheduled.push(frame.body);return send({id:frame.id,result:{status:'scheduled'}});}
       if(frame.path.startsWith('/api/schedules'))return send({id:frame.id,result:{data:scheduleRows()}});
+      if(frame.path==='/api/threads/fixture/draft'){
+        if(frame.body){
+          draftWrites.push(frame.body);
+          if(holdDraftSave)await new Promise(resolve=>{releaseDraftSave=resolve;});
+          savedDraft={text:frame.body.text,attachments:frame.body.attachments,revision:'draft_'+draftWrites.length,nativeSync:'unavailable'};
+        }
+        return send({id:frame.id,result:{draft:savedDraft,nativeDraft:mirror.read('fixture'),nativeWritable:false}});
+      }
       if(frame.path.startsWith('/api/threads/fixture'))return send({id:frame.id,result:detail()});
       return send({id:frame.id,result:{data:frame.path.startsWith('/api/threads?')?[thread]:[]}});
     });
@@ -65,6 +75,31 @@ try{
   await page.locator('#message').fill('Keep my phone edit');const reads=requests.length;
   write('Native draft two');await page.waitForFunction(()=>document.getElementById('native-draft-text').textContent==='Native draft two');
   assert.equal(await page.locator('#message').inputValue(),'Keep my phone edit');
+  // A slow background save must not make the composer inert when the user
+  // comes back. Native snapshots must not replace the field or its selection.
+  holdDraftSave=true;
+  await page.locator('#message').focus();
+  await page.evaluate(()=>{Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'));});
+  await page.waitForFunction(()=>document.getElementById('message').value==='Keep my phone edit');
+  for(let end=Date.now()+5000;!releaseDraftSave&&Date.now()<end;)await new Promise(resolve=>setTimeout(resolve,10));
+  assert.ok(releaseDraftSave,'Background save reached the encrypted channel');
+  await page.evaluate(()=>{delete document.hidden;document.dispatchEvent(new Event('visibilitychange'));});
+  assert.equal(await page.locator('#composer').evaluate(node=>node.inert),false,'Background draft saves must not disable typing');
+  await page.locator('#message').focus();await page.locator('#message').evaluate(node=>node.setSelectionRange(node.value.length,node.value.length));
+  await page.keyboard.type(' while saving');push();
+  assert.equal(await page.locator('#message').evaluate(node=>document.activeElement===node),true);
+  releaseDraftSave();holdDraftSave=false;
+  await page.waitForTimeout(100);
+  await page.keyboard.type(' still typing');
+  assert.equal(await page.locator('#message').inputValue(),'Keep my phone edit while saving still typing');
+  assert.equal(await page.locator('#message').evaluate(node=>document.activeElement===node&&node.selectionStart===node.value.length),true);
+  await page.locator('#back').click();
+  await page.locator('#chat').waitFor({state:'hidden'});
+  assert.equal(draftWrites.at(-1).text,'Keep my phone edit while saving still typing','Departure saves the newer text, not the earlier background snapshot');
+  await page.locator('#threads button').first().click();
+  await page.waitForFunction(()=>document.getElementById('message').value==='Keep my phone edit while saving still typing');
+  console.log('PASS Slow background draft saves and live snapshots preserve focus, selection and subsequent typing; navigation persists the latest edit.');
+  await page.locator('#message').fill('Keep my phone edit');
   await page.getByRole('button',{name:'Use text on phone'}).click();assert.equal(await page.locator('#message').inputValue(),'Keep my phone edit');
   write('');await page.locator('#native-draft').waitFor({state:'hidden'});
   assert.equal(requests.length,reads);assert.equal(sockets,1);assert.deepEqual(errors,[]);

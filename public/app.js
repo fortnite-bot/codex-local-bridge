@@ -109,7 +109,7 @@ $('message').addEventListener('input',()=>composerDrafts.touch());
 $('composer').addEventListener('submit',()=>composerDrafts.touch());
 $('image-files').addEventListener('change',()=>composerDrafts.touch());
 $('image-drafts').addEventListener('click',()=>composerDrafts.touch());
-async function leaveDraft(){const form=$('composer');form.inert=true;try{await composerDrafts.leave(id());}finally{form.inert=false;}}
+async function leaveDraft({navigating=false}={}){const form=$('composer');if(navigating)form.inert=true;try{await composerDrafts.leave(id());}finally{if(navigating)form.inert=false;}}
 async function api(url, data, proofRetried=false) {
   if (socket?.ready && !['/api/login','/api/logout','/api/connect'].includes(url)) {
     try {
@@ -393,7 +393,7 @@ async function loadHistory() {
   }
 }
 async function openThread(threadId) {
-  const opening=++navigation;await leaveDraft();if(opening!==navigation)return;
+  const opening=++navigation;await leaveDraft({navigating:true});if(opening!==navigation)return;
   childChats.reset();
   olderBacklog=[];
   attachments.restore([]);
@@ -414,7 +414,7 @@ async function openThread(threadId) {
   if (socket?.ready || fallback) refreshSchedules().catch(() => {});
 }
 $('back').onclick = async () => {
-  const leaving=++navigation;await leaveDraft();if(leaving!==navigation)return;composerDrafts.current=null;childChats.reset();
+  const leaving=++navigation;await leaveDraft({navigating:true});if(leaving!==navigation)return;composerDrafts.current=null;childChats.reset();
   homeAttention.stayHome();state.threadId=null;state.detail=null;viewGeneration++;pendingRequests.clear();
   $('app').classList.remove('chat-open');$('chat').hidden=true;$('empty').hidden=false;history.replaceState(null,'','/');
   homeAttention.render(true);if(socket?.ready)subscribe();else if(fallback)startFallback();refreshThreads().catch(()=>{});
@@ -779,6 +779,7 @@ if (fragment.has('token')) {
 } else boot();
 if('serviceWorker' in navigator){
   navigator.serviceWorker.register('/sw.js',{updateViaCache:'none'}).then(registration=>{
+    if(!registration)return;
     document.addEventListener('visibilitychange',()=>{if(!document.hidden)registration.update().catch(()=>{});});
   }).catch(()=>{});
 }
