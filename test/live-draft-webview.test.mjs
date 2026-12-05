@@ -316,3 +316,53 @@ test('an unsupported existing native document is refused before a challenge with
   assert.equal(view.options, options);
   assert.equal(view.sent.length, 0);
 });
+
+test('unknown malformed adapter markup is preserved without deleting text or reconstructing executable tags', async (t) => {
+  const { host } = resourceFixture(),
+    view = new Webview();
+  t.after(() => host.close());
+  host.instrument(view);
+  const roots = view.options;
+  const raw =
+    '<html><head><scr<script data-codex-phone-control-draft="1">discard</script>ipt>unexpected()</script></head><body>Native UI</body></html>';
+  view.html = raw;
+  assert.equal(view.html, raw);
+  assert.equal(view.options, roots);
+  assert.equal(host.views.get(view).unavailable, true);
+  await assert.rejects(host.request(view, 'snapshot'), /unavailable/);
+});
+
+test('only the current exact generated document can be unwrapped, and stale outputs stay byte-identical and unavailable', async (t) => {
+  const { host, provider } = resourceFixture(),
+    view = new Webview();
+  t.after(() => host.close());
+  host.install();
+  await provider.initializeWebview(view);
+  const previous = view.html;
+  view.html = previous;
+  const current = view.html;
+  assert.notEqual(current, previous);
+  assert.equal(host.views.get(view).unavailable, false);
+  assert.equal((current.match(/data-codex-phone-control-draft="1"/g) || []).length, 1);
+  view.html = previous;
+  assert.equal(view.html, previous);
+  assert.equal(host.views.get(view).unavailable, true);
+  await assert.rejects(host.request(view, 'snapshot'), /unavailable/);
+});
+
+test('late bootstrap refuses unknown adapter markup without changing native HTML or options', async (t) => {
+  const { host } = resourceFixture(),
+    view = new Webview();
+  t.after(() => host.close());
+  view.value = resourceHtml.replace(
+    '</head>',
+    '<script data-codex-phone-control-context="1" src="unknown.js"></script></head>'
+  );
+  const before = view.html,
+    options = view.options;
+  await assert.rejects(host.bootstrapExisting(view), /unavailable/);
+  assert.equal(view.html, before);
+  assert.equal(view.options, options);
+  assert.equal(view.sent.length, 0);
+  assert.equal(host.views.get(view).unavailable, true);
+});

@@ -1,15 +1,18 @@
 const crypto = require('node:crypto');
 const { selectNativeResourceEntry } = require('./native-resource-entry.cjs');
-const stripAdapterScripts = (html) =>
-  html.replace(
-    /<script\b(?=[^>]*data-codex-phone-control-(?:draft|context|resource)=["']1["'])[^>]*>[\s\S]*?<\/script>/gi,
-    ''
-  );
 
 const unavailable = () =>
   Object.assign(Error('The live composer adapter is unavailable.'), {
     code: 'native_draft_unavailable'
   });
+// Recognize only the complete most recent document generated for this view.
+// Never remove markup from an arbitrary input: deletion can reconstruct tags.
+function nativeDocument(record, html) {
+  if (typeof html !== 'string') throw unavailable();
+  if (html === record.generatedHTML) return record.nativeHTML;
+  if (/data-codex-phone-control-(?:draft|context|resource)\b/i.test(html)) throw unavailable();
+  return html;
+}
 const attr = (value) =>
   String(value).replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
 
@@ -137,9 +140,10 @@ class LiveDraftWebviews {
         record.epoch = crypto.randomUUID();
         record.resource = null;
         record.unavailable = false;
-        const clean = typeof html === 'string' ? stripAdapterScripts(html) : html;
-        let transformed = clean;
+        let clean = html,
+          transformed = html;
         try {
+          clean = nativeDocument(record, html);
           if (
             typeof clean !== 'string' ||
             !/<head(?:\s[^>]*)?>/i.test(clean) ||
@@ -201,7 +205,10 @@ class LiveDraftWebviews {
         }
         // Preserve the native CSP. A blocked adapter is unavailable, rather
         // than broadening script-src or replacing native code.
-        return descriptor.set.call(webview, transformed);
+        const result = descriptor.set.call(webview, transformed);
+        record.nativeHTML = record.unavailable ? undefined : clean;
+        record.generatedHTML = record.unavailable ? undefined : transformed;
+        return result;
       }
     });
     record.installed = Object.getOwnPropertyDescriptor(webview, 'html');
@@ -214,7 +221,7 @@ class LiveDraftWebviews {
     try {
       record.resource = this.resourceInfo(
         webview,
-        stripAdapterScripts(record.descriptor.get.call(webview))
+        nativeDocument(record, record.descriptor.get.call(webview))
       );
       record.unavailable = false;
     } catch {
