@@ -125,7 +125,7 @@ class NativeQueueHost {
   }
   async snapshot(threadId){
     if(!validId(threadId))throw error('Invalid chat ID.','invalid_native_queue_operation',400);
-    return this.withNative(async native=>{await native.coordinator.executionReady;const json=await this.readRows(native,threadId),rows=JSON.parse(json);if(rows.some(row=>!row||!validId(row.id)||typeof row.text!=='string')||new Set(rows.map(row=>row.id)).size!==rows.length)throw error('The native queue format changed.');return {queueEditingVersion,protectedUploadsVersion:1,...(this.serverInterface(native)?{serverQueueVersion:1}:{}),...(this.dispatchInterface(native)?{nativeDispatchVersion:1}:{}),...(this.admissionInterface(native)?{nativeAdmissionVersion:2}:{}),revision:revision(json),ids:rows.map(row=>row.id),count:rows.length};});
+    return this.withNative(async native=>{if(threadId!=='bridge_queue_capabilities')await native.coordinator.executionReady;const json=await this.readRows(native,threadId),rows=JSON.parse(json);if(rows.some(row=>!row||!validId(row.id)||typeof row.text!=='string')||new Set(rows.map(row=>row.id)).size!==rows.length)throw error('The native queue format changed.');return {queueEditingVersion,protectedUploadsVersion:1,...(this.serverInterface(native)?{serverQueueVersion:1}:{}),...(this.dispatchInterface(native)?{nativeDispatchVersion:1}:{}),...(this.admissionInterface(native)?{nativeAdmissionVersion:2}:{}),revision:revision(json),ids:rows.map(row=>row.id),count:rows.length};});
   }
   dispatchInterface(native){
     this.validate(native);const {manager,coordinator}=native,execution=coordinator.execution;
@@ -252,6 +252,7 @@ class NativeQueueHost {
   async mutate(request){
     validateQueueRequest(request);
     return this.withNative(async native=>{
+      await native.coordinator.executionReady;
       const json=await this.readRows(native,request.threadId);
       if(revision(json)!==request.expectedRevision)throw error('The queue changed in VS Code. Refresh it before editing.','native_queue_conflict');
       const {expectedRevision,...operation}=request;operation.expectedJson=json;

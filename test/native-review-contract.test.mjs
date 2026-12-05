@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import review from '../editor-owner/native-review.cjs';
 import {nativeReviewOwner,validateReviewRequest,validReviewReply} from '../src/native-review.mjs';
+import {NativeQueueHost} from '../editor-owner/native-queue-host.cjs';
+import path from 'node:path';
+import os from 'node:os';
 function fixture() {
   const turn = {turnId:'blocked',status:'failed',error:{codexErrorInfo:'misalignmentPolicyViolation',misalignment:{detailedExplanation:'Full synthetic findings',reviewTarget:'server-issued-target',steer:{message:'Native continuation context'}}}};
   const conversation = {resumeState:'resumed',turns:[turn]};
@@ -40,4 +43,16 @@ test('server review contract rejects browser supplied native context and ambiguo
   const hub={hosts:new Map([['1',{file:'one',writable:true,nativeReviewVersion:1}],['2',{file:'two',writable:true,nativeReviewVersion:1}]]),request:async()=>({review:r})};
   await assert.rejects(nativeReviewOwner(hub,'chat'),/More than one/);
   hub.request=async()=>{throw Error('Disconnected');};await assert.rejects(nativeReviewOwner(hub,'chat'),/could not be verified/);
+});
+test('capability discovery does not wait for queue initialization, while real queue access does',async()=>{
+  const host=new NativeQueueHost({queuePath:path.join(os.tmpdir(),'review-fixture','queued-follow-ups.json')});
+  let release;
+  const ready=new Promise(resolve=>{release=resolve;});
+  host.withNative=callback=>callback({coordinator:{executionReady:ready}});
+  host.readRows=async()=> '[]';host.serverInterface=()=>null;host.dispatchInterface=()=>null;host.admissionInterface=()=>null;
+  const capabilities=await host.snapshot('bridge_queue_capabilities');
+  assert.equal(capabilities.queueEditingVersion,2);
+  let read=false;const actual=host.snapshot('actual_chat').then(()=>{read=true;});
+  await new Promise(resolve=>setImmediate(resolve));assert.equal(read,false);
+  release();await actual;assert.equal(read,true);host.close();
 });
