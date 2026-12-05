@@ -1,62 +1,30 @@
-# Set up Codex Local Bridge
+# Set up phone access
 
-Set this up once on your Windows PC. After pairing, use the same private link from your phone while the PC is on. Setup currently uses PowerShell; there is no one-click installer download.
+Your PC runs Codex; your phone opens a private browser view. The PC must be on, signed in and connected.
 
-## Requirements
+## Before you start
 
-- Windows 10/11 with PowerShell and the .NET Framework C# compiler (Framework64 v4.0.30319).
-- Node.js 22.13 or later, Git, and Python 3.
-- Microsoft VS Code with the official Codex extension, signed in and working.
-- Tailscale on your PC and phone, with permission for the devices to connect.
+Use Windows 10/11 **x64**, with .NET Framework 4.8, standard Microsoft VS Code and the official Codex extension. Open Codex in VS Code and make sure it works. Install Tailscale on the PC and phone and connect both devices to the same tailnet.
 
-## Set up the PC
+The [Windows installer](https://github.com/fortnite-bot/codex-local-bridge/releases/tag/v0.5.0-alpha.1) is **unsigned and experimental**. Fresh-PC, reboot and physical-phone testing is still pending. Read the [supported scope](COMPATIBILITY.md) before relying on it for unattended work. Packaged setup needs no Git, Node, Python or terminal.
 
-Open PowerShell and download the project:
+## Install on the PC
 
-```powershell
-git clone https://github.com/fortnite-bot/codex-local-bridge.git
-cd codex-local-bridge
-npm ci
-```
+1. Download **CodexBridge-0.5.0-alpha.1-win-x64-Setup.exe** from that release. Use this repository's release assets; [release verification](RELEASE.md) explains the checksums and provenance. An unknown-publisher warning does not establish whether a download is trustworthy.
+2. Run setup. Select the detected VS Code/Codex installation and choose your workspace using the folder picker. Follow the official installation or sign-in guidance if a prerequisite is missing, then recheck.
+3. Choose whether Bridge should start at sign-in and keep the PC awake. Enable sign-in startup for unattended schedules. Battery keep-awake consumes power; the default is off. Windows lid and critical-battery actions remain in control.
+4. Check Tailscale. Setup preserves existing routes and asks you to choose another port if one is occupied. Complete any Tailscale approval yourself, then recheck.
+5. Scan the pairing QR on your phone. Keep Tailscale connected. Compare the browser key shown on the phone with the PC and approve that exact key.
+6. Review readiness, then open Bridge. Save the private address and use it whenever your PC is available.
 
-Replace both example paths below with your own absolute paths. The Codex executable normally lives under the installed official extension's `bin/windows-*` directory; use the build for your machine's architecture. The workspace is the folder you want Codex to work in.
+Open **Codex Bridge** from the Start menu for Start, Stop, settings, health, phone revocation or uninstall. Stopping Bridge stops its recovery loop and preserves native Codex sessions. Uninstall retains private data by default and preserves unrelated applications.
 
-```powershell
-node scripts/setup.mjs --codex 'C:\path\to\codex.exe' --workspace 'C:\path\to\workspace'
-.\Start-Bridge.ps1 -OpenBrowser
-```
+Already using the PowerShell/source-managed version? Keep the existing installation and follow [its upgrade instructions](OPERATIONS.md#upgrading-an-installation). Graphical setup refuses an existing legacy destination; it does not migrate or overwrite that data.
 
-For setup options, run `node scripts/setup.mjs --help`. Setup creates private configuration and credentials under `runtime/`, restricts file access, and compiles the local launcher. It retains existing configuration and credentials. It does not change your normal VS Code settings.
+## On your phone
 
-The Bridge should open in your browser. Once connected, select a chat to read it. Sending a message or approving a request performs real work under your Codex account.
+Open the saved private link and choose a conversation. **Send** starts a response; **Queue** adds the next instruction; **Steer** changes a running response when available; **Stop** interrupts it. Questions and approvals appear in the same view. VS Code remains your main editor.
 
-## Connect your phone
+Bridge runs in your browser, outside the official ChatGPT app. Clearing browser storage requires pairing again. Keep the private link and paired devices protected.
 
-Keep Tailscale connected on both devices, then run:
-
-```powershell
-.\Connect-Phone.ps1
-```
-
-Open the private address shown by the script, choose **Connect phone**, and scan the QR code. Keep the link and access code private: they grant control of your local Codex sessions.
-
-The script configures private Tailscale Serve on HTTPS port 8443 by default. `-HttpsPort` selects another unused port. It does not configure public Funnel access.
-
-## Background mode and your normal VS Code
-
-After initial setup, these commands install a managed copy at `%LOCALAPPDATA%\CodexBridge`, add sign-in recovery and shortcuts, and connect your normal editor:
-
-```powershell
-.\Install-Reliable-Bridge.ps1
-.\scripts\Install-Editor-Connection.ps1
-```
-
-Background mode keeps Windows awake, including on battery. The editor companion changes the global `chatgpt.cliExecutable` setting. Existing native sessions are not reloaded; new connections use the matching Codex executable. For a separate editor instead, use `Open-Bridge-VSCode.ps1`.
-
-Installing over an existing installation can replace the web process and migrate state. Finish or safely pause work and follow [the upgrade guide](OPERATIONS.md#upgrading-an-installation) first.
-
-## Everyday use
-
-Keep the PC on and connected. Open the paired private link on your phone and select a chat. VS Code stays your main editor. The Bridge runs in your phone browser, not inside the official ChatGPT app.
-
-For help, see [troubleshooting](OPERATIONS.md#troubleshooting), [configuration](CONFIGURATION.md), and [compatibility](COMPATIBILITY.md). Developer checks are in [Contributing](../CONTRIBUTING.md).
+For help, open the PC app's Health screen or see [troubleshooting](OPERATIONS.md#troubleshooting). [Source setup](SOURCE-SETUP.md) and [contributor checks](../CONTRIBUTING.md) are separate developer instructions.
