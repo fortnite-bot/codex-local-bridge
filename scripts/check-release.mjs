@@ -6,7 +6,7 @@ const allowedRoot = new Set(['README.md', '.prettierrc.json', '.editorconfig', '
 
 // Only this reviewed synthetic screenshot is distributable. A new capture needs
 // visual/privacy review and an explicit digest update; all other images stay blocked.
-const reviewedImages = new Map([['docs/images/queue-fixture.png', 'c2b1f76ac3f231dad8a8231cb61105dcdc90d6a982d84ee504609011272acfc0']]);
+const reviewedImages = new Map([['docs/images/queue-fixture.png', '213c2a7eaf1444042ce2127786608ae96ddfe429be1b749d347f5cc58dcd98ea']]);
 
 export function checkRelease(root = ROOT) {
   const files = projectFiles(root), errors = [];

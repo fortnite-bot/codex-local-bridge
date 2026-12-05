@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Rename the application to Codex Phone Control. Existing installation and pairing identifiers remain compatible.
+
 ## 0.5.0-alpha.1
 
 Experimental Windows application. Executables are unsigned; clean-machine, reboot and physical-phone acceptance remain unverified. Existing source-managed installations are not automatically migrated by graphical setup.

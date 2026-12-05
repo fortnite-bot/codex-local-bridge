@@ -96,11 +96,22 @@ class BridgeHostTools {
    }Print(new{ok=true});return 0;
   }
   if(action=="shortcut"||action=="shortcut-remove"){
-   string folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs),"Codex Bridge"),file=Path.Combine(folder,"Codex Bridge "+id.ToString().Substring(0,8)+".lnk"),target=Path.Combine(root,"Bridge.exe");
-   if(action=="shortcut-remove"&&!File.Exists(file)){Print(new{ok=true});return 0;}if(action=="shortcut")Directory.CreateDirectory(folder);
-   dynamic shell=Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));dynamic link=shell.CreateShortcut(file);
-   if(File.Exists(file)&&!Same((string)link.TargetPath,target)){if(action=="shortcut-remove"){Print(new{ok=true,retained=true});return 0;}throw new InvalidOperationException("Shortcut ownership changed.");}
-   if(action=="shortcut-remove")File.Delete(file);else{link.TargetPath=target;link.WorkingDirectory=root;link.Description="Codex Bridge settings, health and phone pairing";link.Save();}Print(new{ok=true});return 0;
+   string programs=Environment.GetFolderPath(Environment.SpecialFolder.Programs),suffix=" "+id.ToString().Substring(0,8)+".lnk",target=Path.Combine(root,"Bridge.exe");
+   string folder=Path.Combine(programs,"Codex Phone Control"),file=Path.Combine(folder,"Codex Phone Control"+suffix),legacy=Path.Combine(programs,"Codex Bridge","Codex Bridge"+suffix);
+   dynamic shell=Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
+   if(action=="shortcut"){
+    Directory.CreateDirectory(folder);dynamic link=shell.CreateShortcut(file);
+    if(File.Exists(file)&&!Same((string)link.TargetPath,target))throw new InvalidOperationException("Shortcut ownership changed.");
+    link.TargetPath=target;link.WorkingDirectory=root;link.Description="Codex Phone Control settings, health and phone pairing";link.Save();
+   }
+   bool retained=false;
+   // The old display name remains an upgrade/uninstall alias. Only remove a
+   // link after verifying its target is this exact installation's executable.
+   foreach(string candidate in action=="shortcut-remove"?new[]{file,legacy}:new[]{legacy}){
+    if(!File.Exists(candidate))continue;dynamic link=shell.CreateShortcut(candidate);
+    if(!Same((string)link.TargetPath,target)){retained=true;continue;}File.Delete(candidate);
+   }
+   Print(new{ok=true,retained=retained});return 0;
   }
   throw new ArgumentException();
  }catch(Exception error){Console.Error.WriteLine("The Windows operation could not be verified or completed. No unrelated resource was selected. ["+error.GetType().Name+"]");return 1;}}

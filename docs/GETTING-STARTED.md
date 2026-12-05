@@ -17,7 +17,7 @@ The [Windows installer](https://github.com/fortnite-bot/codex-local-bridge/relea
 5. Scan the pairing QR on your phone. Keep Tailscale connected. Compare the browser key shown on the phone with the PC and approve that exact key.
 6. Review readiness, then open Bridge. Save the private address and use it whenever your PC is available.
 
-Open **Codex Bridge** from the Start menu for Start, Stop, settings, health, phone revocation or uninstall. Stopping Bridge stops its recovery loop and preserves native Codex sessions. Uninstall retains private data by default and preserves unrelated applications.
+Open **Codex Phone Control** from the Start menu for Start, Stop, settings, health, phone revocation or uninstall. Stopping Codex Phone Control stops its recovery loop and preserves native Codex sessions. Uninstall retains private data by default and preserves unrelated applications.
 
 Already using the PowerShell/source-managed version? Keep the existing installation and follow [its upgrade instructions](OPERATIONS.md#upgrading-an-installation). Graphical setup refuses an existing legacy destination; it does not migrate or overwrite that data.
 
@@ -29,6 +29,6 @@ Ask Codex explicitly to use `bridge-supervisor` to start real subchats. Its team
 
 To attach an image, copy an image or screenshot and paste into the message box with **Ctrl+V** (**⌘V** on Mac). The preview appears beside your draft; you can remove it before sending. The photo picker remains available. Attach up to four images per message.
 
-Bridge runs in your browser, outside the official ChatGPT app. Clearing browser storage requires pairing again. Keep the private link and paired devices protected.
+Codex Phone Control runs in your browser, outside the official ChatGPT app. Clearing browser storage requires pairing again. Keep the private link and paired devices protected.
 
 For help, open the PC app's Health screen or see [troubleshooting](OPERATIONS.md#troubleshooting). [Source setup](SOURCE-SETUP.md) and [contributor checks](../CONTRIBUTING.md) are separate developer instructions.

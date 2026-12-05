@@ -71,7 +71,7 @@ const userDir = path.join(RUNTIME, 'vscode-data/User'); fs.mkdirSync(userDir, { 
 const settings = {
   'chatgpt.cliExecutable': path.join(ROOT, 'bin/codex-bridge.exe'),
   'chatgpt.openOnStartup': true, 'chatgpt.followUpQueueMode': 'steer',
-  'window.title': '${dirty}${activeEditorShort}${separator}Codex Bridge${separator}${appName}',
+  'window.title': '${dirty}${activeEditorShort}${separator}Codex Phone Control${separator}${appName}',
   'workbench.startupEditor': 'none', 'telemetry.telemetryLevel': 'off',
   'extensions.autoUpdate': false, 'update.mode': 'none'
 };

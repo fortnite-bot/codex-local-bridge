@@ -6,7 +6,7 @@ exports.activate=async function(context){
   // globalStorageUri is profile-specific. Do not copy a personal profile path
   // into source or change the native extension's executable/settings.
   const queuePath=path.join(path.dirname(context.globalStorageUri.fsPath),'openai.chatgpt','queued-follow-ups.json');
-  const output=vscode.window.createOutputChannel('Codex Bridge queue controls');context.subscriptions.push(output);
+  const output=vscode.window.createOutputChannel('Codex Phone Control queue controls');context.subscriptions.push(output);
   const client=new EditorHostClient({
     WebSocketClass:require(path.join(install,'node_modules','ws')),
     getConnection:async()=>{

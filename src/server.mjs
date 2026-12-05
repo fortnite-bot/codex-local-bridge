@@ -446,7 +446,7 @@ server.on('error', e => {
 server.listen(config.webPort, config.webHost, async () => {
   storageStartup.release();
   fs.writeFileSync(path.join(RUNTIME, 'bridge.json'), JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }), { mode: 0o600 });
-  console.log(`Codex Bridge listening on ${config.webHost}:${config.webPort}.`);
+  console.log(`Codex Phone Control listening on ${config.webHost}:${config.webPort}.`);
   if(restoreBlocked){backendError='Restored state requires delivery reconciliation. Automatic recovery is disabled.';console.error(backendError);return;}
   scheduler?.start();
   automaticMaintenance.start();

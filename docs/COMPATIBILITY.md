@@ -2,7 +2,7 @@
 
 Confirmed native queue failures retain their original message identity through fallback. Recovery re-arms existing accepted queues rather than adding the message again. Once handoff is confirmed and the failed copy still matches its original receipt fingerprint, Bridge removes that stale copy through the native coordinator using the current queue revision. Edited copies, uncertain sends and explicit Stop state are preserved. Automatic activation uses Queue start while idle, never Steer; a new explicit Queue can resume an earlier pause, but cannot override a later Stop.
 
-Codex Local Bridge supports Windows 10/11 with standard Microsoft VS Code and the official Codex extension. The phone interface runs in a browser; it is separate from the ChatGPT mobile app.
+Codex Phone Control supports Windows 10/11 with standard Microsoft VS Code and the official Codex extension. The phone interface runs in a browser; it is separate from the ChatGPT mobile app.
 
 The project is experimental. Codex's app-server protocol, the editor's launcher setting, and native queue/draft formats can change. Unsupported or ambiguous integrations disable affected controls. There is no exhaustive upstream version matrix or long-duration reliability guarantee.
 
@@ -107,3 +107,7 @@ Controls companion 1.5.4 adds a distinct native-review capability. It reads a co
 Native admission checks required history support before persisting a message. If that endpoint is unimplemented or initialization is still busy after a bounded pre-admission wait, Bridge accepts the original input through the existing server queue. It never uses this fallback after an uncertain native admission. One failed delivery does not disable unrelated edit, reorder or delete controls.
 
 Fallback retains a captured service tier only when it matches the original owner's known thread settings. Standard `default` and an explicitly reported unset tier are equivalent; missing settings are not treated as proof. Context checks run before a delivery receipt is opened. Historical receipts containing the exact former local context-validation refusal may be reconciled under their original fingerprint and request identity after current preflight succeeds. The correction is appended to the encrypted journal and carried into later receipts; transport uncertainties remain blocked. Older builds cannot read the added `rejected` receipt disposition, so do not downgrade a reconciled installation.
+
+## Existing installation identifiers
+
+Codex Phone Control was previously named Codex Local Bridge. Existing installation folders, executable names, extension IDs, private links, repository URLs and protocol identifiers retain their original names for compatibility. Existing shortcuts with the old name continue to work. A display-name change does not require pairing again or moving saved data.

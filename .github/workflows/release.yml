@@ -56,5 +56,5 @@ jobs:
           set -euo pipefail
           flags=()
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
-          gh release create "$GITHUB_REF_NAME" --verify-tag --draft "${flags[@]}" --title "Codex Local Bridge $GITHUB_REF_NAME" --notes-file dist/release-notes.md dist/*-source.zip dist/*-Setup.exe dist/windows-release.json dist/release-manifest.json dist/SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft "${flags[@]}" --title "Codex Phone Control $GITHUB_REF_NAME" --notes-file dist/release-notes.md dist/*-source.zip dist/*-Setup.exe dist/windows-release.json dist/release-manifest.json dist/SHA256SUMS
           gh release edit "$GITHUB_REF_NAME" --draft=false

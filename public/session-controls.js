@@ -206,7 +206,7 @@ export function sessionControls({ api, getDetail, refresh, notice, requestId, ar
         byId(id).disabled = !detail.controlled;
         byId(id).title = detail.controlled
           ? ''
-          : 'Connect this chat through Bridge to change its goal.';
+          : 'Connect this chat to change its goal.';
       }
     }
     const plan = detail?.settings?.collaborationMode?.mode === 'plan';

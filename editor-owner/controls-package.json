@@ -1,6 +1,6 @@
 {
   "name":"codex-bridge-controls",
-  "displayName":"Codex Bridge queue controls",
+  "displayName":"Codex Phone Control queue controls",
   "publisher":"local",
   "version":"1.5.4",
   "engines":{"vscode":"^1.96.2"},
@@ -8,5 +8,5 @@
   "activationEvents":["onStartupFinished","onCommand:codexBridge.refreshQueueConnection"],
   "extensionKind":["ui"],
   "extensionDependencies":["openai.chatgpt"],
-  "contributes":{"commands":[{"command":"codexBridge.refreshQueueConnection","title":"Codex Bridge: Reconnect native queue controls"}]}
+  "contributes":{"commands":[{"command":"codexBridge.refreshQueueConnection","title":"Codex Phone Control: Reconnect native queue controls"}]}
 }

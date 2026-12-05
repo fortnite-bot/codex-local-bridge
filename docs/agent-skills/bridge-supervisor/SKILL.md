@@ -1,6 +1,6 @@
 ---
 name: bridge-supervisor
-description: Coordinate real Codex worker chats through Codex Local Bridge when the user explicitly requests Bridge supervisor mode. Generic requests for agents use normal Codex agents instead.
+description: Coordinate real Codex worker chats through Codex Phone Control when the user explicitly requests Bridge supervisor mode. Generic requests for agents use normal Codex agents instead.
 ---
 
 # Bridge supervisor

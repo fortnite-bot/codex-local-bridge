@@ -162,7 +162,7 @@ Also reconcile restored browser approvals and revocations against the latest ret
 
 ## Removing phone access or uninstalling
 
-For the packaged application, open **Codex Bridge** on the PC. **Disable phone access** revokes browser access while native work continues. **Pair again with new access** replaces the old browser link. **Stop Bridge and recovery** preserves Stop until a deliberate Start. Use the **Remove** screen to uninstall, retaining private data by default. See [the versioned lifecycle](INSTALLATION-LIFECYCLE.md) for update and removal limits.
+For the packaged application, open **Codex Phone Control** on the PC. **Disable phone access** revokes browser access while native work continues. **Pair again with new access** replaces the old browser link. **Stop Bridge and recovery** preserves Stop until a deliberate Start. Use the **Remove** screen to uninstall, retaining private data by default. See [the versioned lifecycle](INSTALLATION-LIFECYCLE.md) for update and removal limits.
 
 The commands and process records below apply to legacy/source-managed installations. Do not apply their old process layout to a versioned installation.
 

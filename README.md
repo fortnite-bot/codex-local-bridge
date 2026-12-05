@@ -1,4 +1,4 @@
-# Codex Local Bridge
+# Codex Phone Control
 
 [![CI](https://github.com/fortnite-bot/codex-local-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/fortnite-bot/codex-local-bridge/actions/workflows/ci.yml)
 
@@ -8,7 +8,7 @@ Runs on **Windows 10/11 x64**. Open it in your phone's browser through a private
 
 **Experimental:** the [Windows installer](https://github.com/fortnite-bot/codex-local-bridge/releases/tag/v0.5.0-alpha.1) is unsigned. Fresh-PC and physical-phone testing is still pending. Codex or VS Code updates can require fixes. This does not add phone control to the official ChatGPT app.
 
-![Codex Local Bridge showing a queued message](docs/images/queue-fixture.png)
+![Codex Phone Control showing a queued message](docs/images/queue-fixture.png)
 
 *Actual interface with synthetic example content. [Recreate the preview](CONTRIBUTING.md#updating-the-preview).*
 
@@ -19,7 +19,7 @@ Runs on **Windows 10/11 x64**. Open it in your phone's browser through a private
 - Answer Codex's questions and approval requests from your phone.
 - Send photos, use Plan mode, schedule messages, and manage goals.
 
-Bridge encrypts its saved prompts and photos on your PC. See [storage protection and recovery](docs/PROTECTED-STORAGE.md) for what it covers.
+Codex Phone Control encrypts its saved prompts and photos on your PC. See [storage protection and recovery](docs/PROTECTED-STORAGE.md) for what it covers.
 
 Approve each browser once to use controls. Its key signs later actions automatically; [pairing and audit evidence](docs/DEVICE-ATTRIBUTION.md) explains the setup and limits.
 

@@ -80,9 +80,9 @@ export class ComposerDrafts {
         // the draft help, not a notification every time the tab is hidden.
         const sync=value.draft?.nativeSync;
         if (this.current === session && !newer && sync === 'conflict')
-          this.notice('Draft saved in Bridge. VS Code has a newer edit; it was kept.');
+          this.notice('Draft saved. VS Code has a newer edit; it was kept.');
         if (this.current === session && !newer && sync === 'uncertain')
-          this.notice('Draft saved in Bridge. VS Code sync could not be confirmed; check its draft before retrying.',true);
+          this.notice('Draft saved. VS Code sync could not be confirmed; check its draft before retrying.',true);
       } catch (error) {
         session.edits++;
         this.notice(error.message, true);

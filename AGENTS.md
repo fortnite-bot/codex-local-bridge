@@ -1,4 +1,4 @@
-# Working on Codex Local Bridge
+# Working on Codex Phone Control
 
 Read `README.md` for scope, `docs/ARCHITECTURE.md` for the component map, and `docs/COMPATIBILITY.md` for native contracts. Update the relevant user or contributor guide when behavior changes.
 

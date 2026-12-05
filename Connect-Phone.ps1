@@ -38,5 +38,5 @@ $bridgeTempConfig = $bridgeConfigFile + ".$PID.tmp"
 [System.IO.File]::Replace($bridgeTempConfig, $bridgeConfigFile, [NullString]::Value)
 # The running web bridge reloads its host allowlist without restarting Codex.
 & (Join-Path $bridgeRoot 'Start-Bridge.ps1') -OpenBrowser
-Write-Output 'In Codex Bridge, choose Connect phone and scan the private QR code.'
+Write-Output 'In Codex Phone Control, choose Connect phone and scan the private QR code.'
 Write-Output "Private address: $bridgePrivateOrigin"

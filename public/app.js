@@ -299,7 +299,7 @@ function renderHeader() {
   $('native-draft').hidden=!draft?.text;
   $('native-draft-text').textContent=draft?.text || '';
   $('use-native-draft').disabled=Boolean(draft?.hasRichContext);
-  $('native-draft-help').textContent=draft?.ambiguousSource?'More than one VS Code profile has a draft for this chat. Continue in VS Code to select the correct draft.':draft?.hasRichContext?'This draft includes rich context. Continue it in VS Code to retain that context.':'Imported once when this chat opens. Bridge saves phone edits when you leave; native write-back requires a supported adapter.';
+  $('native-draft-help').textContent=draft?.ambiguousSource?'More than one VS Code profile has a draft for this chat. Continue in VS Code to select the correct draft.':draft?.hasRichContext?'This draft includes rich context. Continue it in VS Code to retain that context.':'Imported once when this chat opens. Phone edits are saved here when you leave; syncing back to VS Code requires a supported adapter.';
 }
 function renderApprovals() {
   pendingRequests.render(state.detail?.approvals || []);

@@ -3,7 +3,7 @@ const vscode=require('vscode'),fs=require('node:fs'),path=require('node:path'),c
 exports.activate=async function(context){
   const resolve=()=>require('./installation-paths.cjs').installationPaths(context.extensionPath);
   let location=resolve();
-  const output=vscode.window.createOutputChannel('Codex Bridge');context.subscriptions.push(output);
+  const output=vscode.window.createOutputChannel('Codex Phone Control');context.subscriptions.push(output);
   async function configure(){
     location=resolve();if(location.updating)return;const {payload:install,runtime}=location;
     const extension=vscode.extensions.getExtension('openai.chatgpt');if(!extension)return;

@@ -12,7 +12,7 @@ export function installSupervisors({
   childChats
 }) {
   const panel = el('details'),
-    summary = el('summary', 'Bridge supervisor'),
+    summary = el('summary', 'Supervisor'),
     content = el('div');
   panel.id = 'supervisor-panel';
   panel.className = 'scheduled-panel';

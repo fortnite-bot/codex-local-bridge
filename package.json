@@ -3,7 +3,7 @@
   "version": "0.5.0-alpha.1",
   "private": true,
   "type": "module",
-  "description": "Private phone browser access to local Codex sessions, with VS Code as the primary editor",
+  "description": "Control Codex running on your Windows computer from your phone",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/fortnite-bot/codex-local-bridge.git"

@@ -10,3 +10,5 @@ aside footer{flex-wrap:wrap;justify-content:flex-start}
 #native-review-findings{white-space:pre-wrap;overflow-wrap:anywhere;max-height:45dvh;overflow-y:auto}
 
 #close-native-review{float:right}
+
+.brand>div{min-width:0}.brand h1{overflow-wrap:anywhere}
