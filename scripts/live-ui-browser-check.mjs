@@ -27,7 +27,8 @@ try {
     nativeText = 'Synthetic native draft',
     draft = null,
     fixtureReview = null,
-    team = null;
+    team = null,
+    latestNativeTurn = null;
   let threads = ['a', 'b', 'c', 'd'].map((id) => ({
     id,
     name: 'Synthetic chat ' + id,
@@ -55,8 +56,8 @@ try {
     thread: threads.find((row) => row.id === 'a'),
     items: head,
     controlled: true,
-    activeTurn: { id: 'running' },
-    turns: [],
+    activeTurn: latestNativeTurn ? (latestNativeTurn.status==='inProgress'?latestNativeTurn:null) : {id:'running'},
+    turns: latestNativeTurn ? [latestNativeTurn] : [],
     queue: { data: [] },
     approvals: [],
     nativeDraft: { text: nativeText, revision: nativeText },
@@ -75,6 +76,7 @@ try {
   const visibleEvents = [],
     childGuard = new ChildOutputVisibility();
   const emit = (method, params) => {
+    if(params.threadId==='a'&&['turn/started','turn/completed'].includes(method))latestNativeTurn=params.turn;
     if (['bridge/agentOutput', 'bridge/supervisorActivity'].includes(method))
       visibleEvents.push({ method, params });
     return send({ event: { method, params, streamId: 'fixture', revision: ++revision } });
@@ -129,7 +131,12 @@ try {
       if (frame.body) writes.push({ path: p, body: frame.body });
       if (p === '/api/threads') result = { data: threads, nextCursor: null };
       else if (p === '/api/threads/a') result = detail();
-      else if (p === '/api/threads/a/review') result = frame.body ? {status:'continued',threadId:'a',turnId:'safety_pause'} : {review:fixtureReview};
+      else if (p === '/api/threads/a/review') {
+        if(frame.body){
+          latestNativeTurn={id:'continued_'+frame.body.turnId,status:'inProgress'};
+          result={status:'continued',threadId:'a',turnId:frame.body.turnId};
+        }else result={review:fixtureReview};
+      }
       else if (p === '/api/threads/a/draft') {
         if (frame.body) {
           draft = {
@@ -268,6 +275,9 @@ try {
   await page.waitForFunction(
     () => document.getElementById('message').value === 'Synthetic native draft'
   );
+  await page.locator('#message-items .child-chat summary').first().waitFor();
+  assert.equal(await page.locator('#message-items .child-chat details[open]').count(),0);
+  for(const summary of await page.locator('#message-items .child-chat summary').all())await summary.click();
   await page.locator('[data-child-item="shared_id"]').first().waitFor();
   assert.equal(await page.getByText('Visible native_one', { exact: true }).count(), 1);
   assert.equal(await page.getByText('Visible native_two', { exact: true }).count(), 1);
@@ -330,6 +340,8 @@ try {
   await page.waitForFunction(
     () => document.getElementById('message').value === 'Keep synthetic phone edit'
   );
+  assert.equal(await page.locator('#message-items .child-chat details[open]').count(),0);
+  for(const summary of await page.locator('#message-items .child-chat summary').all())await summary.click();
   await page.locator('#message').fill('with 3 agents');
   await push();
   assert.equal(writes.filter((row) => row.path === '/api/supervisors').length, 0);
@@ -339,56 +351,37 @@ try {
   // Model the server event produced after explicit prompt/CLI activation.
   team={parentThreadId:'a',closed:false,workers:[0,1].map(n=>({title:'Synthetic worker '+(n+1),slot:n+1,threadId:'bridge_'+n,turnId:'turn_'+n,activeTurnId:'turn_'+n,statusKnown:true,state:'running'}))};
   await emit('bridge/supervisorChanged',{threadId:'a',group:team});
+  assert.equal(await page.locator('#supervisor-panel').evaluate(node=>node.open),false);
+  await page.locator('#supervisor-panel > summary').click();
+  for(const summary of await page.locator('#supervisor-panel .child-chat summary').all())await summary.click();
   await page.getByText('Visible bridge_0', { exact: true }).waitFor();
   await childEvent('bridge/supervisorActivity', 'bridge_0', '', 'item/agentMessage/delta', {
     itemId: 'shared_id',
     delta: ' collected'
   });
   await page.getByText('Visible bridge_0 collected', { exact: true }).waitFor();
-  await page
-    .getByRole('textbox', { name: 'Follow-up for Synthetic worker 1', exact: true })
-    .fill('Keep synthetic follow-up');
-  team.workers[0].statusKnown = false;
-  await push();
-  await page.waitForFunction(()=>[...document.querySelectorAll('button')].find(button=>button.textContent==='Stop subchat')?.disabled===true);
-  await page
-    .getByText('Synthetic worker 1 · Running', { exact: true })
-    .waitFor();
-  assert.equal(
-    await page.getByRole('button', { name: 'Stop subchat', exact: true }).first().isDisabled(),
-    true
-  );
-  team.workers[0].statusObserved = true;
-  await push();
-  await page.getByText('Synthetic worker 1 · Running', { exact: true }).waitFor();
-  assert.equal(
-    await page.getByRole('button', { name: 'Stop subchat', exact: true }).first().isDisabled(),
-    true
-  );
-  team.workers[0].statusObserved = false;
-  team.workers[0].statusKnown = true;
-  team.workers[0].state = 'queued';
-  await push();
-  await page.waitForFunction(()=>[...document.querySelectorAll('button')].find(button=>button.textContent==='Stop subchat')?.disabled===false);
-  await page
-    .getByText('Synthetic worker 1 · Running', { exact: true })
-    .waitFor();
-  assert.equal(
-    await page.getByRole('button', { name: 'Stop subchat', exact: true }).first().isEnabled(),
-    true
-  );
-  team.workers[0].state = 'idle';
-  team.workers[0].activeTurnId = null;
-  team.workers[0].statusKnown = true;
-  await push();
-  await page.getByText('Synthetic worker 1 · Stopped', { exact: true }).waitFor();
-  assert.equal(
-    await page
-      .getByRole('textbox', { name: 'Follow-up for Synthetic worker 1', exact: true })
-      .inputValue(),
-    'Keep synthetic follow-up'
-  );
-  assert.equal(writes.filter((row) => row.path === '/api/supervisors').length, 0);
+  assert.equal(await page.locator('#supervisor-panel button:visible, #supervisor-panel textarea, #supervisor-panel input, #supervisor-panel select').count(),0);
+  await page.locator('#supervisor-panel > summary').click();
+  team.workers[0].statusKnown=false;
+  await emit('bridge/supervisorChanged',{threadId:'a',group:team});
+  assert.equal(await page.locator('#supervisor-panel').evaluate(node=>node.open),false,'Live updates preserve a deliberately minimized team');
+  await page.locator('#supervisor-panel > summary').click();
+  await page.getByText('Synthetic worker 1 · Running', {exact:true}).waitFor();
+  team.workers[0].statusObserved=true;
+  await emit('bridge/supervisorChanged',{threadId:'a',group:team});
+  await page.getByText('Synthetic worker 1 · Running', {exact:true}).waitFor();
+  team.workers[0].statusObserved=false;
+  team.workers[0].statusKnown=true;
+  team.workers[0].state='queued';
+  await emit('bridge/supervisorChanged',{threadId:'a',group:team});
+  await page.getByText('Follow-up queued',{exact:true}).waitFor();
+  await page.getByText('Synthetic worker 1 · Running', {exact:true}).waitFor();
+  team.workers[0].state='idle';
+  team.workers[0].activeTurnId=null;
+  await emit('bridge/supervisorChanged',{threadId:'a',group:team});
+  await page.getByText('Synthetic worker 1 · Stopped', {exact:true}).waitFor();
+  assert.equal(await page.locator('#supervisor-panel button:visible, #supervisor-panel textarea, #supervisor-panel input, #supervisor-panel select').count(),0);
+  assert.equal(writes.filter(row=>row.path.startsWith('/api/supervisors')).length,0);
   head = [...head, { item: { ...collab.item, id: 'native_wait', tool: 'wait' } }];
   await push();
   await page.locator('.native-agent-reference').first().waitFor();

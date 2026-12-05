@@ -6,6 +6,12 @@
       "npmIntegrity": "sha512-tmpuFVJzFexr3d8qam/ZHflyvUFZMUzWw+IRUJGPc77l+LqSCOvgf8pMcufNJ2UvCzMPbq84x1niMmD3+bitVw==",
       "evidence": "exported-experimental-schema-and-isolated-stdio",
       "nativeEditorClaim": false
+    },
+    {
+      "version": "0.174.0-alpha.17",
+      "npmIntegrity": "sha512-dfsnxhUGb4Agv3pedqgZPrNlfHQZq5TnG4n4A/9JZnaWIMJhdKDhCGXZOkL8zWyhOx2sJMtDRUIcAgkteQSLiw==",
+      "evidence": "exported-experimental-schema-and-isolated-stdio",
+      "nativeEditorClaim": false
     }
   ],
   "runtime": {
@@ -17,7 +23,7 @@
       "windows-latest",
       "ubuntu-latest"
     ],
-    "deployment": "Windows 10/11; Microsoft VS Code; private Tailscale HTTPS"
+    "deployment": "Windows 10/11 x64; .NET Framework 4.8; standard Microsoft VS Code; one trusted Windows user; private Tailscale HTTPS"
   },
   "nativeEditor": {
     "status": "capability-gated; no exhaustive version certification",
@@ -55,9 +61,9 @@
     "persistedEntryGuard": "recordUpdate.entries[key].expectedValue",
     "writeEnabled": false,
     "missingGuarantees": [
-      "No named draft read/write operation in the current companion channel",
-      "No live-composer revision or pending-publish flush acknowledgement",
-      "No revision-checked attachment and retained-document snapshot"
+      "Persisted record equality does not identify or authorize mutation of the current live composer",
+      "Buffered native edits require an acknowledged live document revision",
+      "Persisted state alone cannot establish revision-checked attachment and retained-document state"
     ],
     "nativeEditorClaim": false,
     "wrapperReader": {
@@ -71,6 +77,84 @@
       ],
       "unknownFields": "reject text import",
       "context": "known attachment arrays remain native; text-only import disabled when populated"
+    },
+    "scope": "persisted-state inspection only; never authorizes native writes",
+    "liveRenderer": {
+      "status": "candidate; isolated native and source-WebKit checks; production deployment unverified",
+      "controlsCompanion": "1.6.0",
+      "capability": "nativeDraftVersion: 1",
+      "operations": [
+        "draftSnapshot",
+        "draftCompareAndSet"
+      ],
+      "writeScope": "supported plain live document with proven empty native context; exact chat, webview epoch and acknowledged document/context revision",
+      "nativePersistence": "native editor transaction; no SQLite writes",
+      "startupCapture": "restoration events and early capture; isolated warm reload checked; no universal activation-order guarantee",
+      "alreadyOpenViews": "zero-reload bootstrap fixture-tested only; live acceptance unverified",
+      "externalNativeContext": "nonempty or pending context blocks text-only native replacement; external captions and attachments are not copied or rewritten",
+      "phonePhotos": "encrypted Bridge draft; text-only native compare-and-set refused",
+      "historicalNativeTextProbe": {
+        "codexExtension": "26.1123.101703",
+        "checks": [
+          "multiline text replacement",
+          "stale-revision refusal",
+          "intentional clearing"
+        ],
+        "scope": "earlier text-only probe; not current context observer or deployment acceptance"
+      },
+      "contextObserver": {
+        "status": "candidate; exact source inspection, fixtures and isolated native checks",
+        "codexExtension": "26.1201.41126",
+        "implementation": "editor-owner/native-composer-context.cjs",
+        "runtime": "exact already-loaded root ESM URL; already-executed Rspack cache exports only",
+        "cachedModules": [
+          "TSib",
+          "Sd8U",
+          "uIyc",
+          "gtou"
+        ],
+        "scope": "exact local-thread scope from committed HostRoot.current membership and one editor-bound attachment projection",
+        "writeRequirements": [
+          "plain native document",
+          "known native context fields and boolean visibility",
+          "empty native external context",
+          "no pending upload, paste or capture state",
+          "no pending context operation or queued submission",
+          "unchanged live document/context revision"
+        ],
+        "unsupportedContract": "refuse draft operation; persisted state never authorizes native mutation",
+        "nativeEditorClaim": false,
+        "futureCompatibilityGuarantee": false,
+        "genericComposerModule": "xCqv; separately verified upload-manager provenance; not a substitute for recognized native ComposerContent",
+        "observedRootAsset": "webview/assets/348410.770663f5ac.js",
+        "entrySelection": "trusted official host-derived webview resource root and actual HTML entry; import exact matching already-loaded DOM module URL; asset/version basename is not a runtime pin"
+      },
+      "providerDiscovery": {
+        "implementation": "editor-owner/native-view-discovery.cjs",
+        "scope": "one official provider verified by trusted extension metadata, real path and view contracts",
+        "queueDependency": false,
+        "inspector": "same-process only; bounded queries; handles and session released"
+      },
+      "channel": "independent live draft capability can connect while queue discovery is pending or unavailable; validated later capability updates reuse the authenticated channel",
+      "isolatedNativeEvidence": {
+        "vscode": "1.149.0",
+        "codexExtension": "26.1201.41126",
+        "controlsCompanion": "1.6.0",
+        "scope": "owned isolated editor and source web service; not production deployment or physical-phone acceptance",
+        "checks": [
+          "WebKit draft write, reopen and intentional clear",
+          "newer native edit refused",
+          "pending and settled native PNG context blocks text-only writes",
+          "phone photo encrypted draft reopen and removal through real HTTP routes"
+        ],
+        "codexCli": "0.174.0-alpha.17"
+      }
     }
+  },
+  "browser": {
+    "target": "iPhone 13 Pro Safari",
+    "evidence": "desktop WebKit fixtures: 390x844, reduced keyboard viewport and landscape",
+    "physicalAcceptance": "unverified",
+    "androidChromeSupport": false
   }
 }

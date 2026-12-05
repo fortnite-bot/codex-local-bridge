@@ -4,7 +4,9 @@ Download named versions from [GitHub Releases](https://github.com/fortnite-bot/c
 
 ## Version policy
 
-Application tags match `package.json` and `package-lock.json`: `v<version>`. A prerelease suffix such as `-alpha.1` identifies experimental behavior. While the application is below 1.0, minor versions may introduce incompatible behavior; patch versions fix compatible behavior. Release notes must describe changed configuration/storage contracts and upgrade steps. The latest published prerelease and current default branch receive fixes without an older-version backport or response-time promise.
+Application tags match `package.json` and `package-lock.json`: `v<version>`. A prerelease suffix such as `-alpha.1` identifies experimental behavior. While the application is below 1.0, minor versions may introduce incompatible behavior; patch versions fix compatible behavior. Release notes must describe changed configuration/storage contracts and upgrade steps.
+
+The [1.0 compatibility contract](COMPATIBILITY.md#10-compatibility-contract) defines supported public behavior and configuration/storage upgrade contracts: compatible fixes use patch versions, compatible additions use minor versions, and incompatible contract changes use major versions. See [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The latest published release and current default branch receive fixes without an older-version backport or response-time promise.
 
 The two companions have separate package versions because they load inside VS Code independently. Every release manifest identifies their source versions. A running editor retains its loaded companion until normal reconnection; publishing a release does not reload it. Browser build IDs identify static content, not a separate product version.
 
@@ -16,6 +18,24 @@ The two companions have separate package versions because they load inside VS Co
 - The [release workflow](../.github/workflows/release.yml) reruns the [CI workflow](../.github/workflows/ci.yml), including Windows/Linux Node 22/24, extracted-archive checks, WebKit fixtures, package checks, secret/history scanning and exact upstream protocol checks. Reports belong to that tag/commit, not an earlier green branch.
 
 An upstream protocol report is not certification of native inspector compatibility, a physical phone, fresh Windows installation, rollback, security audit or months of uptime. See the [versioned compatibility evidence](COMPATIBILITY.md#versioned-evidence).
+
+## Verify a download
+
+1. Open the selected version on this repository's [Releases page](https://github.com/fortnite-bot/codex-local-bridge/releases) and read its limitations and upgrade notes. Download the named installer, `SHA256SUMS`, `windows-release.json` and `release-manifest.json` from that same release. The version and source commit in the two manifests must agree.
+2. In PowerShell, replace `<version>` below with that release's version. Compare the resulting SHA256 with the installer's exact filename in `SHA256SUMS`; do not run it if the file is absent from the list or the digest differs.
+
+```powershell
+Get-FileHash -Algorithm SHA256 -LiteralPath '.\CodexBridge-<version>-win-x64-Setup.exe'
+```
+
+3. If you have GitHub CLI and the release is marked **Immutable**, verify its release attestation and downloaded installer as described in [GitHub's release integrity guide](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/verify-release-integrity). Replace `<version>` in both commands:
+
+```powershell
+gh release verify 'v<version>' --repo fortnite-bot/codex-local-bridge
+gh release verify-asset 'v<version>' '.\CodexBridge-<version>-win-x64-Setup.exe' --repo fortnite-bot/codex-local-bridge
+```
+
+A checksum downloaded beside an installer detects mismatched bytes; it does not authenticate the publisher. These checks do not provide a Windows publisher certificate. For source builds, use the uploaded `codex-local-bridge-<version>-source.zip` listed in `SHA256SUMS`. GitHub's automatic **Source code** downloads are separate archives and are not the named source asset in this manifest.
 
 ## Prepare a release
 
@@ -35,4 +55,16 @@ The [Windows application workflow](../.github/workflows/windows-application.yml)
 
 A release includes `CodexBridge-<version>-win-x64-Setup.exe` and `windows-release.json` alongside the source assets. The collector refuses validation builds, foreign source revisions, version mismatches or changed executable bytes before extending `SHA256SUMS`. The release job creates [GitHub artifact attestations](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations) for the published bytes. Verify them with `gh attestation verify <file> --repo fortnite-bot/codex-local-bridge`; attestations establish workflow provenance and do not replace an independent code audit.
 
-Executables are **unsigned**: no Windows publisher certificate is available. Checksums and GitHub attestations are separate from Authenticode signing. Experimental releases must disclose missing clean-machine, interactive/reboot and physical-phone evidence; do not call the application stable on the basis of synthetic CI. Legacy managed installations are not adopted by graphical setup. See [installation lifecycle](INSTALLATION-LIFECYCLE.md) before upgrading an existing deployment.
+Executables are **unsigned**: no Windows publisher certificate is available. Checksums and GitHub attestations are separate from Authenticode signing. Release notes disclose missing clean-machine, interactive/reboot and physical-phone evidence. The declared compatibility scope stays within the observed and fixture-tested boundaries; the version label does not certify broader installation coverage. Legacy managed installations are not adopted by graphical setup. See [installation lifecycle](INSTALLATION-LIFECYCLE.md) before upgrading an existing deployment.
+
+## Extending installation and phone coverage
+
+Use these checks before extending installation or physical-phone claims beyond the [declared compatibility contract](COMPATIBILITY.md#10-compatibility-contract). They are additional evidence for those claims; release notes retain any unverified scenarios. Use disposable workspaces and synthetic messages. Record the candidate commit, installer digest, Windows, VS Code, Codex/companion versions and phone OS/browser in the release evidence; keep private logs out of public notes.
+
+- Complete first install, prerequisite discovery, folder selection, private Tailscale setup and explicit browser-key comparison/approval. Check the selected destination and settings after reopening the PC app.
+- Exercise Start, Stop, sign-in startup and reboot. Check the selected AC/battery keep-awake policy and overdue Queue delivery after the PC returns. A deliberate Stop must remain stopped.
+- On the physical phone, check pairing, history, text/photo input, Queue, Steer, Stop, questions and approval controls. Disconnect and reconnect Tailscale and the browser; reconcile uncertain actions before retrying them.
+- Upgrade a prior supported packaged version, exercise rollback, and verify that drafts, schedules, delivery identities and phone revocation survive without replaying work or replacing native editor sessions. Check the separate legacy upgrade guidance when relevant.
+- Uninstall with default data retention and confirm that unrelated processes, editor settings and Tailscale routes remain intact. Test explicit data removal only on disposable fixture data.
+
+Synthetic lifecycle and WebKit checks cover different boundaries. Missing manual scenarios remain identified as unverified in the release notes and [compatibility scope](COMPATIBILITY.md); a version number alone supplies no acceptance evidence.

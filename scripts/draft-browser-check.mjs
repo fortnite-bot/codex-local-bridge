@@ -62,7 +62,8 @@ try{
     });
   });
   await page.goto(origin+'/?chat=fixture');await page.locator('#native-draft').waitFor({state:'visible'});
-  await page.locator('#native-draft').evaluate(node=>node.open=true);
+  assert.equal(await page.locator('#native-draft').evaluate(node=>node.open),false);
+  await page.locator('#native-draft summary').click();
   assert.equal(await page.locator('#native-draft-text').textContent(),'Native draft one');
   await page.getByRole('button',{name:'Use text on phone'}).click();assert.equal(await page.locator('#message').inputValue(),'Native draft one');
   for(const size of [{width:390,height:844},{width:390,height:440},{width:844,height:390}]){
@@ -101,6 +102,8 @@ try{
   await page.waitForFunction(()=>document.getElementById('message').value==='Keep my phone edit while saving still typing');
   console.log('PASS Slow background draft saves and live snapshots preserve focus, selection and subsequent typing; navigation persists the latest edit.');
   await page.locator('#message').fill('Keep my phone edit');
+  assert.equal(await page.locator('#native-draft').evaluate(node=>node.open),false);
+  await page.locator('#native-draft summary').click();
   await page.getByRole('button',{name:'Use text on phone'}).click();assert.equal(await page.locator('#message').inputValue(),'Keep my phone edit');
   write('');await page.locator('#native-draft').waitFor({state:'hidden'});
   assert.equal(requests.length,reads);assert.equal(sockets,1);assert.deepEqual(errors,[]);

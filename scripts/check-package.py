@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 NAMESPACE = {"vs": "http://schemas.microsoft.com/developer/vsx-schema/2011"}
 SHARED_MODULES = {
     "installation-paths.cjs", "settings-ownership.cjs", "executable-discovery.cjs", "queue-operations.cjs", "native-queue-host.cjs", "native-discovery.cjs", "native-server-queue.cjs",
-    "native-admission.cjs", "native-review.cjs", "editor-channel-auth.cjs", "editor-host-client.cjs",
+    "native-admission.cjs", "native-review.cjs", "draft-operations.cjs", "live-draft-renderer.cjs", "native-composer-context.cjs", "native-view-discovery.cjs", "native-resource-entry.cjs", "live-draft-webview.cjs", "native-draft-bootstrap.cjs", "live-draft-late-bootstrap.cjs", "editor-channel-auth.cjs", "editor-host-client.cjs",
 }
 PRIVATE_FIXTURE = "synthetic-package-check-private-value"
 

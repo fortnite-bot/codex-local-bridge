@@ -268,3 +268,25 @@ test('older companions refuse protected image admission before receiving a mutat
 test('health distinguishes the loaded companion version from the official Codex version',async t=>{
 const {hub,url}=await fixture(t),c=client(t,url,{snapshot:async()=>({queueEditingVersion:2,revision,ids:[],count:0})},{getConnection:async()=>({url,token,queuePath,version:'26.1123.101703',companionVersion:'1.4.0'})}),online=once(c,'online');c.start();await online;const host=[...hub.hosts.values()][0];assert.equal(host.version,'26.1123.101703');assert.equal(host.companionVersion,'1.4.0');
 });
+
+test('live draft CAS uses the encrypted named channel and an exact acknowledged revision',async t=>{
+ const {hub,url}=await fixture(t),epoch='11111111-2222-4333-8444-555555555555',calls=[],wire=[];
+ hub.wss.on('connection',ws=>ws.on('message',bytes=>wire.push(Buffer.from(bytes))));
+ let current=epoch+':1';
+ const native={snapshot:async()=>({queueEditingVersion:2,nativeDraftVersion:1,revision,ids:[],count:0}),draftSnapshot:async id=>({draft:id==='owned'?{threadId:id,text:'PRIVATE_LIVE_DRAFT_ABC',canWriteText:true,hasRichContext:false,revision:current}:null,preservesNativeContext:true}),draftCompareAndSet:async body=>{calls.push(body);current=epoch+':2';return{applied:true,conflict:false,revision:current};}};
+ const c=client(t,url,native),online=once(c,'online');c.start();await online;
+ const before=await hub.draftSnapshot('owned');assert.equal(before.draft.revision,epoch+':1');
+ const result=await hub.draftCompareAndSet('owned',{expectedRevision:epoch+':1',text:'PRIVATE_PHONE_REPLACEMENT_123'});
+ assert.deepEqual(result,{applied:true,conflict:false,revision:epoch+':2'});assert.equal(calls.length,1);
+ assert.deepEqual(await hub.draftCompareAndSet('owned',{expectedRevision:epoch+':1',text:'STALE_MUST_NOT_WRITE'}),{applied:false,conflict:true});assert.equal(calls.length,1);
+ await assert.rejects(hub.request(queuePath,'draftCompareAndSet',{threadId:'owned',expectedRevision:current,text:'x',code:'never execute'}),error=>error.status===400);
+ assert.ok(wire.length&&wire.every(bytes=>!bytes.includes(Buffer.from('PRIVATE_LIVE_DRAFT_ABC'))&&!bytes.includes(Buffer.from('PRIVATE_PHONE_REPLACEMENT_123'))));
+});
+
+test('competing live draft owners reject writes rather than selecting the first responder',async t=>{
+ const {hub,url}=await fixture(t),otherQueue=path.join(path.dirname(queuePath),'other-profile','queued-follow-ups.json');hub.allowedQueueFiles=()=>[queuePath,otherQueue];let writes=0;
+ const native=()=>({snapshot:async()=>({queueEditingVersion:2,nativeDraftVersion:1,revision,ids:[],count:0}),draftSnapshot:async id=>({draft:{threadId:id,text:'Synthetic draft',canWriteText:true,hasRichContext:false,revision:'11111111-2222-4333-8444-555555555555:1'},preservesNativeContext:true}),draftCompareAndSet:async()=>{writes++;throw Error('Must not write');}});
+ const a=client(t,url,native()),ar=once(a,'online');a.start();await ar;
+ const b=client(t,url,native(),{getConnection:async()=>({url,token,queuePath:otherQueue,version:'fixture'})}),br=once(b,'online');b.start();await br;
+ await assert.rejects(hub.draftCompareAndSet('owned',{expectedRevision:'11111111-2222-4333-8444-555555555555:1',text:'Must stay local'}),error=>error.code==='native_queue_conflict');assert.equal(writes,0);
+});

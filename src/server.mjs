@@ -22,6 +22,7 @@ import { buildId } from './assets.mjs';
 import { usageWindows } from './usage.mjs';
 import {NativeQueueFallback} from './native-queue-fallback.mjs';
 import {EditorDrafts,BridgeDrafts} from './editor-drafts.mjs';
+import {EditorLiveDrafts} from './editor-live-drafts.mjs';
 import {ScheduledEditor} from './scheduled-editor.mjs';
 import {ScheduleStore} from './schedule-integrity.mjs';
 import {AttentionIndex} from './attention.mjs';
@@ -139,7 +140,7 @@ if(!restoreBlocked)try {
 } catch (e) { schedulerError = e.message; console.error('Schedule delivery disabled: ' + e.message); }
 const maintenance=new StateMaintenance({runtime:RUNTIME,cipher:storageCipher,journal,scheduler,service:()=>service,version,restoreBlocked,uploadLifecycle,pendingPromptWrites:()=>[...pendingPromptWrites],pendingBackground:()=>[...nativeFallback.pending.values(),...[...browserMutations].filter(operation=>operation!==activeMaintenanceMutation)],onIdle:()=>supervisor?.flush()});
 // Keep per-chat draft serialization across backend service replacement.
-const bridgeDrafts=new BridgeDrafts({runtime:RUNTIME,cipher:storageCipher,native:editorDrafts,pendingWrites:pendingPromptWrites,isMaintenance:()=>maintenance.busy||lifecycleMaintenance});
+const bridgeDrafts=new BridgeDrafts({runtime:RUNTIME,cipher:storageCipher,native:new EditorLiveDrafts({mirror:editorDrafts,hosts:()=>editorHosts}),pendingWrites:pendingPromptWrites,isMaintenance:()=>maintenance.busy||lifecycleMaintenance});
 let deviceAttribution;
 if(!restoreBlocked&&scheduler){
   scheduler.storage.export();
@@ -346,7 +347,7 @@ async function dispatchAction(req, method, url, getBody) {
     const {thread}=await service.rpc.request('thread/read',{threadId:id,includeTurns:false});
     if(thread?.id!==id)throw new HttpError(404,'Chat not found.');
     const store=bridgeDrafts;
-    if(method==='GET')return store.read(id);
+    if(method==='GET')return store.snapshot(id);
     const b=await getBody();return journal.run(b.requestId,'draft:'+id,b,()=>store.save(id,b),clientSurface(req));
   }
   const match = /^\/api\/threads\/([a-zA-Z0-9_-]+)(?:\/(send|stop|attach|resume-goal|queue|history|goal|settings|implement-plan|archive))?$/.exec(url.pathname);
@@ -465,7 +466,7 @@ server.listen(config.webPort, config.webHost, async () => {
     connect:()=>connectBackend(loadConfig(),backendToken),
     connected:state=>{
       service?.dispose();rpc?.dispose();
-      backendState=state;rpc=new RoutedRpc(state.rpc,ownerHub);service=new BridgeService(rpc,config,{editorQueue,editorDrafts,editorHosts,journal,savedQuestions:new SavedQuestions({receipts:journal,redact:text=>text.replaceAll(accessToken,'[access code]').replaceAll(backendToken,'[access code]')}),requestScope:state.pid&&state.startedAt?JSON.stringify([state.pid,state.startedAt]):crypto.randomUUID()});
+      backendState=state;rpc=new RoutedRpc(state.rpc,ownerHub);service=new BridgeService(rpc,config,{editorQueue,editorDrafts,bridgeDrafts,editorHosts,journal,savedQuestions:new SavedQuestions({receipts:journal,redact:text=>text.replaceAll(accessToken,'[access code]').replaceAll(backendToken,'[access code]')}),requestScope:state.pid&&state.startedAt?JSON.stringify([state.pid,state.startedAt]):crypto.randomUUID()});
       service.maintenance=maintenance.busy||lifecycleMaintenance;service.queues.suspended=maintenance.busy||lifecycleMaintenance;
       service.on('event',event=>{publish(event);if(['bridge/queueResumed','bridge/settingsChanged'].includes(event.method))nativeFallback.changed(event.params.threadId).catch(()=>{});});backendError=null;threadStreams.reset();scheduler?.arm();
       attention.invalidate();

@@ -57,6 +57,9 @@ try{
   });
   await page.goto(origin+'/?chat=fixture');await page.locator('#message').waitFor();assert.equal(await page.locator('#archive-chat').isDisabled(),true,'Archive must wait for the selected chat snapshot');
   holdLoading=false;for(const frame of loadingFrames){if(frame.subscribe){await push();await send({id:frame.id,result:{threadId:frame.subscribe}});}else await send({id:frame.id,result:detail()});}
+  await page.locator('#queued-panel > summary').waitFor();
+  assert.equal(await page.locator('#queued-panel').evaluate(node=>node.open),false);
+  await page.locator('#queued-panel > summary').click();
   const card=page.locator('[data-queued-id="editor-one"]');await card.waitFor();assert.equal(await page.locator('#archive-chat').isDisabled(),false);
   if(process.argv.includes('--screenshot')){
     fs.mkdirSync(path.join(ROOT,'runtime'),{recursive:true});

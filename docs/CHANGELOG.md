@@ -2,7 +2,18 @@
 
 ## Unreleased
 
+## 1.0.0
+
+First 1.x compatibility contract for the Windows application. The installer remains unsigned; clean-machine, reboot, unfamiliar-user and physical Safari acceptance remain unverified. Legacy source-managed installations require the documented separate upgrade route.
+
+- Add revision-checked native text-draft synchronization with controls companion 1.6.0. Preserve newer editor input, images and pending context; retain protected phone drafts when native writes cannot be verified.
+- Recover confirmed, unchanged plain drafts after an editor reload without replaying writes. Connect independent draft controls while native queue discovery is pending, and retry transient queue readiness through native events.
+- Restore protected phone-photo previews after reopening a conversation.
+- Show supervisor progress as read-only, start chat sections collapsed and retain their state through live updates. Keep phone Send/Stop controls aligned and child-agent cards readable.
+- Preserve maintenance recovery intent and supervise worker events through a bounded, serialized encrypted stream.
 - Rename the application to Codex Phone Control. Existing installation and pairing identifiers remain compatible.
+- Accept Windows CRLF changelog headings when building source releases, and require an exact version heading.
+- Define the 1.0 compatibility contract and controls 1.6.0 candidate live-draft behavior. Native text replacement uses acknowledged live revisions; phone photos remain encrypted Bridge drafts. Already-open view adoption and full native-context acceptance are not implied.
 
 ## 0.5.0-alpha.1
 

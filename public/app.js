@@ -99,7 +99,7 @@ const attachments=imageDrafts({render:renderHeader,notice,changed:()=>composerDr
 
 const childChats=new ChildChats({api,notice,anchorExists:itemId=>items.has(itemId)});
 const supervisorUI=installSupervisors({api,getThread:()=>state.threadId,childChats});
-const composerDrafts=new ComposerDrafts({api,notice,
+const composerDrafts=new ComposerDrafts({api,notice,onState:renderHeader,
   capture:()=>({text:$('message').value,attachments:attachments.ids().filter(Boolean),images:attachments.snapshot()}),
   restore:value=>{
     $('message').value=value.text||'';
@@ -298,11 +298,15 @@ function renderHeader() {
     $('run-state').classList.remove('running');
     $('resume-goal').hidden = true;
   }
-  const draft=d.nativeDraft;
-  $('native-draft').hidden=!draft?.text;
+  const draftRecovery=['uncertain','conflict'].includes(composerDrafts.current?.nativeSync)&&composerDrafts.current?.nativeWritable;
+  const liveDraft=composerDrafts.current?.liveNativeDraft;
+  const reportedDraft=Object.hasOwn(d,'nativeDraft')?d.nativeDraft:liveDraft;
+  const draft=liveDraft?.contextUnknown||draftRecovery?(liveDraft??reportedDraft):reportedDraft;
+  $('native-draft').hidden=!draft?.text&&!draftRecovery;
+  $('use-native-draft').textContent=draftRecovery?'Use current VS Code draft':'Use text on phone';
   $('native-draft-text').textContent=draft?.text || '';
-  $('use-native-draft').disabled=Boolean(draft?.hasRichContext);
-  $('native-draft-help').textContent=draft?.ambiguousSource?'More than one VS Code profile has a draft for this chat. Continue in VS Code to select the correct draft.':draft?.hasRichContext?'This draft includes rich context. Continue it in VS Code to retain that context.':'Imported once when this chat opens. Phone edits are saved here when you leave; syncing back to VS Code requires a supported adapter.';
+  $('use-native-draft').disabled=Boolean(draft?.hasRichContext)||!composerDrafts.current?.loaded;
+  $('native-draft-help').textContent=draft?.contextUnknown?'VS Code context could not be verified. Your draft is kept here.':draft?.ambiguousSource?'More than one VS Code profile has a draft for this chat. Continue in VS Code to select the correct draft.':draft?.hasRichContext?'This draft includes rich context. Continue it in VS Code to retain that context.':composerDrafts.current?.nativeWritable?'Imported once. Text edits sync to the live VS Code composer when you leave; newer native edits stay protected.':'Imported once when this chat opens. Phone edits are saved here when you leave; live sync becomes available in native views opened with the updated companion.';
 }
 function renderApprovals() {
   pendingRequests.render(state.detail?.approvals || []);
@@ -470,10 +474,20 @@ $('resume-goal').onclick = async () => {
   } catch (e) { notice(e.message, true); }
   finally { busy = false; renderHeader(); }
 };
-$('use-native-draft').onclick=()=>{
-  const draft=state.detail?.nativeDraft;if(!draft?.text||draft.hasRichContext)return;
-  if($('message').value.trim()){notice('Your phone draft is already filled. Clear it before copying the VS Code draft.',true);return;}
-  $('message').value=draft.text;$('message').dispatchEvent(new Event('input',{bubbles:true}));$('message').focus();
+$('use-native-draft').onclick=async()=>{
+  const session=composerDrafts.current;if(!session?.loaded)return;
+  if($('message').value.length){notice('Your phone draft is already filled. Clear it before copying the VS Code draft.',true);return;}
+  try{
+    if(session.saving)await session.saving;
+    if(composerDrafts.current!==session||$('message').value.length)return;
+    const changeAtRead=session.changeVersion??session.edits;
+    const value=await api('/api/threads/'+session.threadId+'/draft'),draft=value.nativeDraft;
+    if(composerDrafts.current!==session||(session.changeVersion??session.edits)!==changeAtRead||$('message').value.length||!draft||typeof draft.text!=='string'||(!draft.text&&!['uncertain','conflict'].includes(value.draft?.nativeSync))||draft.hasRichContext)return;
+    session.nativeRevision=draft.revision??null;
+    if(value.nativeWritable&&attachments.ids().filter(Boolean).length===0){session.expectedRevision=value.draft?.revision??null;session.adoptNative=true;}
+    $('message').value=draft.text;$('message').dispatchEvent(new Event('input',{bubbles:true}));$('message').focus();
+    if(session.adoptNative)await composerDrafts.leave(id());
+  }catch(error){notice(error.message,true);}
 };
 function newChat() { $('new-dialog').showModal(); modelControls.prepareNew(); $('first-message').focus(); }
 $('new-chat').onclick = newChat; $('empty-new').onclick = newChat; $('cancel-new').onclick = () => $('new-dialog').close();

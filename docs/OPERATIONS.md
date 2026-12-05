@@ -51,7 +51,9 @@ The background supervisor maintains a local health stream, attempts web recovery
 | Native chat is visible but controls are unavailable | Check that the matching companions connected and the required capability is present. Older/incompatible or ambiguous hosts are deliberately read-only. See [Compatibility](COMPATIBILITY.md). |
 | A send has an unknown outcome | Review the native conversation and delivery history before sending a new request. An automatic retry could duplicate work; a disconnected reply is not proof of failure. |
 | Queue remains paused after Stop | This is deliberate. Reconcile native state and explicitly resume the intended work; unreadable state is kept paused. |
-| Draft differs from the current editor text | Draft mirroring follows native storage commits. It is not a keystroke stream and never overwrites a phone draft. |
+| Draft differs from the current editor text | Import happens once when opening a chat. Later native typing does not overwrite phone edits. Without an acknowledged live adapter, the native mirror follows saved storage commits. See [draft sync](#draft-sync-and-recovery). |
+| Draft saved in Bridge but not in VS Code | Check the live draft capability and whether the draft contains phone photos or unsupported native context. Existing native views may lack the candidate adapter. Keep the saved copy and follow [draft sync](#draft-sync-and-recovery). |
+| Draft sync reports a conflict or unknown outcome | Preserve both drafts and compare the actual VS Code text. A stale revision must not replace a newer native edit; an uncertain write must not be repeated automatically. |
 | Browser reports an unavailable app build | Refresh to load the currently available static assets. Capture the old/new build identifiers only if needed for a sanitized report. |
 | A schedule time is rejected | Check the schedule's displayed time zone. Invalid or ambiguous local times at clock changes are rejected. The default zone is Europe/Amsterdam. |
 
@@ -80,6 +82,27 @@ Repair follows `runtime/installed-location.json`, validates the replacement as a
 ## Credential repair
 
 Startup validates both credentials before storage mutation, listening or backend startup. Setup and managed upgrade refuse an established installation with a missing or damaged token instead of silently generating a replacement. Restore the original matching pair from protected backup; do not rotate a backend credential while native connections depend on it. Error output names the credential/action without displaying its contents. Current 32-byte base64url and legacy hexadecimal or padded standard-base64 encodings are preserved without re-encoding. Follow [Security](../SECURITY.md) for deliberate access revocation or rotation.
+
+## Draft sync and recovery
+
+Opening a chat can copy supported native text once into an empty phone composer. Bridge's saved draft takes precedence, including an intentional clear. Native typing after that import does not continuously replace your phone text. Leaving the chat saves intentional changes in encrypted Bridge storage; an empty field that is still loading does not clear VS Code.
+
+The controls 1.6.0 candidate can replace or intentionally clear a supported native text composer when its live chat, document and context revision still matches. Draft discovery and its authenticated connection are independent of queue-coordinator readiness. A queue capability failure is therefore different from an unavailable or ambiguous composer. Native SQLite data is never written by Bridge.
+
+Text replacement requires a plain document with verified empty native context and no pending operation, upload, paste or capture. A settled native attachment also blocks this text-only path. Phone photos stay in the encrypted Bridge draft, reopen there, and block text-only native replacement; removing a photo updates the Bridge draft without flattening native attachments. When live context cannot be verified, a saved caption must not be imported as if it represented the complete native input.
+
+Startup capture covers future views and participates in native sidebar/custom-editor restoration. An isolated warm reload has exercised it, but activation order between extensions is not guaranteed. The separate zero-reload bootstrap for existing views remains fixture-tested only. Do not reload an active editor to obtain this capability or assume installing files updates its loaded code. Keep the saved Bridge draft and check the [candidate limits](COMPATIBILITY.md#draft-synchronization); an unsupported existing view remains read-only.
+
+Source contributors can repeat the account-free boundaries with:
+
+```powershell
+node --test test/native-composer-context.test.mjs test/native-view-discovery.test.mjs test/native-draft-independent.test.mjs test/native-draft-contract-review.test.mjs
+node scripts/live-draft-browser-check.mjs --webkit
+```
+
+These commands use synthetic fixtures. They do not operate an installed editor or prove physical-phone, clean-machine or production deployment acceptance.
+
+For a conflict, keep the newer native edit and the saved Bridge copy, then choose the intended text deliberately. For an unknown outcome, inspect VS Code before retrying: loss of an acknowledgment does not show whether replacement occurred. Draft help explains unavailable capabilities; save failures, conflicts and uncertain writes are reported separately.
 
 ## Upgrading an installation
 

@@ -6,7 +6,7 @@
 
 Runs on **Windows 10/11 x64**. Open it in your phone's browser through a private Tailscale connection. Your PC must stay on and connected.
 
-**Experimental:** the [Windows installer](https://github.com/fortnite-bot/codex-local-bridge/releases/tag/v0.5.0-alpha.1) is unsigned. Fresh-PC and physical-phone testing is still pending. Codex or VS Code updates can require fixes. This does not add phone control to the official ChatGPT app.
+**Release scope:** the [Windows installer](https://github.com/fortnite-bot/codex-local-bridge/releases) is unsigned. Fresh-PC, reboot and physical-phone acceptance remain unverified. Read the [1.0 compatibility contract](docs/COMPATIBILITY.md#10-compatibility-contract) for supported versions and candidate native-draft limits. This does not add phone control to the official ChatGPT app.
 
 ![Codex Phone Control showing a queued message](docs/images/queue-fixture.png)
 

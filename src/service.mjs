@@ -70,6 +70,7 @@ export class BridgeService extends EventEmitter {
       queueIdleMs = 60000,
       editorQueue,
       editorDrafts,
+      bridgeDrafts,
       editorHosts,
       journal,
       statusOptions
@@ -93,6 +94,7 @@ export class BridgeService extends EventEmitter {
     this.editorHosts = editorHosts;
     this.journal = journal;
     this.editorDrafts = editorDrafts;
+    this.bridgeDrafts = bridgeDrafts;
     this.legacyHistory = new Set();
     this.historyThreads = new Map();
     this.itemHistory = new ItemHistory(rpc, {

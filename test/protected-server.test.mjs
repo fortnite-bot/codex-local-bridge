@@ -162,7 +162,7 @@ test(
         if (message.method === 'thread/read')
           result = {
             thread: {
-              id: 'fixture_thread',
+              id: message.params.threadId === 'fixture_photo' ? 'fixture_photo' : 'fixture_thread',
               name: 'Synthetic fixture',
               cwd: root,
               turns: [],
@@ -429,10 +429,20 @@ test(
       file = path.join(runtime, 'uploads', image.id);
     assert.ok(isProtected(fs.readFileSync(file)));
     assert.deepEqual(readProtectedFile(file, cipher), png);
-    const releasedImage=await deviceRequest('/api/uploads/'+image.id+'/release',{requestId:crypto.randomUUID(),unused:true});
-    assert.equal(releasedImage.releaseScheduled,true);
-    const earlyCleanup=await deviceRequest('/api/maintenance/cleanup-uploads',{requestId:crypto.randomUUID(),olderThan:'1970-01-01'});
-    assert.equal(earlyCleanup.removed,0,'The server grace period cannot be shortened by a client');
+    const releasedImage = await deviceRequest('/api/uploads/' + image.id + '/release', {
+      requestId: crypto.randomUUID(),
+      unused: true
+    });
+    assert.equal(releasedImage.releaseScheduled, true);
+    const earlyCleanup = await deviceRequest('/api/maintenance/cleanup-uploads', {
+      requestId: crypto.randomUUID(),
+      olderThan: '1970-01-01'
+    });
+    assert.equal(
+      earlyCleanup.removed,
+      0,
+      'The server grace period cannot be shortened by a client'
+    );
     assert.ok(fs.existsSync(file));
     await assert.rejects(
       deviceRequest('/api/uploads', { mime: 'image/png' }, Buffer.from('not an image')),
@@ -502,11 +512,75 @@ test(
       false
     );
     const draftTarget = '/api/threads/fixture_thread/draft',
-      draftBody = { requestId: crypto.randomUUID(), text: 'SYNTHETIC_PROTECTED_DRAFT_3947', attachments: [image.id], expectedRevision: null },
+      draftBody = {
+        requestId: crypto.randomUUID(),
+        text: 'SYNTHETIC_PROTECTED_DRAFT_3947',
+        attachments: [image.id],
+        expectedRevision: null
+      },
       savedDraft = await deviceRequest(draftTarget, draftBody);
     assert.equal(savedDraft.draft.text, draftBody.text);
     assert.equal(savedDraft.nativeWritable, false);
-    assert.equal((await deviceRequest('/api/uploads/'+image.id+'/release',{requestId:crypto.randomUUID(),unused:true})).releaseScheduled,false,'A browser cannot release an attachment referenced by a saved draft');
+    // Exercise the real service factory, not a manually assigned draft store:
+    // saved browser photos must still resolve after their blob URL is gone.
+    const photoTarget = '/api/threads/fixture_photo/draft';
+    const photoDraft = await deviceRequest(photoTarget, {
+      requestId: crypto.randomUUID(),
+      text: 'SYNTHETIC_PHOTO_CAPTION_9721',
+      attachments: [image.id],
+      expectedRevision: null
+    });
+    const photoPath = '/api/threads/fixture_photo/media/draft-' + image.id + '/0';
+    const photoResponse = await fetch(base + photoPath, { headers });
+    assert.equal(
+      photoResponse.status,
+      200,
+      'The backend-created service must receive the shared protected draft store'
+    );
+    assert.equal(photoResponse.headers.get('content-type'), 'image/png');
+    const photoBytes = Buffer.from(await photoResponse.arrayBuffer());
+    assert.deepEqual(photoBytes, png);
+    assert.equal(photoBytes.readUInt32BE(16), 1);
+    assert.equal(photoBytes.readUInt32BE(20), 1);
+    assert.ok(
+      isProtected(fs.readFileSync(file)),
+      'Reading a preview must leave its stored image encrypted'
+    );
+    for (const deniedPath of [
+      '/api/threads/fixture_unrelated/media/draft-' + image.id + '/0',
+      '/api/threads/fixture_photo/media/draft-' + crypto.randomUUID() + '/0',
+      '/api/threads/fixture_photo/media/draft-' + image.id + '/1'
+    ])
+      assert.equal((await fetch(base + deniedPath, { headers })).status, 404);
+    await deviceRequest(photoTarget, {
+      requestId: crypto.randomUUID(),
+      text: '',
+      attachments: [],
+      expectedRevision: photoDraft.draft.revision
+    });
+    assert.equal(
+      (await fetch(base + photoPath, { headers })).status,
+      404,
+      'Removing the draft attachment revokes its preview even while another draft retains the upload'
+    );
+    assert.equal(
+      (
+        await fetch(base + '/api/threads/fixture_thread/media/draft-' + image.id + '/0', {
+          headers
+        })
+      ).status,
+      200
+    );
+    assert.equal(
+      (
+        await deviceRequest('/api/uploads/' + image.id + '/release', {
+          requestId: crypto.randomUUID(),
+          unused: true
+        })
+      ).releaseScheduled,
+      false,
+      'A browser cannot release an attachment referenced by a saved draft'
+    );
     // Hold an already-admitted control through journal settlement. Backup must
     // also wait for its outer device-audit outcome, rather than copying midway.
     const heldBody = { ...queuedBody, requestId: crypto.randomUUID() },
@@ -515,7 +589,11 @@ test(
       heldProof = await proof(target, heldBody),
       backupProof = await proof('/api/maintenance/backup', backupBody),
       blockedProof = await proof('/api/schedules', blockedBody),
-      blockedDraftBody = { ...draftBody, requestId: crypto.randomUUID(), expectedRevision: savedDraft.draft.revision },
+      blockedDraftBody = {
+        ...draftBody,
+        requestId: crypto.randomUUID(),
+        expectedRevision: savedDraft.draft.revision
+      },
       blockedDraftProof = await proof(draftTarget, blockedDraftBody),
       enrollmentChallenge = await (
         await fetch(base + '/api/devices/challenge', { headers })
@@ -589,7 +667,11 @@ test(
     const auditBefore = fs.readFileSync(path.join(runtime, 'device-audit.jsonl')),
       registryBefore = fs.readFileSync(path.join(runtime, 'devices.json'));
     for (const [pathName, value, extra] of [
-      [draftTarget, blockedDraftBody, { 'X-Bridge-Device-Proof': JSON.stringify(blockedDraftProof) }],
+      [
+        draftTarget,
+        blockedDraftBody,
+        { 'X-Bridge-Device-Proof': JSON.stringify(blockedDraftProof) }
+      ],
       ['/api/schedules', blockedBody, { 'X-Bridge-Device-Proof': JSON.stringify(blockedProof) }],
       ['/api/devices/enroll', enrollment, {}],
       ['/api/devices/operator/commit', operatorCommit, {}]
@@ -612,7 +694,10 @@ test(
     assert.equal(backupResponse.status, 200, JSON.stringify(backupResult));
     const backupDirectory = path.join(runtime, 'backups', backupResult.backupId);
     const draftName = crypto.createHash('sha256').update('fixture_thread').digest('hex') + '.cbe';
-    assert.deepEqual(JSON.parse(readProtectedFile(path.join(backupDirectory, 'drafts', draftName), cipher)), savedDraft.draft);
+    assert.deepEqual(
+      JSON.parse(readProtectedFile(path.join(backupDirectory, 'drafts', draftName), cipher)),
+      savedDraft.draft
+    );
     await verifyStateBackup(
       backupDirectory,
       trustedPublicKey.export({ format: 'pem', type: 'spki' }),

@@ -223,7 +223,7 @@ test('synthetic native draft port receives revision-checked intentional clear; n
       read: () => ({ text: 'Native', revision: 'newer' }),
       compareAndSet: async (id, body) => {
         calls.push({ id, body });
-        return { applied: true };
+        return { applied: true, revision: 'acknowledged_clear' };
       }
     },
     store = new BridgeDrafts({
@@ -696,4 +696,15 @@ test('a delayed save from an old visit cannot replace the later visit cached on 
   release({draft:{revision:'one'}});await saving;
   assert.deepEqual(drafts.kept.get('thread'),{text:'Latest unsaved visit',attachments:['latest_photo'],pending:true});
   assert.equal(drafts.saves.size,0);
+});
+
+test('a successful native write retains its own acknowledgement instead of adopting a later native edit',async t=>{
+ const root=fixture(t),ack='epoch:2';let native={text:'Before',revision:'epoch:1'};
+ const store=new BridgeDrafts({runtime:root,cipher:new StorageCipher(Buffer.alloc(32,9)),native:{read:()=>native,compareAndSet:async()=>{native={text:'New native edit after the write',revision:'epoch:3'};return{applied:true,revision:ack};}}});
+ const saved=await store.save('thread',{text:'Phone edit',attachments:[],expectedRevision:null,nativeRevision:'epoch:1'});
+ assert.equal(saved.draft.nativeSync,'synced');assert.equal(saved.draft.nativeRevision,ack);assert.equal(saved.nativeDraft.revision,'epoch:3');
+ let content={text:'',attachments:[]};const bodies=[];
+ const drafts=new ComposerDrafts({api:async(_url,body)=>{if(!body)return saved;bodies.push(body);return{...saved,draft:{...saved.draft,nativeSync:'conflict'}};},capture:()=>content,restore:value=>{content=value;},notice:()=>{}});
+ drafts.prepare('thread');await drafts.open('thread');content={text:'Next phone edit',attachments:[]};drafts.touch();await drafts.leave('next');
+ assert.equal(bodies[0].nativeRevision,ack);assert.equal(drafts.current.nativeRevision,ack,'A conflict must not silently authorize overwriting the newer native edit');
 });
