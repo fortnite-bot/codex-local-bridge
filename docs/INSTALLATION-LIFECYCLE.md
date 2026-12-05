@@ -1,6 +1,6 @@
 # Versioned Windows setup
 
-Public downloads remain source releases. The new Windows build produces an **unsigned installer candidate** in release CI. It has not been published or accepted on a clean Windows machine. The legacy PowerShell installer still copies files in place; it does not migrate itself into the new layout. Existing legacy destinations are refused by graphical setup rather than adopted or overwritten.
+Version [0.5.0-alpha.1](https://github.com/fortnite-bot/codex-local-bridge/releases/tag/v0.5.0-alpha.1) distributes an **unsigned experimental installer**. Clean-machine and physical-phone acceptance remain unverified. The legacy PowerShell installer still copies files in place; it does not migrate itself into the new layout. Existing legacy destinations are refused by graphical setup rather than adopted or overwritten.
 
 ## Payload and persistent data
 

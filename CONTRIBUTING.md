@@ -107,4 +107,4 @@ AI-assisted work follows the same requirements: verify APIs and dependencies, re
 
 Do not reload editors, stop backends, change permissions, or submit prompts as a side effect of inspecting the repository. Native VS Code remains the primary interface. Capability detection should report unsupported features without changing native files or treating unknown delivery as safe to repeat.
 
-Main requires pull requests and the eight strict CI contexts for administrators too. This solo project requires no independent approval; do not describe an automated pass or maintainer self-review as independent review. Changes to protection settings need an observed readback, not just documentation.
+Main requires pull requests and nine strict CI contexts for administrators too: the Windows/Linux runtime matrix, browser, secrets, both upstream checks and the packaged Windows application. This solo project requires no independent approval; do not describe an automated pass or maintainer self-review as independent review. Changes to protection settings need an observed readback, not just documentation.

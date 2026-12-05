@@ -4,9 +4,9 @@
 
 **Keep working with Codex from your phone.** See what it's doing on your PC, send a follow-up, or stop a response without going back to your desk. VS Code stays your main editor.
 
-Runs on **Windows 10/11**. Open it in your phone's browser through a private Tailscale connection. Your PC must stay on and connected.
+Runs on **Windows 10/11 x64**. Open it in your phone's browser through a private Tailscale connection. Your PC must stay on and connected.
 
-**Experimental:** [Named source releases](https://github.com/fortnite-bot/codex-local-bridge/releases) include version information and checksums. Codex or VS Code updates can require fixes. This does not add phone control to the official ChatGPT app.
+**Experimental:** the [Windows installer](https://github.com/fortnite-bot/codex-local-bridge/releases/tag/v0.5.0-alpha.1) is unsigned. Fresh-PC and physical-phone testing is still pending. Codex or VS Code updates can require fixes. This does not add phone control to the official ChatGPT app.
 
 ![Codex Local Bridge showing a queued message](docs/images/queue-fixture.png)
 
@@ -29,10 +29,10 @@ Set it up once on your PC, then keep using the same private link from your phone
 
 1. Have VS Code with Codex installed and signed in.
 2. Install Tailscale on your PC and phone and connect both devices.
-3. Follow the [PC setup guide](docs/GETTING-STARTED.md). You'll also need Node.js 22.13+ and Python 3; the guide covers the requirements and commands.
+3. Download the Windows **Setup.exe** and follow the [PC setup guide](docs/GETTING-STARTED.md): choose your workspace, scan the pairing QR and approve the browser key.
 4. Open your private link on your phone and choose a chat.
 
-The source setup guide uses PowerShell. Packaged Windows setup is experimental; use only the assets attached to a named release. If something goes wrong, start with [troubleshooting](docs/OPERATIONS.md#troubleshooting).
+Packaged setup needs .NET Framework 4.8, with no developer tools or terminal. Existing source installations use the separate [source setup and upgrade route](docs/SOURCE-SETUP.md). For help, start with [troubleshooting](docs/OPERATIONS.md#troubleshooting).
 
 ## Using it
 
@@ -47,7 +47,7 @@ You can keep using VS Code while the phone view is open. Some native queue featu
 
 ## Keep access private
 
-Your paired phone can instruct Codex and answer its approvals. Keep your pairing link and access code private, use your own trusted devices, and keep Codex's approval controls enabled. Background mode keeps your PC awake, including on battery.
+Your paired phone can instruct Codex and answer its approvals. Keep your pairing link and access code private, use your own trusted devices, and keep Codex's approval controls enabled. Choose startup and keep-awake behavior in the PC app; battery keep-awake consumes power.
 
 ## Help and development
 

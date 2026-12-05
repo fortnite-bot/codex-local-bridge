@@ -1,6 +1,6 @@
 # Versions and releases
 
-Download named snapshots from [GitHub Releases](https://github.com/fortnite-bot/codex-local-bridge/releases). The initial `v0.2.0-alpha.1` release is experimental **source**, not a packaged Windows installer. Follow [Getting started](GETTING-STARTED.md). No upstream executables, local credentials, runtime data or machine-configured VSIX files belong in a public release.
+Download named versions from [GitHub Releases](https://github.com/fortnite-bot/codex-local-bridge/releases). Version `0.5.0-alpha.1` adds the experimental Windows installer; earlier releases contain source only. Follow [Getting started](GETTING-STARTED.md). No upstream editor/Codex executables, local credentials, runtime data or machine-configured VSIX files belong in a public release.
 
 ## Version policy
 

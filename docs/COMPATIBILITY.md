@@ -6,6 +6,8 @@ Codex Local Bridge supports Windows 10/11 with standard Microsoft VS Code and th
 
 The project is experimental. Codex's app-server protocol, the editor's launcher setting, and native queue/draft formats can change. Unsupported or ambiguous integrations disable affected controls. There is no exhaustive upstream version matrix or long-duration reliability guarantee.
 
+The packaged target is Windows 10/11 **x64**, .NET Framework 4.8 and stable Microsoft VS Code with the official Codex extension. The installer bundles Node 24; it does not bundle VS Code, Codex or Tailscale. Native and protocol evidence below identifies the narrower combinations actually checked. The phone layout targets iPhone 13 Pro Safari: WebKit fixtures exercise its 390×844 CSS-pixel viewport, reduced keyboard viewport and landscape, while physical iPhone and fresh-PC/reboot acceptance remain pending. Android Chrome is not a claimed deployment target.
+
 Inspector discovery is isolated in `editor-owner/native-discovery.cjs`; private binding validation and execution stay in the native queue adapter. Its capability-based interface separates readable state, queue editing, queued dispatch, admission and server-queue observation. This makes unsupported changes safer to contain, not stable across upstream releases. Core history/streaming and normal app-server operations do not depend on heap discovery. Use the existing per-capability opt-ins; no general permission to bypass a missing native interface is implied.
 
 ## Versioned evidence
