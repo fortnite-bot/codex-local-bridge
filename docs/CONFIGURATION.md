@@ -23,10 +23,13 @@ Follow [Getting started](GETTING-STARTED.md) first. Setup requires a real Codex 
 
 Existing configuration and token files are retained by setup. Updating source code therefore does not reset local feature choices. The [runtime validator](../src/config.mjs) is authoritative for accepted field shapes; unknown fields are preserved for compatibility rather than silently removed.
 
+To replace a moved Codex executable, use [executable repair](OPERATIONS.md#executable-repair). It updates only the active configuration's executable path rather than rerunning first-install setup.
+
 ## Connection settings
 
 | Field | Initial or fallback value | Meaning |
 | --- | --- | --- |
+| `configVersion` | Absent in older source setups; managed upgrade adds `1` | Configuration format. Unknown versions are refused; migration to version 1 preserves existing settings. |
 | `codexPath` | Required; setup resolves `--codex` | Absolute path to the configured existing Codex executable. The managed installer points it to its local matching engine copy. |
 | `workspaces` | Required; setup resolves `--workspace`, or defaults to the source directory's parent | Nonempty array of absolute workspace paths. New chat creation is restricted to this configured list. Supplying an explicit workspace is recommended. |
 | `backendHost` | `127.0.0.1` | Local app-server address. Only `127.0.0.1` and `::1` are accepted. |

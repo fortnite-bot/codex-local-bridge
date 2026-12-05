@@ -1,7 +1,9 @@
 $ErrorActionPreference='Stop'
 $bridgeSource=$PSScriptRoot
 $bridgeTarget=Join-Path $env:LOCALAPPDATA 'CodexBridge'
-$bridgeConfig=Get-Content -LiteralPath (Join-Path $bridgeSource 'runtime\config.json') -Raw|ConvertFrom-Json
+. (Join-Path $bridgeSource 'scripts\Installation-State.ps1')
+$bridgeHadInstallation=Test-Path -LiteralPath (Join-Path $bridgeTarget 'runtime\installation.json')
+$bridgeConfig=Get-BridgeUpgradeConfig -SourceRoot $bridgeSource -TargetRoot $bridgeTarget
 if($bridgeSource -eq $bridgeTarget){throw 'Run the installer from the source project.'}
 if((Test-Path -LiteralPath $bridgeTarget) -and -not (Test-Path -LiteralPath (Join-Path $bridgeTarget 'runtime\installation.json'))){throw 'The installation folder already exists but is not a managed Bridge installation.'}
 function Copy-BridgeFolder([string]$From,[string]$To){
@@ -48,7 +50,7 @@ if(-not (Test-Path -LiteralPath $bridgeAdapter)){
 }
 # Freeze only this app's web process before copying its durable state. The
 # detached Codex engine and every unrelated process keep running.
-$bridgeStateRoot=if(Test-Path -LiteralPath (Join-Path $bridgeRuntime 'bridge.json')){$bridgeTarget}else{$bridgeSource}
+$bridgeStateRoot=if($bridgeHadInstallation){$bridgeTarget}else{$bridgeSource}
 $bridgeStateFile=Join-Path $bridgeStateRoot 'runtime\bridge.json'
 if(Test-Path -LiteralPath $bridgeStateFile){
   $bridgeState=Get-Content -LiteralPath $bridgeStateFile -Raw|ConvertFrom-Json
@@ -64,8 +66,9 @@ foreach($bridgeFile in @('access-token','backend-token','backend.json','receipts
   $bridgeTo=Join-Path $bridgeRuntime $bridgeFile
   if($bridgeFrom -ne $bridgeTo -and (Test-Path -LiteralPath $bridgeFrom)){Copy-Item -LiteralPath $bridgeFrom -Destination $bridgeTo -Force}
 }
-$bridgeConfig.codexPath=$bridgePinnedEngine
-$bridgeConfig|Add-Member -NotePropertyName supervisorPort -NotePropertyValue 4864 -Force
+$bridgeSourceUploads=Join-Path $bridgeStateRoot 'runtime\uploads'
+if($bridgeStateRoot -ne $bridgeTarget -and (Test-Path -LiteralPath $bridgeSourceUploads)){Copy-BridgeFolder $bridgeSourceUploads (Join-Path $bridgeRuntime 'uploads')}
+$bridgeConfig=Set-BridgeManagedEngine -Config $bridgeConfig -CodexPath $bridgePinnedEngine
 Write-BridgeJson (Join-Path $bridgeRuntime 'config.json') $bridgeConfig
 Write-BridgeJson (Join-Path $bridgeRuntime 'installation.json') @{sourceRoot=$bridgeSource;root=$bridgeTarget;installedAt=[DateTimeOffset]::UtcNow.ToString('o');nodePath=$bridgeNode;codexPath=$bridgePinnedEngine;publicOrigin=$bridgeConfig.publicOrigin}
 $bridgePowerShell=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'

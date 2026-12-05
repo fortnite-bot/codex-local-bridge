@@ -44,6 +44,8 @@ Stop intent survives recovery; a later queue notification must not silently resu
 
 Unsupported rich context, explicit permission overrides, or incompatible captured Plan settings require handling in VS Code.
 
+Fallback accepts only the known text/photo shape. Unknown row, context, image or submission-option fields are refused rather than silently dropped, even if an unknown field is empty. Captured service tiers, nonlocal execution hosts and unverified mode settings also require a native retry.
+
 ## Drafts, questions, and approvals
 
 **Draft in VS Code** shows persisted native draft text. **Use text on phone** copies it into an empty phone composer. It does not overwrite a phone edit, write back to VS Code, or flatten unsupported rich context. Changes appear when VS Code saves its draft state, rather than after every keystroke.

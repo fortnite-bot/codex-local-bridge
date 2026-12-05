@@ -7,10 +7,11 @@ export const RUNTIME = path.join(ROOT, 'runtime');
 
 export function validateConfig(c) {
   if (!c || typeof c !== 'object' || Array.isArray(c)) throw new Error('Bridge configuration must be a JSON object. See docs/CONFIGURATION.md.');
+  if (c.configVersion !== undefined && c.configVersion !== 1) throw new Error('Unsupported configuration version. Use a compatible Bridge installer.');
   if (typeof c.codexPath !== 'string' || !path.isAbsolute(c.codexPath)) throw new Error('Configure an absolute codexPath. Run setup again.');
   let executableExists = false;
   try { executableExists = fs.statSync(c.codexPath).isFile(); } catch { /* Report the setting, never its private value. */ }
-  if (!executableExists) throw new Error('Configured Codex executable is missing or is not a file. Run setup again.');
+  if (!executableExists) throw new Error('Configured Codex executable is missing or is not a file. Run node scripts/setup.mjs --repair-codex --codex <new-path>.');
   if (!Array.isArray(c.workspaces) || !c.workspaces.length || c.workspaces.some(w => typeof w !== 'string' || !path.isAbsolute(w))) throw new Error('Configure workspaces as a non-empty array of absolute paths.');
   for (const name of ['allowLan', 'nativeQueueControls', 'nativeServerQueue', 'nativeQueuedDispatch', 'nativeQueueAdmission']) {
     if (c[name] !== undefined && typeof c[name] !== 'boolean') throw new Error(`${name} must be a JSON boolean (true or false), not text.`);
@@ -55,10 +56,30 @@ export function loadConfig(file = path.join(RUNTIME, 'config.json')) {
   return validateConfig(config);
 }
 
-export function secrets() {
+export function readCredential(file) {
+  let token;
+  try {
+    const stat = fs.statSync(file);
+    if (!stat.isFile() || stat.size > 256) throw Error('Invalid size');
+    token = fs.readFileSync(file, 'utf8').trim();
+    if (!/^[A-Za-z0-9_-]{43}$/.test(token) || Buffer.from(token, 'base64url').length !== 32 || Buffer.from(token, 'base64url').toString('base64url') !== token) throw Error('Invalid encoding');
+  } catch {
+    throw Object.assign(new Error(`Bridge ${path.basename(file)} credential is missing or damaged. Restore a valid credential from a protected backup. Do not rotate backend credentials while native sessions are active. See docs/OPERATIONS.md#credential-repair.`), {code:'credential_invalid'});
+  }
+  return token;
+}
+
+export function checkExistingCredentials(directory = RUNTIME) {
+  for (const name of ['backend-token', 'access-token']) {
+    const file = path.join(directory, name);
+    if (fs.existsSync(file)) readCredential(file);
+  }
+}
+
+export function secrets(directory = RUNTIME) {
   return {
-    backendToken: fs.readFileSync(path.join(RUNTIME, 'backend-token'), 'utf8').trim(),
-    accessToken: fs.readFileSync(path.join(RUNTIME, 'access-token'), 'utf8').trim()
+    backendToken: readCredential(path.join(directory, 'backend-token')),
+    accessToken: readCredential(path.join(directory, 'access-token'))
   };
 }
 

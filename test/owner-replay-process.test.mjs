@@ -1,5 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';import path from 'node:path';import http from 'node:http';
+import crypto from 'node:crypto';
 import {spawn} from 'node:child_process';import readline from 'node:readline';import {once,EventEmitter} from 'node:events';
 import {ROOT,RUNTIME} from '../src/config.mjs';import {OwnerHub,RoutedRpc} from '../src/owner-hub.mjs';import {BridgeService} from '../src/service.mjs';
 
@@ -20,7 +21,8 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
 
 test('real owner relay recovers pending questions across a dropped channel without restarting native work or replaying answers',async t=>{
   await fs.mkdir(RUNTIME,{recursive:true});const directory=await fs.mkdtemp(path.join(RUNTIME,'owner-replay-test-'));
-  const server=http.createServer((_req,res)=>{res.end('{}');}),hub=new OwnerHub(server,'fixture-backend');let offline=false;
+  const backendToken=crypto.randomBytes(32).toString('base64url');
+  const server=http.createServer((_req,res)=>{res.end('{}');}),hub=new OwnerHub(server,backendToken);let offline=false;
   const accept=hub.accept.bind(hub);hub.accept=ws=>offline?ws.close():accept(ws);
   server.listen(0,'127.0.0.1');await once(server,'listening');
   const fallback=new EventEmitter();fallback.epoch=1;fallback.ready=true;
@@ -37,7 +39,7 @@ test('real owner relay recovers pending questions across a dropped channel witho
   for(const name of ['owner-proxy.mjs','shared-editor.mjs','rpc.mjs','config.mjs','item-history.mjs','pending-native-requests.mjs'])await fs.copyFile(path.join(ROOT,'src',name),path.join(directory,'src',name));
   await fs.writeFile(path.join(directory,'native.mjs'),nativeSource);
   await fs.writeFile(path.join(directory,'runtime/config.json'),JSON.stringify({codexPath:process.execPath,workspaces:[directory],backendHost:'127.0.0.1',backendPort:server.address().port,webHost:'127.0.0.1',webPort:server.address().port}));
-  await fs.writeFile(path.join(directory,'runtime/backend-token'),'fixture-backend');await fs.writeFile(path.join(directory,'runtime/access-token'),'fixture-access');
+  await fs.writeFile(path.join(directory,'runtime/backend-token'),backendToken);await fs.writeFile(path.join(directory,'runtime/access-token'),crypto.randomBytes(32).toString('base64url'));
   child=spawn(process.execPath,[path.join(directory,'src/owner-proxy.mjs'),path.join(directory,'native.mjs'),'app-server'],{env:{...process.env,CODEX_BRIDGE_NATIVE_CLI:process.execPath},windowsHide:true,stdio:['pipe','pipe','pipe']});
   exit=once(child,'exit');child.stderr.on('data',data=>{stderr=(stderr+data).slice(-2000);});
   readline.createInterface({input:child.stdout}).on('line',line=>{
@@ -55,7 +57,7 @@ test('real owner relay recovers pending questions across a dropped channel witho
   assert.equal(service.approvals.size,1);const question=[...service.approvals.values()][0];assert.equal(JSON.parse(question.rpcId)[2],'0');
   // Replace the web hub and service while the exact same relay/native process
   // waits on its callback. The reconnect reloads only the fixture's web address.
-  const replacementServer=http.createServer((_req,res)=>{res.end('{}');}),replacementHub=new OwnerHub(replacementServer,'fixture-backend');
+  const replacementServer=http.createServer((_req,res)=>{res.end('{}');}),replacementHub=new OwnerHub(replacementServer,backendToken);
   replacementServer.listen(0,'127.0.0.1');await once(replacementServer,'listening');
   const replacementRpc=new RoutedRpc(fallback,replacementHub);resources.push({server:replacementServer,hub:replacementHub,rpc:replacementRpc});
   const configFile=path.join(directory,'runtime/config.json'),config=JSON.parse(await fs.readFile(configFile,'utf8'));config.webPort=replacementServer.address().port;await fs.writeFile(configFile,JSON.stringify(config));
