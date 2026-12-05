@@ -1,3 +1,5 @@
+import {isContinuableNativeReview} from './review-state.js';
+
 const visibleTypes = new Set(['userMessage','agentMessage','plan','commandExecution','mcpToolCall','fileChange','dynamicToolCall','imageView','savedToolCall','collabAgentToolCall']);
 const nativeTools=new Set(['commandExecution','mcpToolCall','fileChange','dynamicToolCall','imageView']);
 const bounded = text => text.length > 18000 ? text.slice(0,9000) + '\n[…display shortened…]\n' + text.slice(-9000) : text;
@@ -117,7 +119,7 @@ export function promptSegment(entries){
 export function threadStatusLabel(thread){
   const status=thread.thread?.status||thread.status, flags=status?.activeFlags||[];
   const latest=thread.turns?.[0];
-  if(thread.reviewRequired||latest?.status==='failed'&&latest.error?.codexErrorInfo==='misalignmentPolicyViolation')return 'Review';
+  if(thread.reviewRequired === true && (!latest || isContinuableNativeReview(latest)))return 'Review';
   const pending=(thread.approvals||[]).filter(request=>!['queued','sending','resolved'].includes(request.status));
   if(thread.questionPending||flags.includes('waitingOnUserInput')||pending.some(request=>request.method==='item/tool/requestUserInput'))return 'Question';
   if(thread.approvalPending||flags.includes('waitingOnApproval')||pending.length)return 'Review';

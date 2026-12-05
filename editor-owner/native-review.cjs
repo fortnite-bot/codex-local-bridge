@@ -24,6 +24,9 @@ function inspectReview(native, threadId) {
   const explanation = details?.detailedExplanation;
   if (typeof explanation !== 'string' || !explanation.trim() || explanation.length > 200000) return null;
   const message = details?.steer?.message, target = details?.reviewTarget;
+  // Native Codex marks findings without a continuation message as ended.
+  // Such findings cannot authorize a same-chat review action.
+  if (typeof message !== 'string' || !message.trim()) return null;
   const version = manager.requestClient?.getAppServerVersion?.();
   // Conservative capability floor, including target-based review support.
   // Unknown/development versions do not authorize a writable capability.

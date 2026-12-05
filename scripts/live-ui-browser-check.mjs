@@ -53,9 +53,11 @@ try {
   };
   let head = [message('latest', 'agentMessage', 'Latest synthetic output'), collab];
   const detail = () => ({
+    revision,streamId:'fixture',
     thread: threads.find((row) => row.id === 'a'),
     items: head,
     controlled: true,
+    reviewRequired:fixtureReview?.canContinue===true&&fixtureReview?.canSendToChat===true,
     activeTurn: latestNativeTurn ? (latestNativeTurn.status==='inProgress'?latestNativeTurn:null) : {id:'running'},
     turns: latestNativeTurn ? [latestNativeTurn] : [],
     queue: { data: [] },
@@ -76,7 +78,10 @@ try {
   const visibleEvents = [],
     childGuard = new ChildOutputVisibility();
   const emit = (method, params) => {
-    if(params.threadId==='a'&&['turn/started','turn/completed'].includes(method))latestNativeTurn=params.turn;
+    if(params.threadId==='a'&&['turn/started','turn/completed'].includes(method)){
+      latestNativeTurn=params.turn;
+      threads=threads.map(thread=>thread.id==='a'?{...thread,status:{type:method==='turn/started'?'active':'idle'}}:thread);
+    }
     if (['bridge/agentOutput', 'bridge/supervisorActivity'].includes(method))
       visibleEvents.push({ method, params });
     return send({ event: { method, params, streamId: 'fixture', revision: ++revision } });
@@ -398,32 +403,46 @@ try {
   assert.doesNotMatch(JSON.stringify(visibleEvents), /PRIVATE/);
   assert.doesNotMatch(await page.locator('#chat').textContent(), /PRIVATE/);
   assert.deepEqual(errors, []);
+  const safetyTurn=(id,continuable=true)=>({id,status:'failed',error:{codexErrorInfo:'misalignmentPolicyViolation',misalignment:{detailedExplanation:'Synthetic findings',...(continuable?{steer:{message:'Native continuation context'}}:{})}}});
   await page.locator('#message').fill('Keep this draft during review');
-  await emit('turn/completed', {threadId:'a',turn:{id:'safety_pause',status:'failed',error:{codexErrorInfo:'misalignmentPolicyViolation'}}});
-  await page.getByText('Review', {exact:true}).waitFor();
-  assert.equal(await page.locator('#native-review').isVisible(), true);
-  assert.equal(await page.locator('#queue').isDisabled(), true);
-  assert.equal(await page.locator('#message').inputValue(), 'Keep this draft during review');
-  await page.getByText('The native review could not be read.', {exact:false}).waitFor();
-  assert.equal(await page.locator('#continue-native-review').isDisabled(), true);
-  await page.locator('#close-native-review').click();
+  for(const terminal of [{id:'terminal_raw',status:'failed',error:{codexErrorInfo:'misalignmentPolicyViolation'}},safetyTurn('terminal_findings',false)]){
+    await emit('turn/completed',{threadId:'a',turn:terminal});
+    await push();
+    await page.getByText('Stopped',{exact:true}).waitFor();
+    assert.equal(await page.locator('#native-review').isVisible(),false);
+    assert.equal(await page.locator('#native-review-dialog').isVisible(),false);
+    assert.equal(await page.locator('#queue').isEnabled(),true);
+    assert.equal(await page.locator('#message').inputValue(),'Keep this draft during review');
+  }
+
+  for(const capabilities of [null,{canContinue:false,canSendToChat:true},{canContinue:true,canSendToChat:false}]){
+    fixtureReview=capabilities?{threadId:'a',turnId:'unavailable_review',revision:'a'.repeat(64),explanation:'Synthetic findings',...capabilities}:null;
+    await emit('turn/completed',{threadId:'a',turn:safetyTurn('unavailable_review')});
+    await push();
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    assert.equal(await page.locator('#native-review').isVisible(),false);
+    assert.equal(await page.locator('#native-review-dialog').isVisible(),false);
+    assert.equal(await page.locator('#queue').isEnabled(),true);
+  }
   fixtureReview = {threadId:'a',turnId:'safety_pause',revision:'a'.repeat(64),explanation:'Synthetic findings <script>throw new Error("must stay text")</script>',canContinue:true,canSendToChat:true};
-  await emit('turn/completed', {threadId:'a',turn:{id:'safety_pause',status:'failed',error:{codexErrorInfo:'misalignmentPolicyViolation',misalignment:{detailedExplanation:'Synthetic findings <script>throw new Error("must stay text")</script>'}}}});
-  await page.locator('#review-findings').click();
+  await emit('turn/completed', {threadId:'a',turn:{id:'safety_pause',status:'failed',error:{codexErrorInfo:'misalignmentPolicyViolation',misalignment:{detailedExplanation:'Synthetic findings <script>throw new Error("must stay text")</script>',steer:{message:'Native continuation context'}}}}});
+  await page.locator('#native-review-dialog').waitFor({state:'visible'});
   await page.locator('#native-review-findings').getByText(fixtureReview.explanation,{exact:true}).waitFor();
   assert.equal(await page.locator('#native-review-findings').textContent(), 'Synthetic findings <script>throw new Error("must stay text")</script>');
   assert.equal(await page.locator('#native-review-findings script').count(), 0);
+  assert.equal(await page.locator('#native-review').isVisible(),true);
+  assert.equal(await page.locator('#queue').isDisabled(),true);
+  assert.equal(await page.locator('#message').inputValue(),'Keep this draft during review');
   assert.equal(await page.locator('#continue-native-review').isDisabled(), true);
   await page.locator('#native-review-ack').check();
   assert.equal(await page.locator('#continue-native-review').isEnabled(), true);
   assert.equal(writes.filter(row=>row.path.endsWith('/review')).length, 0);
   await emit('turn/started', {threadId:'a',turn:{id:'reviewed_native_turn',status:'inProgress'}});
-  await page.getByText('This review is no longer current.', {exact:false}).waitFor();
-  await page.locator('#close-native-review').click();
+  await page.locator('#native-review-dialog').waitFor({state:'hidden'});
   await page.locator('#native-review').waitFor({state:'hidden'});
   assert.equal(await page.locator('#queue').isEnabled(), true);
-  await emit('turn/completed', {threadId:'a',turn:{id:'safety_pause',status:'failed',error:{codexErrorInfo:'misalignmentPolicyViolation'}}});
-  await page.locator('#review-findings').click();
+  await emit('turn/completed', {threadId:'a',turn:safetyTurn('safety_pause')});
+  if(!await page.locator('#native-review-dialog').isVisible())await page.locator('#review-findings').click();
   await page.locator('#native-review-findings').getByText(fixtureReview.explanation,{exact:true}).waitFor();
   assert.equal(await page.locator('#native-review-ack').isChecked(), false);
   await page.locator('#native-review-ack').check();
@@ -436,7 +455,7 @@ try {
   assert.equal(decisions[0].body.turnId,'safety_pause');
   assert.equal(decisions[0].body.action,'continue');
   fixtureReview={...fixtureReview,turnId:'second_safety_pause'};
-  await emit('turn/completed',{threadId:'a',turn:{id:'second_safety_pause',status:'failed',error:{codexErrorInfo:'misalignmentPolicyViolation'}}});
+  await emit('turn/completed',{threadId:'a',turn:safetyTurn('second_safety_pause')});
   await page.locator('#native-review-findings').getByText(fixtureReview.explanation,{exact:true}).waitFor();
   assert.equal(await page.locator('#send-review-to-chat').isDisabled(),true);
   await page.locator('#native-review-ack').check();
@@ -446,6 +465,15 @@ try {
   assert.equal(verification.length,2);
   assert.equal(verification[1].body.action,'send-to-chat');
   assert.equal(verification[1].body.turnId,'second_safety_pause');
+  fixtureReview={...fixtureReview,turnId:'third_safety_pause'};
+  await emit('turn/completed',{threadId:'a',turn:safetyTurn('third_safety_pause')});
+  await page.locator('#native-review-dialog').waitFor({state:'visible'});
+  await emit('turn/completed',{threadId:'a',turn:safetyTurn('third_safety_pause',false)});
+  await page.locator('#native-review-dialog').waitFor({state:'hidden'});
+  assert.equal(await page.locator('#native-review').isVisible(),false);
+  assert.equal(await page.locator('#queue').isEnabled(),true);
+  assert.equal(writes.filter(row=>row.path.endsWith('/review')).length,2,'A terminal transition never accepts or resends a review');
+
   assert.equal(sockets, 1);
   assert.equal(
     writes.some((row) => /send|turn|resume/.test(row.path)),

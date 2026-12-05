@@ -14,6 +14,18 @@ const rows = (n) =>
 const line = (type, turn = 'synthetic_turn') =>
   JSON.stringify({ type: 'event_msg', payload: { type, turn_id: turn } }) + '\n';
 
+test('a same-turn terminal warning clears the previous actionable review summary', () => {
+  const cache = new ThreadStatus({request:async()=>({})});
+  try {
+    const turn={id:'review-turn',status:'failed',error:{codexErrorInfo:'misalignmentPolicyViolation',misalignment:{detailedExplanation:'Synthetic findings',steer:{message:'Native continuation'}}}};
+    cache.notify({method:'turn/completed',params:{threadId:'synthetic',turn}});
+    assert.equal(cache.entries.get('synthetic').summary.reviewRequired,true);
+    delete turn.error.misalignment.steer;
+    cache.notify({method:'turn/completed',params:{threadId:'synthetic',turn}});
+    assert.equal(cache.entries.get('synthetic').summary.reviewRequired,false);
+  } finally {cache.close();}
+});
+
 test('activity uses exactly five labels, with reviews and questions taking priority over work',()=>{
   const active={status:{type:'active'}};
   assert.equal(threadStatusLabel({...active,goalStatus:'active'}),'Goal running');
@@ -22,7 +34,11 @@ test('activity uses exactly five labels, with reviews and questions taking prior
   assert.equal(threadStatusLabel({status:{type:'active',activeFlags:['waitingOnApproval']}}),'Review');
   assert.equal(threadStatusLabel({...active,approvals:[{method:'item/tool/requestUserInput'}]}),'Question');
   assert.equal(threadStatusLabel({...active,approvals:[{method:'item/tool/requestUserInput',status:'queued'}]}),'Running');
-  assert.equal(threadStatusLabel({turns:[{status:'failed',error:{codexErrorInfo:'misalignmentPolicyViolation'}}]}),'Review');
+  assert.equal(threadStatusLabel({reviewRequired:true,turns:[{status:'failed',error:{codexErrorInfo:'misalignmentPolicyViolation',misalignment:{detailedExplanation:'Findings',steer:{message:'Native continuation'}}}}]}),'Review');
+  for(const misalignment of [undefined,{detailedExplanation:'Ended findings'},{detailedExplanation:'Ended findings',steer:{message:' '}}])assert.equal(threadStatusLabel({turns:[{status:'failed',error:{codexErrorInfo:'misalignmentPolicyViolation',misalignment}}]}),'Stopped');
+  const ended={status:'failed',error:{codexErrorInfo:'misalignmentPolicyViolation',misalignment:{detailedExplanation:'Ended findings'}}};
+  assert.equal(threadStatusLabel({reviewRequired:true,turns:[ended]}),'Stopped','A stale cached Review flag cannot override the latest terminal turn');
+  assert.equal(threadStatusLabel({reviewRequired:true,turns:[ended],questionPending:true}),'Question','Ignoring terminal safety warnings must preserve genuine questions');
   assert.equal(threadStatusLabel({status:{type:'notLoaded'},statusKnown:false}),'Stopped');
   assert.equal(threadStatusLabel({...active,statusKnown:false,statusStale:true}),'Running');
   assert.equal(threadStatusLabel({goal:{status:'paused'},status:{type:'idle'}}),'Stopped');
@@ -304,4 +320,26 @@ test('four newly created active chats remain visible while the upstream index ca
  assert.equal((await service.list('next-page')).data.length,1);
  assert.equal(JSON.stringify([...service.recentCreations.values()]).includes('Synthetic fixture'),false);
  }finally{service.dispose();}assert.equal(service.recentCreations.size,0);
+});
+
+test('review presentation requires both native actions and the exact current turn',async()=>{
+  const turn={id:'current',status:'failed',error:{codexErrorInfo:'misalignmentPolicyViolation',misalignment:{detailedExplanation:'Findings',steer:{message:'Context'}}}};
+  for(const native of [null,{turnId:'other',canContinue:true,canSendToChat:true},{turnId:'current',canContinue:false,canSendToChat:true},{turnId:'current',canContinue:true,canSendToChat:false}])assert.equal(await BridgeService.prototype.reviewPresentation.call({readReview:async()=>({review:native})},'synthetic',turn),false);
+  assert.equal(await BridgeService.prototype.reviewPresentation.call({readReview:async()=>({review:{turnId:'current',canContinue:true,canSendToChat:true}})},'synthetic',turn),true);
+  assert.equal(await BridgeService.prototype.reviewPresentation.call({readReview:async()=>{throw Error('Disconnected');}},'synthetic',turn),false);
+});
+test('late native review capability cannot resurrect a review after terminal, new work or close',async()=>{
+  for(const replacement of ['terminal','started','closed']){
+    let release,changed=0;
+    const cache=new ThreadStatus({request:async()=>({})},{review:()=>new Promise(resolve=>{release=resolve;}),changed:()=>changed++});
+    const turn={id:'review',status:'failed',error:{codexErrorInfo:'misalignmentPolicyViolation',misalignment:{detailedExplanation:'Findings',steer:{message:'Context'}}}};
+    cache.notify({method:'turn/completed',params:{threadId:'synthetic',turn}});
+    const entry=cache.entries.get('synthetic');assert.equal(entry.summary.reviewRequired,false);
+    await new Promise(resolve=>setImmediate(resolve));
+    if(replacement==='closed')cache.close();
+    else if(replacement==='started')cache.notify({method:'turn/started',params:{threadId:'synthetic',turn:{id:'next',status:'inProgress'}}});
+    else cache.notify({method:'turn/completed',params:{threadId:'synthetic',turn:{...turn,error:{codexErrorInfo:'misalignmentPolicyViolation',misalignment:{detailedExplanation:'Ended'}}}}});
+    release(true);await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(entry.summary.reviewRequired,false);assert.equal(changed,0);cache.close();
+  }
 });

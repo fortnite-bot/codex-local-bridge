@@ -15,7 +15,7 @@ export function closeComposerOptions() {
 
 export function renderComposer(detail, busy, stopping) {
   const draft = Boolean(field.value.trim() || Number(form.dataset.imageCount));
-  const review = Boolean(nativeReview(detail?.turns));
+  const review = Boolean(nativeReview(detail?.turns, detail?.reviewRequired === true));
   busy ||= form.dataset.uploading==='true';
   const active = Boolean(detail?.activeTurn);
   const canSteer = Boolean(detail?.controlled && active);

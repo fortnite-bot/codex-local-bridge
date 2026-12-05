@@ -2,7 +2,7 @@
   "name":"codex-bridge-controls",
   "displayName":"Codex Phone Control queue controls",
   "publisher":"local",
-  "version":"1.6.0",
+  "version":"1.6.1",
   "engines":{"vscode":"^1.96.2"},
   "main":"./controls-extension.cjs",
   "activationEvents":["*","onStartupFinished","onView:chatgpt.sidebarView","onView:chatgpt.sidebarSecondaryView","onCustomEditor:chatgpt.conversationEditor","onCommand:codexBridge.refreshQueueConnection"],
