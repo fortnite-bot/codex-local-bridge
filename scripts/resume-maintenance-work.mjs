@@ -34,11 +34,9 @@ export async function resumeMaintenanceWork({
     plan.targets.some((row) => plan.exclude.includes(row.threadId))
   )
     throw Error('Invalid maintenance recovery plan.');
-  if (
-    !force &&
-    (!Number.isFinite(Date.parse(plan.resumeDeadline)) || now < Date.parse(plan.resumeDeadline))
-  )
-    return { due: false };
+  const deadline = Date.parse(plan.resumeDeadline);
+  if (!Number.isFinite(deadline)) throw Error('The maintenance recovery deadline is invalid.');
+  if (!force && now < deadline) return { due: false };
   const report = {
     due: true,
     resumed: 0,
@@ -104,7 +102,21 @@ export async function resumeMaintenanceWork({
         report.notPaused++;
         continue;
       }
-      const endpoint = wasGoal && current.goal?.status === 'paused' ? '/resume-goal' : '/send';
+      if (wasGoal && current.goal?.status !== 'paused') {
+        if (['complete', 'completed', 'cancelled', 'canceled'].includes(current.goal?.status)) {
+          row.status = 'superseded';
+          row.reason = 'The original goal ended after maintenance.';
+          save(plan);
+          report.superseded++;
+          continue;
+        }
+        // A prior goal/set may have succeeded before its turn/start reply was
+        // lost. Never switch that uncertain operation to a fresh send ID.
+        throw Error(
+          'Goal recovery is not paused. Its original resume identity is retained for reconciliation.'
+        );
+      }
+      const endpoint = wasGoal ? '/resume-goal' : '/send';
       const body = endpoint === '/resume-goal' ? row.resumeGoalBody : row.resumeBody;
       if (
         !body?.requestId ||
