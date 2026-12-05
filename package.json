@@ -18,7 +18,7 @@
   "scripts": {
     "setup": "node scripts/setup.mjs",
     "start": "node src/server.mjs",
-    "test": "node --test test/*.test.mjs",
+    "test": "node scripts/run-tests.mjs",
     "check": "npm run check:release && npm run check:syntax && npm run check:docs && npm run check:types && npm run check:format && npm test",
     "check:syntax": "node scripts/check-syntax.mjs",
     "check:docs": "node scripts/check-docs.mjs",
