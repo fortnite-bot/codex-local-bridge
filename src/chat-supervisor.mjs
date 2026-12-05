@@ -53,6 +53,7 @@ export class BridgeSupervisor {
     service,
     emit = () => {},
     freeMemory = () => os.freemem(),
+    allowLowMemory = process.env.CODEX_BRIDGE_SUPERVISOR_ALLOW_LOW_MEMORY === '1',
     reserveBytes = 1024 ** 3,
     workerBytes = 128 * 1024 ** 2,
     isMaintenance = () => false
@@ -63,6 +64,7 @@ export class BridgeSupervisor {
       service,
       emit,
       freeMemory,
+      allowLowMemory,
       reserveBytes,
       workerBytes,
       isMaintenance
@@ -204,6 +206,7 @@ export class BridgeSupervisor {
       availableBytes,
       requiredBytes,
       sufficient: availableBytes >= requiredBytes,
+      lowMemoryAllowed: this.allowLowMemory === true,
       reserveBytes: this.reserveBytes,
       perWorkerBytes: this.workerBytes
     };
@@ -255,7 +258,7 @@ export class BridgeSupervisor {
           409,
           'The supervisor archive needs reviewed maintenance before creating another team.'
         );
-      if (!this.memory(body.workers.length).sufficient)
+      if (!this.memory(body.workers.length).sufficient && this.allowLowMemory !== true)
         throw new HttpError(
           409,
           'Not enough available memory for the requested subchats. No chats were started.',

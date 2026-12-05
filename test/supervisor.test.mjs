@@ -642,3 +642,12 @@ test('child owner loss invalidates running confirmation and public item identiti
   await f.manager.list();
   assert.ok(workers.every((child) => child.statusKnown === false));
 });
+
+test('only local operator policy can waive memory admission; browser claims cannot',async t=>{
+ const denied=fixture(t,{freeMemory:()=>1,allowLowMemory:false});
+ await assert.rejects(denied.manager.create({...denied.body,allowLowMemory:true}),error=>error.code==='supervisor_memory_low');assert.equal(denied.calls.length,0);
+ const allowed=fixture(t,{freeMemory:()=>1,allowLowMemory:true});
+ assert.equal(allowed.manager.memory(2).sufficient,false);assert.equal(allowed.manager.memory(2).lowMemoryAllowed,true);
+ const team=await allowed.manager.create(allowed.body);assert.equal(team.workers.length,2);
+ await assert.rejects(allowed.manager.create({...allowed.body,parentThreadId:'other'}),/already exists/);
+});

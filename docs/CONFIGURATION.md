@@ -70,6 +70,10 @@ The running web service refreshes `publicOrigin` and `allowedHosts` when the con
 
 Keep the original private configuration available for recovery, validate JSON before replacement, and never publish a backup. A malformed configuration produces an actionable configuration error without printing its JSON contents. See [Operations](OPERATIONS.md) for controlled update and diagnosis steps.
 
+## Local supervisor memory policy
+
+Memory admission normally reserves 1 GiB plus 128 MiB per worker. A local operator can start the web process with `CODEX_BRIDGE_SUPERVISOR_ALLOW_LOW_MEMORY=1` to permit an explicitly requested team below that threshold. The status still reports actual free memory and insufficient capacity. Browser requests cannot enable this override; authentication, explicit activation, the three-worker cap and single-team limit still apply. The setting lasts for that process and its inheriting children; remove it from the launch environment to restore admission on restart. Low memory can increase paging and slow the PC.
+
 ## Credentials and environment
 
 - `runtime/access-token` grants browser access. Pairing links contain it in their URL fragment.
