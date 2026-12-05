@@ -664,3 +664,36 @@ test('repeated native tools referencing one child project each child event once 
   assert.equal(output[0].params.threadId, 'parent');
   assert.equal(output[0].params.childThreadId, 'child');
 });
+
+test('reopening a chat waits for its older save and preserves typing and attachments under the new revision',async()=>{
+  let value={text:'',attachments:[]},release,server={draft:null},reads=0;const writes=[],notices=[];
+  const drafts=new ComposerDrafts({api:async(_url,body)=>{
+    if(!body){reads++;return structuredClone(server);}
+    writes.push(body);
+    if(writes.length===1)return new Promise(resolve=>{release=()=>{server={draft:{text:body.text,attachments:body.attachments,revision:'saved_one'}};resolve(server);};});
+    assert.equal(body.expectedRevision,server.draft.revision);
+    server={draft:{...body,revision:'saved_two'}};return server;
+  },capture:()=>structuredClone(value),restore:next=>{value=structuredClone(next);},notice:message=>notices.push(message)});
+  drafts.prepare('thread');await drafts.open('thread');
+  value={text:'First',attachments:['photo_one']};drafts.touch();const saving=drafts.leave('first');
+  drafts.prepare('other');drafts.prepare('thread');const reopening=drafts.open('thread');
+  value={text:'New typing after reopen',attachments:['photo_one','photo_two']};drafts.touch();
+  assert.equal(reads,1,'A reopened draft must not fetch a stale revision ahead of its own save');
+  release();await Promise.all([saving,reopening]);
+  assert.equal(value.text,'New typing after reopen');assert.deepEqual(value.attachments,['photo_one','photo_two']);
+  assert.equal(drafts.kept.get('thread').text,value.text);assert.equal(drafts.kept.get('thread').pending,true);
+  await drafts.leave('second');assert.equal(writes[1].expectedRevision,'saved_one');assert.deepEqual(writes[1].attachments,value.attachments);assert.equal(notices.length,0);
+});
+
+test('a delayed save from an old visit cannot replace the later visit cached on another chat',async()=>{
+  let value={text:'',attachments:[]},release;const drafts=new ComposerDrafts({
+    api:async(_url,body)=>body?new Promise(resolve=>{release=resolve;}):{draft:null},
+    capture:()=>structuredClone(value),restore:next=>{value=structuredClone(next);},notice:()=>{}
+  });
+  drafts.prepare('thread');await drafts.open('thread');value={text:'Old visit',attachments:['old_photo']};drafts.touch();const saving=drafts.leave('old');
+  drafts.prepare('other');drafts.prepare('thread');value={text:'Latest unsaved visit',attachments:['latest_photo']};drafts.touch();
+  await drafts.leave('new_not_loaded');drafts.prepare('other');
+  release({draft:{revision:'one'}});await saving;
+  assert.deepEqual(drafts.kept.get('thread'),{text:'Latest unsaved visit',attachments:['latest_photo'],pending:true});
+  assert.equal(drafts.saves.size,0);
+});

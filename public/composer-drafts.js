@@ -4,6 +4,7 @@ export class ComposerDrafts {
     Object.assign(this, { api, capture, restore, notice });
     this.current = null;
     this.kept = new Map();
+    this.saves = new Map();
   }
   prepare(threadId) {
     const session = {
@@ -19,9 +20,14 @@ export class ComposerDrafts {
     return session;
   }
   async open(threadId) {
-    const session = this.current?.threadId === threadId ? this.current : this.prepare(threadId),
-      kept = this.kept.get(threadId);
+    const session = this.current?.threadId === threadId ? this.current : this.prepare(threadId);
     try {
+      // A reopened chat must read after its own outstanding save, otherwise
+      // its next departure would reuse the revision from before that write.
+      const pending = this.saves.get(threadId);
+      if (pending) await pending;
+      if (this.current !== session) return;
+      const kept = this.kept.get(threadId);
       const value = await this.api('/api/threads/' + threadId + '/draft');
       if (this.current !== session) return;
       session.loaded = true;
@@ -55,10 +61,8 @@ export class ComposerDrafts {
       return this.leave(requestId);
     }
     const content = this.capture();
-    this.kept.set(session.threadId, {
-      ...content,
-      pending: Boolean(session.edits) || !session.loaded
-    });
+    const keptRecord = { ...content, pending: Boolean(session.edits) || !session.loaded };
+    this.kept.set(session.threadId, keptRecord);
     if (!session.loaded || !session.edits) return;
     session.edits = 0;
     const save = async () => {
@@ -74,8 +78,10 @@ export class ComposerDrafts {
         session.nativeRevision = value.nativeDraft?.revision ?? null;
         // A background save may finish after typing has resumed. Keep the
         // newer edit pending; never restore the older saved snapshot over it.
-        const newer = this.current === session && session.edits > 0;
-        this.kept.set(session.threadId, { ...(newer ? this.capture() : content), pending: newer });
+        const newer = this.current?.threadId === session.threadId && this.current.edits > 0;
+        if (newer) this.kept.set(session.threadId, { ...this.capture(), pending: true });
+        else if (this.kept.get(session.threadId) === keptRecord)
+          this.kept.set(session.threadId, { ...content, pending: false });
         // Successful Bridge saves are routine. Adapter limitations belong in
         // the draft help, not a notification every time the tab is hidden.
         const sync=value.draft?.nativeSync;
@@ -88,9 +94,12 @@ export class ComposerDrafts {
         this.notice(error.message, true);
       }
     };
-    session.saving = save().finally(() => {
+    const operation = save().finally(() => {
       session.saving = null;
+      if (this.saves.get(session.threadId) === operation) this.saves.delete(session.threadId);
     });
-    return session.saving;
+    session.saving = operation;
+    this.saves.set(session.threadId, operation);
+    return operation;
   }
 }
